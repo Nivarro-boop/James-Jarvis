@@ -1,0 +1,67 @@
+[package]
+name = "jarvis"
+version = "0.1.0"
+description = "Jarvis – persönlicher Desktop-Assistent"
+edition = "2021"
+
+[lib]
+name = "jarvis_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+window-vibrancy = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
+eventsource-stream = "0.2"
+anyhow = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.8"
+urlencoding = "2"
+regex = "1"
+strsim = "0.11"
+feed-rs = "2"
+sysinfo = "0.33"
+walkdir = "2"
+arboard = "3"
+meval = "0.2"
+tiny_http = "0.12"
+open = "5"
+cpal = "0.15"
+whisper-rs = { version = "0.14", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[features]
+default = []
+# Lokale Spracherkennung (Whisper). Braucht CMake + LLVM zum Bauen.
+stt-local = ["dep:whisper-rs"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

@@ -1,0 +1,34 @@
+//! Alles, was der Rust-Kern der Oberfläche mitteilt, läuft über diesen einen Event-Typ
+//! (Tauri-Event "jarvis"). So bleibt die Schnittstelle klein und im Browser mockbar.
+
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UiEvent {
+    /// idle | listening | hearing | transcribing | thinking
+    State { state: String },
+    UserText { text: String, source: String },
+    AssistantDelta { turn: u64, text: String },
+    AssistantDone { turn: u64, text: String },
+    /// Ein fertiger Satz zum Vorlesen.
+    Speak { turn: u64, text: String },
+    StopSpeaking,
+    /// status: running | done | error | denied
+    Activity { id: String, tool: String, label: String, status: String, detail: Option<String> },
+    Panel { id: String, kind: String, title: String, data: Value },
+    ClosePanels { kind: Option<String> },
+    Confirm { id: String, title: String, detail: String },
+    ConfirmResolved { id: String },
+    MicLevel { level: f32 },
+    /// Was das Mikro verstanden hat; accepted=false heißt: kein Wake-Word, verworfen.
+    Heard { text: String, accepted: bool },
+    Download { name: String, progress: f32, done: bool, error: Option<String> },
+    Auth { provider: String, status: String, detail: Option<String> },
+    Error { message: String },
+    SettingsChanged,
+}
+
+pub type Emitter = Arc<dyn Fn(UiEvent) + Send + Sync>;

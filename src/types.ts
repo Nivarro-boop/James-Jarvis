@@ -1,0 +1,41 @@
+// Spiegel von src-tauri/src/events.rs (UiEvent).
+
+export type UiEvent =
+  | { type: "state"; state: string }
+  | { type: "user_text"; text: string; source: string }
+  | { type: "assistant_delta"; turn: number; text: string }
+  | { type: "assistant_done"; turn: number; text: string }
+  | { type: "speak"; turn: number; text: string }
+  | { type: "stop_speaking" }
+  | { type: "activity"; id: string; tool: string; label: string; status: string; detail: string | null }
+  | { type: "panel"; id: string; kind: string; title: string; data: any }
+  | { type: "close_panels"; kind: string | null }
+  | { type: "confirm"; id: string; title: string; detail: string }
+  | { type: "confirm_resolved"; id: string }
+  | { type: "mic_level"; level: number }
+  | { type: "heard"; text: string; accepted: boolean }
+  | { type: "download"; name: string; progress: number; done: boolean; error: string | null }
+  | { type: "auth"; provider: string; status: string; detail: string | null }
+  | { type: "error"; message: string }
+  | { type: "settings_changed" };
+
+export interface Activity {
+  id: string;
+  tool: string;
+  label: string;
+  status: string;
+  detail: string | null;
+}
+
+export interface Panel {
+  id: string;
+  kind: string;
+  title: string;
+  data: any;
+}
+
+export interface Confirm {
+  id: string;
+  title: string;
+  detail: string;
+}

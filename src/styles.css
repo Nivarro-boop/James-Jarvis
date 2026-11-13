@@ -1,0 +1,129 @@
+:root {
+  --bg: #0a0d14;
+  --glass: rgba(255, 255, 255, 0.045);
+  --glass-strong: rgba(255, 255, 255, 0.08);
+  --line: rgba(255, 255, 255, 0.09);
+  --text: #e9edf5;
+  --muted: #8b93a7;
+  --accent: #7aa2ff;
+  --ok: #5fe0b0;
+  --bad: #ff7a90;
+  --radius: 18px;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); overflow: hidden; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+
+.app {
+  height: 100%;
+  display: grid;
+  grid-template-rows: 44px 1fr auto;
+  background:
+    radial-gradient(900px 500px at 20% 0%, rgba(90, 120, 255, 0.10), transparent 60%),
+    radial-gradient(700px 500px at 90% 100%, rgba(170, 110, 255, 0.08), transparent 60%),
+    var(--bg);
+}
+
+/* Titelleiste */
+.titlebar { display: flex; align-items: center; gap: 14px; padding: 0 10px 0 18px; user-select: none; }
+.brand { font-size: 12px; letter-spacing: 0.32em; font-weight: 600; color: var(--muted); }
+.status { font-size: 12px; color: var(--muted); flex: 1; }
+.win-btns { display: flex; gap: 2px; }
+.icon-btn {
+  width: 32px; height: 30px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer;
+}
+.icon-btn:hover { background: var(--glass-strong); color: var(--text); }
+
+/* Bühne */
+.stage { display: grid; grid-template-columns: 1fr; place-items: center; padding: 8px 24px 16px; min-height: 0; overflow: hidden; }
+.stage.with-panels { grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr); gap: 24px; place-items: stretch; }
+.core { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; min-width: 0; }
+.orb { cursor: pointer; }
+
+.caption { text-align: center; max-width: 560px; display: grid; gap: 8px; min-height: 56px; }
+.caption .you { color: var(--muted); font-size: 14px; }
+.caption .jarvis { font-size: 19px; line-height: 1.45; text-wrap: balance; }
+
+/* Aktivität */
+.feed { list-style: none; margin: 0; padding: 0; width: 100%; max-width: 380px; display: grid; gap: 6px; }
+.feed li {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 13px;
+  background: var(--glass); border: 1px solid var(--line); border-radius: 12px;
+  animation: rise 0.25s ease-out;
+}
+.feed-icon { width: 14px; text-align: center; color: var(--muted); }
+.feed-running .feed-icon { color: var(--accent); animation: spin 1.2s linear infinite; }
+.feed-done .feed-icon { color: var(--ok); }
+.feed-error .feed-icon, .feed-denied .feed-icon { color: var(--bad); }
+.feed-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-detail { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+
+/* Panels */
+.panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; align-content: start; overflow-y: auto; padding: 4px 4px 12px; min-height: 0; }
+.panel {
+  background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius);
+  backdrop-filter: blur(18px); animation: fly 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.panel header { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 0 18px; }
+.panel h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.panel-body { padding: 10px 18px 18px; }
+
+.weather-main { display: flex; align-items: center; gap: 14px; }
+.weather-icon { font-size: 44px; }
+.weather-temp { font-size: 64px; font-weight: 300; letter-spacing: -0.03em; line-height: 1; }
+.weather-desc { margin: 6px 0 14px; color: var(--muted); }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0; }
+.facts div { background: var(--glass); border-radius: 12px; padding: 10px; }
+.facts dt { font-size: 11px; color: var(--muted); }
+.facts dd { margin: 2px 0 0; font-size: 15px; }
+
+.clock-time { font-size: 60px; font-weight: 300; letter-spacing: -0.03em; }
+.calc-result { font-size: 40px; font-weight: 300; }
+.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--glass); border-radius: 12px; font-size: 14px; }
+.raw { margin: 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+
+/* Bestätigung + Fehler */
+.confirm {
+  position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 20px; padding: 14px 16px 14px 20px; max-width: min(560px, 92vw);
+  background: rgba(20, 24, 36, 0.92); border: 1px solid var(--line); border-radius: var(--radius);
+  backdrop-filter: blur(20px); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); animation: rise 0.25s ease-out;
+}
+.confirm-btns { display: flex; gap: 8px; }
+.toast {
+  position: fixed; right: 20px; top: 56px; max-width: 380px; padding: 12px 16px; cursor: pointer;
+  background: rgba(60, 20, 30, 0.92); border: 1px solid rgba(255, 122, 144, 0.4); border-radius: 12px; font-size: 13px;
+}
+
+/* Eingabe */
+.inputbar { display: flex; gap: 10px; padding: 0 24px 22px; max-width: 760px; width: 100%; margin: 0 auto; }
+.inputbar input {
+  flex: 1; height: 46px; padding: 0 18px; border-radius: 23px; outline: none;
+  background: var(--glass); border: 1px solid var(--line);
+}
+.inputbar input:focus { border-color: rgba(122, 162, 255, 0.6); background: var(--glass-strong); }
+button { height: 38px; padding: 0 16px; border-radius: 19px; border: 1px solid var(--line); background: var(--glass); cursor: pointer; }
+button:hover { background: var(--glass-strong); }
+button.primary { height: 46px; padding: 0 22px; border-radius: 23px; border: 0; background: var(--accent); color: #0a0d14; font-weight: 600; }
+button.primary:disabled { opacity: 0.4; cursor: default; }
+.confirm button.primary { height: 38px; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fly { from { opacity: 0; transform: translateY(14px) scale(0.97); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+.confirm { animation-name: none; }
+
+@media (max-width: 900px) {
+  .stage.with-panels { grid-template-columns: 1fr; overflow-y: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; }
+}
