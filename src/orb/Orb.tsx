@@ -100,10 +100,10 @@ export function Orb({ state, level, size = 260, onClick }: Props) {
   return (
     <canvas
       ref={ref}
-      className="orb"
+      className={onClick ? "orb orb-interactive" : "orb"}
       style={{ width: size, height: size }}
       onClick={onClick}
-      role="button"
+      role={onClick ? "button" : "img"}
       aria-label="Jarvis"
     />
   );

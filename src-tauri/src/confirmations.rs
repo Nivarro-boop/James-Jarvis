@@ -1,0 +1,159 @@
+//! One-shot approvals generated locally, never using model-supplied IDs.
+use crate::events::{Emitter, UiEvent};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
+use tokio::{sync::oneshot, time::Instant};
+
+struct Entry {
+    expires: Instant,
+    sender: oneshot::Sender<bool>,
+}
+
+#[derive(Default)]
+pub struct PendingConfirmations {
+    entries: Mutex<HashMap<String, Entry>>,
+}
+
+struct Cleanup<'a> {
+    pending: &'a PendingConfirmations,
+    id: String,
+    emit: &'a Emitter,
+}
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        self.pending.entries.lock().unwrap().remove(&self.id);
+        (self.emit)(UiEvent::ConfirmResolved {
+            id: self.id.clone(),
+        });
+    }
+}
+
+impl PendingConfirmations {
+    pub async fn ask(&self, title: &str, detail: &str, emit: &Emitter, lifetime: Duration) -> bool {
+        let id = uuid::Uuid::new_v4().to_string();
+        let expires = Instant::now() + lifetime;
+        let (sender, receiver) = oneshot::channel();
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Entry { expires, sender });
+        let _cleanup = Cleanup {
+            pending: self,
+            id: id.clone(),
+            emit,
+        };
+        emit(UiEvent::Confirm {
+            id,
+            title: title.into(),
+            detail: detail.into(),
+        });
+        tokio::time::timeout_at(expires, receiver)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false)
+    }
+
+    /// Denies every open request, e.g. when the user stops the running answer.
+    pub fn deny_all(&self) {
+        let entries: Vec<Entry> = self
+            .entries
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        for entry in entries {
+            let _ = entry.sender.send(false);
+        }
+    }
+
+    pub fn resolve(&self, id: &str, approved: bool) -> Result<(), String> {
+        let entry = self
+            .entries
+            .lock()
+            .unwrap()
+            .remove(id)
+            .ok_or("Freigabe ist abgelaufen oder bereits beantwortet.")?;
+        if Instant::now() >= entry.expires {
+            let _ = entry.sender.send(false);
+            return Err("Freigabe ist abgelaufen.".into());
+        }
+        entry
+            .sender
+            .send(approved)
+            .map_err(|_| "Freigabe ist nicht mehr aktiv.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn approval_is_single_use_and_ids_are_fresh() {
+        let pending = Arc::new(PendingConfirmations::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let p = pending.clone();
+        let ids = seen.clone();
+        let emit: Emitter = Arc::new(move |event| {
+            if let UiEvent::Confirm { id, .. } = event {
+                assert!(uuid::Uuid::parse_str(&id).is_ok());
+                assert!(p.resolve(&id, true).is_ok());
+                assert!(p.resolve(&id, true).is_err());
+                ids.lock().unwrap().push(id);
+            }
+        });
+        assert!(pending.ask("a", "b", &emit, Duration::from_secs(1)).await);
+        assert!(pending.ask("a", "b", &emit, Duration::from_secs(1)).await);
+        let ids = seen.lock().unwrap();
+        assert_ne!(ids[0], ids[1]);
+        assert!(pending.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn timeout_denies_and_removes_pending_request() {
+        let pending = PendingConfirmations::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let copy = events.clone();
+        let emit: Emitter = Arc::new(move |event| copy.lock().unwrap().push(event));
+        assert!(!pending.ask("a", "b", &emit, Duration::from_millis(5)).await);
+        assert!(pending.entries.lock().unwrap().is_empty());
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(UiEvent::ConfirmResolved { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn stopping_denies_open_requests() {
+        let pending = Arc::new(PendingConfirmations::default());
+        let p = pending.clone();
+        let emit: Emitter = Arc::new(move |event| {
+            if let UiEvent::Confirm { .. } = event {
+                p.deny_all();
+            }
+        });
+        assert!(!pending.ask("a", "b", &emit, Duration::from_secs(60)).await);
+        assert!(pending.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_cannot_be_approved_later() {
+        let pending = PendingConfirmations::default();
+        let emit: Emitter = Arc::new(|_| {});
+        let mut request = Box::pin(pending.ask("a", "b", &emit, Duration::from_secs(60)));
+        tokio::select! { _ = &mut request => panic!("must wait"), _ = tokio::task::yield_now() => {} }
+        let id = pending
+            .entries
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        drop(request);
+        assert!(pending.resolve(&id, true).is_err());
+        assert!(pending.entries.lock().unwrap().is_empty());
+    }
+}

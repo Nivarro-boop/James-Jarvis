@@ -34,6 +34,9 @@ pub struct AddNote;
 
 #[async_trait]
 impl Tool for AddNote {
+    fn risk(&self) -> Risk {
+        Risk::Confirm
+    }
     fn name(&self) -> &'static str {
         "add_note"
     }
@@ -52,16 +55,18 @@ impl Tool for AddNote {
     }
     async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let text = args["text"].as_str().unwrap_or("").trim();
-        if text.is_empty() {
-            anyhow::bail!("Leere Notiz");
+        if text.is_empty() || text.len() > 4000 {
+            anyhow::bail!("Notiz ist leer oder zu lang.");
         }
         ctx.db.add_text(Table::Notes, text)?;
         let notes = ctx.db.list_notes()?;
-        Ok(Outcome::text(format!("Notiz gespeichert: {text}")).with_panel(
-            "notes",
-            "Notizen",
-            json!({ "notes": notes }),
-        ))
+        Ok(
+            Outcome::text(format!("Notiz gespeichert: {text}")).with_panel(
+                "notes",
+                "Notizen",
+                json!({ "notes": notes }),
+            ),
+        )
     }
 }
 
@@ -69,6 +74,9 @@ pub struct ListNotes;
 
 #[async_trait]
 impl Tool for ListNotes {
+    fn risk(&self) -> Risk {
+        Risk::Confirm
+    }
     fn name(&self) -> &'static str {
         "list_notes"
     }
@@ -83,7 +91,7 @@ impl Tool for ListNotes {
         let summary = if notes.is_empty() {
             "Keine Notizen vorhanden.".to_string()
         } else {
-            format!("{} Notiz(en).", notes.len())
+            format!("Notizen: {}", serde_json::to_string(&notes)?)
         };
         Ok(Outcome::text(summary).with_panel("notes", "Notizen", json!({ "notes": notes })))
     }
@@ -110,10 +118,17 @@ impl Tool for Calc {
         format!("Rechnen: {}", args["expr"].as_str().unwrap_or(""))
     }
     async fn run(&self, args: Value, _ctx: &ToolCtx) -> anyhow::Result<Outcome> {
-        let expr = args["expr"].as_str().unwrap_or("");
-        let value = meval::eval_str(expr).map_err(|e| anyhow::anyhow!("Ungültiger Ausdruck: {e}"))?;
-        // Ganze Zahlen ohne Nachkommastellen zeigen.
-        let shown = if value.fract() == 0.0 {
+        let expr = args["expr"].as_str().unwrap_or("").trim();
+        if expr.is_empty() || expr.len() > 500 {
+            anyhow::bail!("Ausdruck fehlt oder ist zu lang.");
+        }
+        let value =
+            meval::eval_str(expr).map_err(|e| anyhow::anyhow!("Ungültiger Ausdruck: {e}"))?;
+        if !value.is_finite() {
+            anyhow::bail!("Das Ergebnis ist nicht definiert, z. B. bei einer Division durch null.");
+        }
+        // Ganze Zahlen ohne Nachkommastellen zeigen; sehr große Werte passen nicht in i64.
+        let shown = if value.fract() == 0.0 && value.abs() < 1e15 {
             format!("{}", value as i64)
         } else {
             format!("{value}")
@@ -126,10 +141,6 @@ impl Tool for Calc {
     }
 }
 
-// Macht `Risk::Safe` explizit (alle hier sind ungefährlich).
-#[allow(dead_code)]
-const _: Risk = Risk::Safe;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,11 +152,17 @@ mod tests {
             db: Arc::new(Db::memory().unwrap()),
             http: reqwest::Client::new(),
             city: "Wien".into(),
+            permissions: crate::security::ToolPermissions::default(),
+            provider_name: "mock".into(),
+            secrets: Arc::new(crate::secrets::Secrets::memory()),
         }
     }
 
     fn block<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
     }
 
     #[test]
@@ -173,5 +190,13 @@ mod tests {
     #[test]
     fn calc_rejects_garbage() {
         assert!(block(Calc.run(json!({ "expr": "abc(" }), &ctx())).is_err());
+        assert!(block(Calc.run(json!({ "expr": " " }), &ctx())).is_err());
+    }
+
+    #[test]
+    fn calc_reports_undefined_and_keeps_large_results_exact() {
+        assert!(block(Calc.run(json!({ "expr": "1/0" }), &ctx())).is_err());
+        let out = block(Calc.run(json!({ "expr": "10^20" }), &ctx())).unwrap();
+        assert_eq!(out.summary, "10^20 = 100000000000000000000");
     }
 }

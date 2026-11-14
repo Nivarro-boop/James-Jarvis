@@ -1,0 +1,52 @@
+# Jarvis
+
+Ein Windows-Desktop-Assistent mit Tauri, React und Rust. Die Anbieter, Google-Anbindung und Desktop-Funktionen benötigen einen erfolgreichen lokalen Windows-Build und eigene Konten beziehungsweise Zugangsdaten.
+
+## Start und Entwicklung
+
+Voraussetzungen sind Node.js, Rust, die Windows-Buildwerkzeuge und WebView2. Danach im Projektverzeichnis:
+
+```powershell
+npm ci
+npm run test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run tauri dev
+```
+
+`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Die Demo reagiert auf „Wetter“ (Panel), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“). Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
+
+## Einrichtung
+
+- **OpenAI, Anthropic, Gemini:** Anbieter, Modellname und API-Schlüssel in den Einstellungen wählen. Die Modellnamen sind veränderbar; Verfügbarkeit und Abrechnung hängen vom Konto ab.
+- **ChatGPT:** „Continue with ChatGPT“ startet den offiziellen OAuth-Ablauf im Systembrowser. Nach der Anmeldung ein Modell aus der kontospezifischen Liste auswählen. Die Plannutzung setzt ein berechtigtes Konto und die Zustimmung zur angefragten Nutzung voraus; ein ChatGPT-Login ersetzt keinen API-Schlüssel für Audio.
+- **Google:** Im Google-Cloud-Projekt Gmail API und Calendar API aktivieren, OAuth-Zustimmungsbildschirm konfigurieren und einen OAuth-Client vom Typ „Desktop-App“ anlegen. In Jarvis Client-ID und Client-Secret eingeben und die Verbindung im Browser erlauben. Bei einem Google-Projekt im Testmodus muss das gewünschte Konto gegebenenfalls als Testnutzer eingetragen sein. Google kann bei den angefragten Gmail-Berechtigungen eine Verifizierung verlangen.
+- **Sprache:** Mikrofon in den Einstellungen aktivieren, danach im Hauptfenster eine Aufnahme starten und bei Bedarf manuell beenden. Für die Transkription ist ein OpenAI-API-Schlüssel nötig. Die Aufnahme wird an OpenAI übertragen. `whisper-1` ist laut OpenAI bis zum 26. Februar 2027 verfügbar; `gpt-transcribe` ist die voreingestellte Alternative. Eine lokale Offline-Whisper-Erkennung ist noch nicht eingebunden.
+- **Wake-Word:** Optional in den Einstellungen freischalten und anschließend im Hauptfenster ausdrücklich starten. Während der Modus aktiv ist, wird jeder Audioabschnitt, in dem etwas zu hören ist, zur Transkription an OpenAI gesendet; das kann Kosten verursachen. Stille Abschnitte bleiben auf dem Gerät. Liefert der Pegelmesser keine Werte, werden wie bisher alle Abschnitte gesendet. Das Wake-Word ist „Jarvis“. Der Modus pausiert während einer Antwort, stoppt beim Verbergen des Fensters und kann jederzeit beendet werden.
+- **Desktop:** Das Schließen des Fensters blendet es in den Infobereich aus. Das Tray-Menü bietet Öffnen und Beenden. Der Hotkey und der optionale Autostart sind einstellbar. Acrylic hängt von Windows und den Systemeinstellungen ab.
+
+API-Schlüssel und OAuth-Tokens werden über Windows DPAPI für das Windows-Benutzerkonto geschützt gespeichert. Die Google-Verbindung fordert Zugriff auf Gmail-Lesen und -Senden sowie Kalendertermine an. Abgerufene Nachrichten und Termine werden zur Beantwortung an den jeweils ausgewählten KI-Anbieter weitergegeben. Beim Trennen wird ein Widerruf versucht und die lokale Sitzung entfernt.
+
+## Werkzeuge und Grenzen
+
+Uhr, Wetter (Open-Meteo), Taschenrechner, Notizen, Aufgaben, einfache Einnahmen, PC-Status und eine Wikipedia-Suche mit Artikel-Einleitungen sind verfügbar. Eine allgemeine Websuche und YouTube-Music-Suche öffnen den Browser; deren Ergebnisse werden nicht automatisch ausgelesen. Das Öffnen erlaubter Windows-Systemprogramme und von Links benötigt eine Bestätigung. Google-Abrufe und -Mailversand, Terminerstellung und Einnahmeerfassung benötigen ebenfalls eine Bestätigung, die die geplanten Angaben zeigt. Die Kalenderfunktion verwaltet aktuell den primären Kalender und erstellt Termine ohne Einladungen; Gmail liefert für Suchergebnisse Metadaten und Vorschauen. Windows-Medientasten können Wiedergabe/Pause, Titelwechsel und Stopp auslösen; der Playerzustand wird dabei nicht ausgelesen. Ein allgemeiner Computer-Control-Agent ist noch nicht implementiert.
+
+Die App führt mehrere Gespräche nicht persistent: „Neues Gespräch“ löscht den laufenden Gesprächskontext im Speicher. Notizen, Aufgaben und Einnahmen liegen in der lokalen SQLite-Datenbank.
+
+### Antworten, Stopp und Gesprächsverlauf
+
+- **Stopp:** Während Jarvis nachdenkt, ersetzt „Stopp“ die Schaltfläche „Senden“. Ein wartender Modellaufruf endet sofort, offene Freigaben gelten als abgelehnt. Ein Werkzeug, das bereits läuft, wird nicht unterbrochen; sein Ergebnis bleibt im Verlauf, damit der Status einer Aktion bekannt ist.
+- **Darstellung:** Antworten werden als kleine Markdown-Auswahl dargestellt (Hervorhebungen, Listen, Code, Tabellen, Links). HTML, Bilder und Adressen außer `http`/`https` werden entfernt. Ein Klick auf einen Link öffnet ihn im Systembrowser; der Tooltip zeigt die tatsächliche Zieladresse. Beim Vorlesen werden Markdown-Zeichen und Adressen ausgelassen.
+- **Verlauf:** Mit jeder Anfrage geht der Gesprächsverlauf an den Anbieter. Überschreitet er rund 120 kB, entfallen die ältesten vollständigen Wechsel. Einzelne Werkzeugergebnisse sind auf 24 kB begrenzt; Notizen und Aufgaben auf die 200, Einnahmen auf die 500 neuesten Einträge.
+- **Start mit defekten Dateien:** Sind `settings.json` oder `secrets.bin` nicht lesbar, legt Jarvis die Datei als `….defekt-<Zeitstempel>` im selben Ordner ab, startet mit Standardwerten und zeigt einen Hinweis. Es wird nichts gelöscht.
+
+
+### Einrichtung und Sprachbedienung
+
+- Der erste Start führt durch Anbieter, Sprache, Desktop, Dienste und eine Abschlussprüfung. Die Demo benötigt keine Zugangsdaten.
+- Die Abschlussprüfung erkennt fehlende Schlüssel und Modelle. Sie ist kein Verbindungstest und prüft keine Kontoberechtigungen.
+- Unter Sprache lassen sich verfügbare Systemstimmen auswählen, probehören und stoppen. Die Auswahl wird gespeichert; bei einer entfernten Stimme wird eine deutsche Stimme bevorzugt.
+- Die Aufnahme zeigt einen lokalen Mikrofonpegel und lässt sich separat abbrechen. Abbrechen verwirft ein später eintreffendes Transkript; bereits übertragene Audiodaten lassen sich damit nicht zurückholen.
+- Der Einstellungsdialog unterstützt Tastaturnavigation und Escape nach abgeschlossener Einrichtung.
+
+Validierung: `npm test` prüft Aufnahmezustände, Wake-Word-Fenster, Stilleerkennung, Statusanzeige, Konfigurationsanforderungen, Stimmauswahl und den Vorlesetext. Der Browser nutzt einen Demo-Backend und ersetzt keinen Desktop-/OAuth-Test.

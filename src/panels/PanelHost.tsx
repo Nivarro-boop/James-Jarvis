@@ -26,6 +26,11 @@ export function PanelHost() {
   );
 }
 
+/** Rounded number, or a dash when a tool sent no usable value. */
+function num(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? String(Math.round(value)) : "–";
+}
+
 function Body({ panel }: { panel: Panel }) {
   const d = panel.data ?? {};
   switch (panel.kind) {
@@ -34,13 +39,13 @@ function Body({ panel }: { panel: Panel }) {
         <div className="weather">
           <div className="weather-main">
             <span className="weather-icon">{d.icon}</span>
-            <span className="weather-temp">{Math.round(d.temp)}°</span>
+            <span className="weather-temp">{num(d.temp)}°</span>
           </div>
           <div className="weather-desc">{d.desc}</div>
           <dl className="facts">
-            <div><dt>Gefühlt</dt><dd>{Math.round(d.feels)}°</dd></div>
-            <div><dt>Wind</dt><dd>{Math.round(d.wind)} km/h</dd></div>
-            <div><dt>Feuchte</dt><dd>{Math.round(d.humidity)} %</dd></div>
+            <div><dt>Gefühlt</dt><dd>{num(d.feels)}°</dd></div>
+            <div><dt>Wind</dt><dd>{num(d.wind)} km/h</dd></div>
+            <div><dt>Feuchte</dt><dd>{num(d.humidity)} %</dd></div>
           </dl>
         </div>
       );

@@ -12,6 +12,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Ein neuer Push auf denselben Zweig bricht den noch laufenden Durchlauf ab.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: windows-latest
@@ -21,6 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Rust-Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -31,6 +37,9 @@ jobs:
 
       - name: Frontend-Abhaengigkeiten
         run: npm ci
+
+      - name: Frontend testen
+        run: npm run test
 
       - name: Frontend bauen (TypeScript + Vite)
         run: npm run build

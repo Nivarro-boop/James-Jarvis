@@ -2,14 +2,23 @@
 
 import { create } from "zustand";
 import { getBackend } from "./backend";
+import { contextChanged } from "./security";
+import { speakText } from "./speech";
 import type { Activity, Confirm, Panel, UiEvent } from "./types";
+import type { VoicePhase } from "./voiceLogic";
 
+let initPromise: Promise<void> | null = null;
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
 const SINGLETON = new Set(["weather", "clock", "notes", "calc", "limit"]);
 
 interface Store {
   ready: boolean;
+  submitting: boolean;
   state: string;
+  /** Phase der Mikrofonaufnahme; bestimmt mit, was Orb und Statuszeile zeigen. */
+  voice: VoicePhase;
+  /** Wahr, solange die Systemstimme vorliest. */
+  speaking: boolean;
   userText: string;
   assistantText: string;
   activities: Activity[];
@@ -18,16 +27,27 @@ interface Store {
   error: string | null;
   micLevel: number;
   settings: any;
+  secrets: Record<string, boolean>;
+  updateSettings: (settings: any) => void;
   init: () => Promise<void>;
   send: (text: string) => Promise<void>;
+  cancel: () => Promise<void>;
+  clearHistory: () => Promise<void>;
   closePanel: (id: string) => void;
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
 }
 
+function stopSpeaking() {
+  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+}
+
 export const useStore = create<Store>((set, get) => ({
   ready: false,
+  submitting: false,
   state: "idle",
+  voice: "idle",
+  speaking: false,
   userText: "",
   assistantText: "",
   activities: [],
@@ -36,26 +56,66 @@ export const useStore = create<Store>((set, get) => ({
   error: null,
   micLevel: 0,
   settings: {},
+  secrets: {},
+
+  updateSettings: (settings) => {
+    if (!settings.speak) stopSpeaking();
+    if (contextChanged(get().settings, settings)) {
+      stopSpeaking();
+      set({ userText: "", assistantText: "", activities: [], panels: [], confirms: [] });
+    }
+    set({ settings });
+  },
 
   init: async () => {
     if (get().ready) return;
-    const backend = await getBackend();
-    backend.onEvent((ev) => apply(ev, set, get));
-    const boot = await backend.bootstrap();
-    set({ ready: true, settings: boot.settings ?? {} });
+    if (!initPromise) initPromise = (async () => {
+      let unsubscribe: (() => void) | undefined;
+      try {
+        const backend = await getBackend();
+        unsubscribe = backend.onEvent((ev) => apply(ev, set, get));
+        const boot = await backend.bootstrap();
+        const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
+        set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, error: warnings.length ? warnings.join(" ") : null });
+      } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
+    })();
+    await initPromise;
   },
 
   send: async (text) => {
-    const backend = await getBackend();
-    set({ assistantText: "", error: null });
-    await backend.send(text);
+    text = text.trim();
+    if (!text) return;
+    if (!get().ready || get().submitting || get().state === "thinking") {
+      throw new Error("Bitte warte, bis Jarvis bereit ist.");
+    }
+    set({ submitting: true, error: null });
+    stopSpeaking();
+    try { const backend = await getBackend(); await backend.send(text); }
+    catch (e) { set({ error: String(e) }); throw e; }
+    finally { set({ submitting: false }); }
+  },
+
+  cancel: async () => {
+    stopSpeaking();
+    try { const backend = await getBackend(); await backend.cancel(); }
+    catch (e) { set({ error: String(e) }); }
+  },
+
+  clearHistory: async () => {
+    try {
+      const backend = await getBackend(); await backend.clearHistory();
+      stopSpeaking();
+      set({ userText: "", assistantText: "", activities: [], panels: [], error: null });
+    } catch (e) { set({ error: String(e) }); }
   },
 
   closePanel: (id) => set({ panels: get().panels.filter((p) => p.id !== id) }),
 
   answerConfirm: async (id, approved) => {
-    const backend = await getBackend();
-    await backend.resolveConfirm(id, approved);
+    try {
+      const backend = await getBackend();
+      await backend.resolveConfirm(id, approved);
+    } catch (e) { set({ error: `Bestätigung fehlgeschlagen: ${String(e)}` }); }
   },
 
   dismissError: () => set({ error: null }),
@@ -63,10 +123,19 @@ export const useStore = create<Store>((set, get) => ({
 
 type Set = (partial: Partial<Store>) => void;
 
+/** Reads the real state of the system voice; its events arrive just before the flags change. */
+function syncSpeaking() {
+  setTimeout(() => {
+    const speaking = typeof speechSynthesis !== "undefined" && (speechSynthesis.speaking || speechSynthesis.pending);
+    if (useStore.getState().speaking !== speaking) useStore.setState({ speaking });
+  }, 50);
+}
+
 function apply(ev: UiEvent, set: Set, get: () => Store) {
   switch (ev.type) {
     case "state":
       set({ state: ev.state });
+      syncSpeaking();
       break;
     case "user_text":
       set({ userText: ev.text, assistantText: "" });
@@ -76,6 +145,12 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "assistant_done":
       set({ assistantText: ev.text });
+      break;
+    case "speak":
+      if (get().settings.speak) speakText(ev.text, get().settings.system_voice, false, syncSpeaking);
+      break;
+    case "stop_speaking":
+      stopSpeaking();
       break;
     case "activity": {
       const rest = get().activities.filter((a) => a.id !== ev.id);

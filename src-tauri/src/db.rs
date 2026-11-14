@@ -34,26 +34,36 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     /// Fügt eine Textzeile in notes | tasks | memory ein und gibt die ID zurück.
     pub fn add_text(&self, table: Table, text: &str) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
-        let sql = format!("INSERT INTO {} ({}, created) VALUES (?1, ?2)", table.name(), table.column());
+        let sql = format!(
+            "INSERT INTO {} ({}, created) VALUES (?1, ?2)",
+            table.name(),
+            table.column()
+        );
         conn.execute(&sql, params![text, now()])?;
         Ok(conn.last_insert_rowid())
     }
 
     pub fn delete(&self, table: Table, id: i64) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let n = conn.execute(&format!("DELETE FROM {} WHERE id = ?1", table.name()), params![id])?;
+        let n = conn.execute(
+            &format!("DELETE FROM {} WHERE id = ?1", table.name()),
+            params![id],
+        )?;
         Ok(n > 0)
     }
 
     pub fn list_notes(&self) -> Result<Vec<Value>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, text, created FROM notes ORDER BY id DESC")?;
+        let mut stmt =
+            conn.prepare("SELECT id, text, created FROM notes ORDER BY id DESC LIMIT 200")?;
         let rows = stmt.query_map([], |r| {
             Ok(json!({"id": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)?, "created": r.get::<_, String>(2)?}))
         })?;
@@ -62,7 +72,9 @@ impl Db {
 
     pub fn list_tasks(&self) -> Result<Vec<Value>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, text, done, created FROM tasks ORDER BY done ASC, id DESC")?;
+        let mut stmt = conn.prepare(
+            "SELECT id, text, done, created FROM tasks ORDER BY done ASC, id DESC LIMIT 200",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(json!({"id": r.get::<_, i64>(0)?, "text": r.get::<_, String>(1)?, "done": r.get::<_, i64>(2)? != 0, "created": r.get::<_, String>(3)?}))
         })?;
@@ -71,7 +83,10 @@ impl Db {
 
     pub fn set_task_done(&self, id: i64, done: bool) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("UPDATE tasks SET done = ?1 WHERE id = ?2", params![done as i64, id])? > 0)
+        Ok(conn.execute(
+            "UPDATE tasks SET done = ?1 WHERE id = ?2",
+            params![done as i64, id],
+        )? > 0)
     }
 
     pub fn list_memory(&self) -> Result<Vec<(i64, String)>> {
@@ -93,7 +108,7 @@ impl Db {
     /// Einnahmen ab einem Datum (YYYY-MM-DD), neueste zuerst.
     pub fn list_income(&self, since: &str) -> Result<Vec<Value>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, amount, source, date, note FROM income WHERE date >= ?1 ORDER BY date DESC, id DESC")?;
+        let mut stmt = conn.prepare("SELECT id, amount, source, date, note FROM income WHERE date >= ?1 ORDER BY date DESC, id DESC LIMIT 500")?;
         let rows = stmt.query_map(params![since], |r| {
             Ok(json!({"id": r.get::<_, i64>(0)?, "amount": r.get::<_, f64>(1)?, "source": r.get::<_, String>(2)?, "date": r.get::<_, String>(3)?, "note": r.get::<_, String>(4)?}))
         })?;

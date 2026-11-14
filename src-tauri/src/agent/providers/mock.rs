@@ -23,7 +23,11 @@ impl Provider for MockProvider {
             .unwrap_or_default();
 
         // Antwort auf ein bereits ausgeführtes Tool: kurz zusammenfassen.
-        let has_tool_result = turn.messages.last().map(|m| m.role == "tool").unwrap_or(false);
+        let has_tool_result = turn
+            .messages
+            .last()
+            .map(|m| m.role == "tool")
+            .unwrap_or(false);
         if has_tool_result {
             for word in ["Hier", "ist", "das", "Ergebnis."] {
                 sink(Chunk::Text(format!("{word} ")));
@@ -35,7 +39,7 @@ impl Provider for MockProvider {
         if last.contains("wetter") && turn.tools.iter().any(|t| t.name == "get_weather") {
             let city = if last.contains("wien") { "Wien" } else { "" };
             sink(Chunk::ToolCall(ToolCall {
-                id: "call_1".into(),
+                id: uuid::Uuid::new_v4().to_string(),
                 name: "get_weather".into(),
                 arguments: json!({ "city": city }),
             }));
@@ -59,7 +63,11 @@ mod tests {
     fn collect(messages: &[Msg], tools: &[ToolSpec]) -> Vec<Chunk> {
         let p = MockProvider;
         let mut out = Vec::new();
-        let turn = Turn { system: "", messages, tools };
+        let turn = Turn {
+            system: "",
+            messages,
+            tools,
+        };
         tauri_safe_block(async {
             p.run(turn, &mut |c| out.push(c)).await.unwrap();
         });

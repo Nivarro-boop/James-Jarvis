@@ -1,16 +1,30 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Rechte der Jarvis-Oberfläche: Events, Fenster ziehen und die eigenen Fenster-Knöpfe. Alles Weitere läuft über geprüfte Befehle im Rust-Kern.",
-  "windows": ["main"],
+  "description": "Nur das lokale Hauptfenster darf die expliziten Jarvis-Befehle aufrufen und Ereignisse empfangen. Kein Event-Senden und kein Remote-Zugriff.",
+  "windows": [
+    "main"
+  ],
   "permissions": [
-    "core:default",
-    "core:event:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
-    "core:window:allow-minimize",
-    "core:window:allow-unminimize",
-    "core:window:allow-hide",
-    "core:window:allow-show",
-    "core:window:allow-close"
+    "allow-get-bootstrap",
+    "allow-save-settings",
+    "allow-set-secret",
+    "allow-connect-chatgpt",
+    "allow-disconnect-chatgpt",
+    "allow-chatgpt-models",
+    "allow-connect-google",
+    "allow-disconnect-google",
+    "allow-transcribe-audio",
+    "allow-resolve-confirm",
+    "allow-send-message",
+    "allow-cancel-turn",
+    "allow-clear-history",
+    "allow-open-url",
+    "allow-window-minimize",
+    "allow-window-hide",
+    "allow-window-close"
   ]
 }

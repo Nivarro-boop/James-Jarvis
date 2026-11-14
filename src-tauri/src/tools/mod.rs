@@ -2,6 +2,8 @@
 //! Jedes Tool hat Name, Beschreibung, JSON-Schema, Risikostufe und eine run-Funktion.
 
 pub mod basic;
+pub mod extended;
+pub mod google_tools;
 pub mod weather;
 
 use crate::agent::providers::ToolSpec;
@@ -30,7 +32,10 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn text(summary: impl Into<String>) -> Self {
-        Self { summary: summary.into(), panel: None }
+        Self {
+            summary: summary.into(),
+            panel: None,
+        }
     }
     pub fn with_panel(mut self, kind: &str, title: &str, data: Value) -> Self {
         self.panel = Some((kind.into(), title.into(), data));
@@ -43,6 +48,9 @@ pub struct ToolCtx {
     pub db: Arc<Db>,
     pub http: reqwest::Client,
     pub city: String,
+    pub permissions: crate::security::ToolPermissions,
+    pub provider_name: String,
+    pub secrets: Arc<crate::secrets::Secrets>,
 }
 
 #[async_trait]
@@ -75,6 +83,23 @@ impl Registry {
             Arc::new(basic::ListNotes),
             Arc::new(basic::Calc),
             Arc::new(weather::GetWeather),
+            Arc::new(extended::SystemInfo),
+            Arc::new(extended::OpenApp),
+            Arc::new(extended::OpenWebSearch),
+            Arc::new(extended::SearchWeb),
+            Arc::new(extended::ReadWikipedia),
+            Arc::new(extended::OpenLink),
+            Arc::new(extended::MusicSearch),
+            Arc::new(extended::MediaControl),
+            Arc::new(extended::AddTask),
+            Arc::new(extended::ListTasks),
+            Arc::new(extended::CompleteTask),
+            Arc::new(extended::AddIncome),
+            Arc::new(extended::ListIncome),
+            Arc::new(google_tools::SearchMail),
+            Arc::new(google_tools::CalendarEvents),
+            Arc::new(google_tools::SendMail),
+            Arc::new(google_tools::CreateEvent),
         ];
         Self { tools }
     }
@@ -85,8 +110,13 @@ impl Registry {
 
     /// Schemas zum Anbieten an das Modell.
     pub fn specs(&self) -> Vec<ToolSpec> {
+        self.specs_for(&crate::security::ToolPermissions::default())
+    }
+
+    pub fn specs_for(&self, permissions: &crate::security::ToolPermissions) -> Vec<ToolSpec> {
         self.tools
             .iter()
+            .filter(|t| permissions.allows(t.name()))
             .map(|t| ToolSpec {
                 name: t.name().to_string(),
                 description: t.description().to_string(),

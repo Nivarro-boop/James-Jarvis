@@ -1,6 +1,7 @@
 //! Wetter über Open-Meteo (kostenlos, ohne Key). Geocoding + aktuelle Werte.
 
 use super::{Outcome, Tool, ToolCtx};
+use crate::network::ResponseExt;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
@@ -44,11 +45,18 @@ impl Tool for GetWeather {
             .query(&[("name", city.as_str()), ("count", "1"), ("language", "de")])
             .send()
             .await?
-            .json()
+            .error_for_status()?
+            .bounded_json()
             .await?;
-        let place = geo["results"].get(0).ok_or_else(|| anyhow::anyhow!("Stadt nicht gefunden: {city}"))?;
-        let lat = place["latitude"].as_f64().unwrap_or_default();
-        let lon = place["longitude"].as_f64().unwrap_or_default();
+        let place = geo["results"]
+            .get(0)
+            .ok_or_else(|| anyhow::anyhow!("Stadt nicht gefunden: {city}"))?;
+        let lat = place["latitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Breitengrad fehlt"))?;
+        let lon = place["longitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Längengrad fehlt"))?;
         let name = place["name"].as_str().unwrap_or(&city).to_string();
         let country = place["country"].as_str().unwrap_or("").to_string();
 
@@ -64,18 +72,28 @@ impl Tool for GetWeather {
             ])
             .send()
             .await?
-            .json()
+            .error_for_status()?
+            .bounded_json()
             .await?;
 
         let cur = &wx["current"];
-        let temp = cur["temperature_2m"].as_f64().unwrap_or_default();
-        let feels = cur["apparent_temperature"].as_f64().unwrap_or_default();
-        let wind = cur["wind_speed_10m"].as_f64().unwrap_or_default();
-        let humidity = cur["relative_humidity_2m"].as_f64().unwrap_or_default();
+        let temp = cur["temperature_2m"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Temperatur fehlt"))?;
+        let feels = cur["apparent_temperature"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Gefühlte Temperatur fehlt"))?;
+        let wind = cur["wind_speed_10m"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Windgeschwindigkeit fehlt"))?;
+        let humidity = cur["relative_humidity_2m"]
+            .as_f64()
+            .ok_or_else(|| anyhow::anyhow!("Luftfeuchtigkeit fehlt"))?;
         let code = cur["weather_code"].as_i64().unwrap_or(-1);
         let desc = weather_text(code);
 
-        let summary = format!("{name}: {temp:.0} °C, {desc}, gefühlt {feels:.0} °C, Wind {wind:.0} km/h.");
+        let summary =
+            format!("{name}: {temp:.0} °C, {desc}, gefühlt {feels:.0} °C, Wind {wind:.0} km/h.");
         Ok(Outcome::text(summary).with_panel(
             "weather",
             &format!("Wetter — {name}"),

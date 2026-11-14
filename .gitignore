@@ -3,3 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/gen/schemas/
 *.log
+
+# Lokale Hilfsdateien von Hosting-/Vorschau-Werkzeugen (enthalten Zugangscodes)
+.hsk/
+.claude/launch.json

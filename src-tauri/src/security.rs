@@ -1,0 +1,172 @@
+//! Backend policy. A model's tool name, arguments and IDs never grant permission.
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const MAX_MESSAGE_BYTES: usize = 32_000;
+pub const MAX_ARGUMENT_BYTES: usize = 48_000;
+pub const MAX_TOOL_CALLS: usize = 12;
+pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Upper bound for one tool result that is stored in the conversation.
+pub const MAX_TOOL_RESULT_BYTES: usize = 24_000;
+/// Budget for the conversation that is sent to the provider with every request.
+pub const MAX_HISTORY_BYTES: usize = 120_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolPermissions {
+    pub web: bool,
+    pub pc: bool,
+    pub music: bool,
+    pub notes: bool,
+    pub business: bool,
+    pub google_read: bool,
+    pub google_write: bool,
+}
+
+impl Default for ToolPermissions {
+    fn default() -> Self {
+        Self {
+            web: true,
+            pc: true,
+            music: true,
+            notes: true,
+            business: true,
+            google_read: true,
+            google_write: false,
+        }
+    }
+}
+
+impl ToolPermissions {
+    pub fn allows(&self, tool: &str) -> bool {
+        match tool {
+            "clock" | "calc" => true,
+            "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link" => {
+                self.web
+            }
+            "system_info" | "open_app" => self.pc,
+            "music_search" | "media_control" => self.music,
+            "add_note" | "list_notes" | "add_task" | "list_tasks" | "complete_task" => self.notes,
+            "add_income" | "list_income" => self.business,
+            "search_gmail" | "list_calendar_events" => self.google_read,
+            "send_gmail" | "create_calendar_event" => self.google_write,
+            _ => false,
+        }
+    }
+}
+
+/// Validate the flat, primitive schemas used by the current registry. Fail closed
+/// on unsupported schema types, unknown fields, oversized strings and bad enums.
+pub fn validate_arguments(args: &Value, schema: &Value) -> Result<()> {
+    if args.to_string().len() > MAX_ARGUMENT_BYTES {
+        bail!("Werkzeugargumente sind zu groß.");
+    }
+    let object = args
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("Werkzeugargumente müssen ein Objekt sein."))?;
+    let properties = schema["properties"]
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("Ungültiges Werkzeugschema."))?;
+    if let Some(required) = schema["required"].as_array() {
+        for key in required {
+            if !key.as_str().is_some_and(|k| object.contains_key(k)) {
+                bail!("Pflichtangabe fehlt.");
+            }
+        }
+    }
+    let is_required = |key: &str| {
+        schema["required"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(key)))
+    };
+    for (key, value) in object {
+        let rule = properties
+            .get(key)
+            .ok_or_else(|| anyhow::anyhow!("Unbekanntes Werkzeugfeld: {key}"))?;
+        // Models often send null for an optional field; tools read it as absent.
+        if value.is_null() && !is_required(key) {
+            continue;
+        }
+        let valid = match rule["type"].as_str() {
+            Some("string") => value
+                .as_str()
+                .is_some_and(|s| s.len() <= 40_000 && !s.contains('\0')),
+            Some("integer") => value.as_i64().is_some(),
+            Some("number") => value.as_f64().is_some_and(f64::is_finite),
+            Some("boolean") => value.is_boolean(),
+            _ => false,
+        };
+        if !valid {
+            bail!("Ungültiger Wert für {key}.");
+        }
+        if let Some(choices) = rule["enum"].as_array() {
+            if !choices.contains(value) {
+                bail!("Nicht erlaubter Wert für {key}.");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_message(text: &str) -> Result<()> {
+    if text.trim().is_empty() || text.len() > MAX_MESSAGE_BYTES || text.contains('\0') {
+        bail!("Nachricht ist leer, ungültig oder größer als 32 KB.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn permissions_default_deny_unknown_and_google_writes() {
+        let mut p = ToolPermissions::default();
+        assert!(!p.allows("shell"));
+        assert!(!p.allows("send_gmail"));
+        p.google_write = true;
+        assert!(p.allows("send_gmail"));
+        p.notes = false;
+        for name in [
+            "list_notes",
+            "add_note",
+            "add_task",
+            "list_tasks",
+            "complete_task",
+        ] {
+            assert!(!p.allows(name));
+        }
+        p.web = false;
+        assert!(!p.allows("read_wikipedia"));
+        assert!(p.allows("clock"));
+    }
+
+    #[test]
+    fn arguments_reject_coercion_unknown_fields_and_invalid_enums() {
+        let schema = json!({"properties":{"action":{"type":"string","enum":["stop"]},"id":{"type":"integer"}},"required":["action"]});
+        assert!(validate_arguments(&json!({"action":"stop","id":3}), &schema).is_ok());
+        assert!(validate_arguments(&json!({"action":"stop","id":null}), &schema).is_ok());
+        for bad in [
+            json!({}),
+            json!({"action":null}),
+            json!([]),
+            json!({"action":"run"}),
+            json!({"action":"stop","id":"3"}),
+            json!({"action":"stop","command":"cmd.exe"}),
+        ] {
+            assert!(validate_arguments(&bad, &schema).is_err());
+        }
+    }
+
+    #[test]
+    fn inputs_are_bounded() {
+        assert!(validate_message("Hallo 🦊").is_ok());
+        assert!(validate_message(" ").is_err());
+        assert!(validate_message(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        let schema = json!({"properties":{"text":{"type":"string"}}});
+        assert!(validate_arguments(&json!({"text":"x".repeat(40_001)}), &schema).is_err());
+        assert!(validate_arguments(&json!({"text":"a\0b"}), &schema).is_err());
+    }
+}

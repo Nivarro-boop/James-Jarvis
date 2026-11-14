@@ -1,0 +1,168 @@
+use super::{Chunk, Msg, Provider, Sink, ToolCall, Turn};
+use crate::secrets::Secrets;
+use async_trait::async_trait;
+use eventsource_stream::Eventsource;
+use futures_util::{StreamExt, TryStreamExt};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub struct ChatGptProvider {
+    pub client: reqwest::Client,
+    pub secrets: Arc<Secrets>,
+    pub lock: Arc<tokio::sync::Mutex<()>>,
+    pub model: String,
+}
+
+fn input(history: &[Msg]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for m in history {
+        match m.role.as_str() {
+            "user" => out.push(json!({"role":"user","content":m.content})),
+            "assistant" => {
+                if let Some(items) = m.provider_data.as_ref().and_then(Value::as_array) {
+                    out.extend(items.iter().cloned());
+                } else {
+                    if !m.content.is_empty() {
+                        out.push(json!({"role":"assistant","content":m.content}));
+                    }
+                    if let Some(calls) = &m.tool_calls {
+                        for c in calls {
+                            out.push(json!({"type":"function_call","call_id":c.id,"name":c.name,"namespace":"jarvis","arguments":c.arguments.to_string()}));
+                        }
+                    }
+                }
+            }
+            "tool" => out.push(
+                json!({"type":"function_call_output","call_id":m.tool_call_id,"output":m.content}),
+            ),
+            _ => (),
+        }
+    }
+    out
+}
+
+#[async_trait]
+impl Provider for ChatGptProvider {
+    fn id(&self) -> &'static str {
+        "chatgpt"
+    }
+    async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()> {
+        let token = {
+            let _guard = self.lock.lock().await;
+            crate::chatgpt::access_token(&self.client, &self.secrets).await?
+        };
+        let defs: Vec<Value> = turn.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
+        let response=self.client.post("https://api.openai.com/v1/responses").bearer_auth(token).json(&json!({"model":self.model,"instructions":turn.system,"input":input(turn.messages),"tools":[{"type":"namespace","name":"jarvis","description":"Lokale Jarvis-Werkzeuge","tools":defs}],"store":false,"stream":true,"include":["reasoning.encrypted_content"]})).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            anyhow::bail!(
+                "ChatGPT-Anfrage fehlgeschlagen ({status}). Bitte Konto und Nutzungslimit prüfen."
+            );
+        }
+        let mut received = 0usize;
+        let bounded = response.bytes_stream().map(move |chunk| {
+            let chunk = chunk.map_err(std::io::Error::other)?;
+            received = received.saturating_add(chunk.len());
+            if received > crate::security::MAX_RESPONSE_BYTES {
+                return Err(std::io::Error::other(
+                    "ChatGPT-Datenstrom überschreitet die Größenbegrenzung.",
+                ));
+            }
+            Ok(chunk)
+        });
+        let mut stream = bounded.eventsource();
+        let mut completed = false;
+        while let Some(event) = stream.try_next().await? {
+            if event.data == "[DONE]" {
+                break;
+            }
+            if event.data.trim().is_empty() {
+                continue;
+            }
+            let item: Value = serde_json::from_str(&event.data)?;
+            match item["type"].as_str().unwrap_or("") {
+                "response.output_text.delta" => {
+                    if let Some(text) = item["delta"].as_str() {
+                        sink(Chunk::Text(text.into()));
+                    }
+                }
+                "response.completed" => {
+                    let output = item
+                        .pointer("/response/output")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| anyhow::anyhow!("ChatGPT-Antwort ohne Ausgabe"))?;
+                    sink(Chunk::ProviderData(json!(output)));
+                    for part in output {
+                        if part["type"] == "function_call" {
+                            let id = part["call_id"]
+                                .as_str()
+                                .ok_or_else(|| anyhow::anyhow!("Tool-Aufruf ohne ID"))?;
+                            let name = part["name"]
+                                .as_str()
+                                .ok_or_else(|| anyhow::anyhow!("Tool-Aufruf ohne Namen"))?;
+                            let name = name.strip_prefix("jarvis.").unwrap_or(name);
+                            let args = part["arguments"].as_str().unwrap_or("{}");
+                            sink(Chunk::ToolCall(ToolCall {
+                                id: id.into(),
+                                name: name.into(),
+                                arguments: super::parse_arguments(args),
+                            }));
+                        }
+                    }
+                    completed = true;
+                    break;
+                }
+                "response.failed" | "response.incomplete" | "error" => {
+                    let message = item
+                        .pointer("/response/error/message")
+                        .or_else(|| item.pointer("/error/message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Antwort wurde nicht abgeschlossen.");
+                    let code = item
+                        .pointer("/response/error/code")
+                        .or_else(|| item.pointer("/error/code"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    if code.starts_with("subscription_sharing_usage_") {
+                        sink(Chunk::LimitReached {
+                            code: code.into(),
+                            message: message.into(),
+                        });
+                        sink(Chunk::Done);
+                        return Ok(());
+                    }
+                    anyhow::bail!("ChatGPT ({code}): {message}");
+                }
+                _ => (),
+            }
+        }
+        if !completed {
+            anyhow::bail!("ChatGPT-Datenstrom endete vor Abschluss.");
+        }
+        sink(Chunk::Done);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn input_preserves_response_items_and_tool_outputs() {
+        let mut assistant = Msg::assistant("Checking");
+        assistant.provider_data = Some(json!([
+            {"type":"reasoning","id":"rs_1","encrypted_content":"opaque"},
+            {"type":"function_call","namespace":"jarvis","name":"clock","call_id":"call_1","arguments":"{}"}
+        ]));
+        let messages = vec![
+            Msg::user("Wie spät?"),
+            assistant,
+            Msg::tool_result("call_1", "12:00"),
+        ];
+        let items = input(&messages);
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[1]["encrypted_content"], "opaque");
+        assert_eq!(items[3]["call_id"], "call_1");
+        assert_eq!(items[3]["output"], "12:00");
+    }
+}

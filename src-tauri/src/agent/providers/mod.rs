@@ -1,7 +1,11 @@
 //! Ein Provider ist ein "Gehirn" (ChatGPT-Abo, Anthropic, OpenAI, Gemini, Mock).
 //! Alle liefern denselben Strom aus Text-Stücken und Tool-Aufrufen.
 
+pub mod anthropic;
+pub mod chatgpt;
+pub mod gemini;
 pub mod mock;
+pub mod openai;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -19,20 +23,47 @@ pub struct Msg {
     /// Bei role=assistant mit Tool-Aufrufen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// Provider-specific response parts, including Gemini thought signatures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_data: Option<Value>,
 }
 
 impl Msg {
     pub fn user(text: impl Into<String>) -> Self {
-        Self { role: "user".into(), content: text.into(), tool_call_id: None, tool_calls: None }
+        Self {
+            role: "user".into(),
+            content: text.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            provider_data: None,
+        }
     }
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { role: "assistant".into(), content: text.into(), tool_call_id: None, tool_calls: None }
+        Self {
+            role: "assistant".into(),
+            content: text.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            provider_data: None,
+        }
     }
     pub fn system(text: impl Into<String>) -> Self {
-        Self { role: "system".into(), content: text.into(), tool_call_id: None, tool_calls: None }
+        Self {
+            role: "system".into(),
+            content: text.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            provider_data: None,
+        }
     }
     pub fn tool_result(call_id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { role: "tool".into(), content: text.into(), tool_call_id: Some(call_id.into()), tool_calls: None }
+        Self {
+            role: "tool".into(),
+            content: text.into(),
+            tool_call_id: Some(call_id.into()),
+            tool_calls: None,
+            provider_data: None,
+        }
     }
 }
 
@@ -41,6 +72,17 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+}
+
+/// Parses the argument string of a function call. Models sometimes send an empty
+/// string for a tool without parameters. Malformed JSON is kept as a string so
+/// that argument validation rejects this one call and reports it to the model
+/// instead of aborting the whole turn.
+pub fn parse_arguments(raw: &str) -> Value {
+    if raw.trim().is_empty() {
+        return serde_json::json!({});
+    }
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
 }
 
 /// Schema eines Tools, wie es dem Modell angeboten wird.
@@ -56,8 +98,12 @@ pub struct ToolSpec {
 pub enum Chunk {
     Text(String),
     ToolCall(ToolCall),
+    ProviderData(Value),
     /// Abo-/Nutzungslimit erreicht (nur ChatGPT-Abo): Code + Hinweis.
-    LimitReached { code: String, message: String },
+    LimitReached {
+        code: String,
+        message: String,
+    },
     Done,
 }
 
@@ -82,4 +128,20 @@ pub trait Provider: Send + Sync {
     fn id(&self) -> &'static str;
     /// Ruft das Modell und meldet jedes Stück über `sink`.
     async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_tolerate_empty_strings_and_keep_malformed_json_visible() {
+        assert_eq!(parse_arguments(""), serde_json::json!({}));
+        assert_eq!(parse_arguments("  "), serde_json::json!({}));
+        assert_eq!(
+            parse_arguments(r#"{"city":"Wien"}"#),
+            serde_json::json!({"city":"Wien"})
+        );
+        assert_eq!(parse_arguments("{bad"), Value::String("{bad".into()));
+    }
 }

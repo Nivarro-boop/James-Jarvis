@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-confirm"
+description = "Enables the resolve_confirm command without any pre-configured scope."
+commands.allow = ["resolve_confirm"]
+
+[[permission]]
+identifier = "deny-resolve-confirm"
+description = "Denies the resolve_confirm command without any pre-configured scope."
+commands.deny = ["resolve_confirm"]
