@@ -196,3 +196,30 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .confirmation-dialog h2 { font-size: 20px; overflow-wrap: anywhere; margin: 10px 0; }
 .confirmation-dialog p { line-height: 1.5; color: var(--muted); font-size: 13px; }
 .confirmation-dialog .confirm-btns { justify-content: flex-end; align-items: center; margin-top: 16px; }
+
+/* Vorschläge im leeren Zustand */
+.suggestions { display: grid; gap: 12px; justify-items: center; white-space: normal; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.chip { height: 34px; padding: 0 14px; font-size: 13px; color: var(--text); transition: background .15s, border-color .15s, transform .15s; }
+.chip:hover:not(:disabled) { border-color: rgba(122, 162, 255, .6); transform: translateY(-1px); }
+.link-btn { height: auto; padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.link-btn:hover { background: none; color: #a9c2ff; }
+
+/* Einheitliche Glasoptik für Einstellungen */
+.settings { background: rgba(16, 20, 31, .96); border-color: var(--line); color: var(--text); backdrop-filter: blur(24px); border-radius: var(--radius); }
+.settings input:not([type=checkbox]), .settings select { background: var(--glass); border-color: var(--line); border-radius: 10px; }
+.settings input:not([type=checkbox]):focus, .settings select:focus { border-color: rgba(122, 162, 255, .6); }
+.settings select option { background: #10141f; }
+.settings-nav button[aria-pressed=true] { background: var(--accent); color: #0a0d14; border-color: transparent; font-weight: 600; }
+.eyebrow, .connection { color: var(--accent); }
+.settings-intro, .settings-content p, .permission-row small { color: var(--muted); }
+.settings-content label { color: var(--text); }
+.settings input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin-right: 8px; }
+.confirmation-dialog { background: rgba(16, 20, 31, .97); border-color: var(--line); }
+
+/* Sanfte Übergänge */
+button { transition: background .15s, opacity .15s; }
+.caption .jarvis, .caption .you { animation: rise .25s ease-out; }
+.inputbar input { transition: border-color .15s, background .15s; }
+button.primary:hover:not(:disabled) { background: #93b4ff; }
+button.primary.stop:hover { background: #ff93a5; }

@@ -78,6 +78,17 @@ export function Settings({ settings, onSaved, onClose }: Props) {
       setError(String(e));
     } finally { setWorking(false); }
   };
+  // Onboarding shortcut: start at once with the demo; everything stays changeable later.
+  const quickStart = async () => {
+    setWorking(true); setError("");
+    try {
+      const backend = await getBackend();
+      const next = { ...draft, provider: "mock", mic_enabled: false, wake_word: false, setup_done: true };
+      await backend.saveSettings(next);
+      const boot = await backend.bootstrap();
+      onSaved(boot.settings ?? next);
+    } catch (e) { setError(String(e)); } finally { setWorking(false); }
+  };
   const selected = draft.provider as string;
   return <div className="settings-backdrop"><section ref={dialog} tabIndex={-1} className="settings" onKeyDown={e => {
     if (e.key === "Escape" && !onboarding && !working) { e.stopPropagation(); onClose(); }
@@ -89,7 +100,7 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog.current)) { e.preventDefault(); first.focus(); }
   }} role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div className="settings-heading"><div><span className="eyebrow">JARVIS · KONFIGURATION</span><h2 id="settings-title">{settings.setup_done ? "Einstellungen" : "Willkommen bei Jarvis"}</h2></div>{settings.setup_done && <button disabled={working} onClick={onClose} aria-label="Schließen">×</button>}</div>
-    {!settings.setup_done && <p className="settings-intro">In sechs Schritten startklar. Sprache und Google-Dienste sind optional. Du kannst auch mit der Demo beginnen.</p>}
+    {!settings.setup_done && <p className="settings-intro">In sechs Schritten startklar. Sprache und Google-Dienste sind optional. Du kannst auch mit der Demo beginnen. <button type="button" className="link-btn" disabled={working} onClick={() => void quickStart()}>Sofort mit Demo starten</button></p>}
     <nav className="settings-nav" aria-label="Einstellungsbereiche">
       {([ ["account", "Anbieter"], ["voice", "Sprache"], ["desktop", "Desktop"], ["services", "Dienste"], ["security", "Sicherheit"], ["review", "Prüfen"] ] as [Section, string][]).map(([id, label]) => <button key={id} type="button" aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
     </nav>

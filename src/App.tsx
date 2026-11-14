@@ -35,6 +35,24 @@ function LiveOrb({ size }: { size: number }) {
   return <Orb state={useDisplayState()} level={level} size={size} />;
 }
 
+const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Was kannst du alles?"];
+
+// Empty state: one click sends a first question.
+function Suggestions() {
+  const blocked = useStore((s) => !s.ready || s.submitting || s.state === "thinking");
+  const send = useStore((s) => s.send);
+  return (
+    <div className="suggestions">
+      <p className="muted">Frag etwas oder probier einen Vorschlag.</p>
+      <div className="chips">
+        {SUGGESTIONS.map((text) => (
+          <button key={text} type="button" className="chip" disabled={blocked} onClick={() => void send(text).catch(() => {})}>{text}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Caption() {
   const userText = useStore((s) => s.userText);
   const assistantText = useStore((s) => s.assistantText);
@@ -52,7 +70,7 @@ function Caption() {
     <div className="caption">
       {userText && <p className="you">{userText}</p>}
       {assistantText && <div className="jarvis" aria-live="polite" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />}
-      {!userText && !assistantText && <p className="muted">Schreib unten eine Nachricht.</p>}
+      {!userText && !assistantText && <Suggestions />}
     </div>
   );
 }
@@ -117,7 +135,7 @@ function Composer() {
           autoFocus
         />
         {thinking
-          ? <button className="primary stop" type="button" onClick={() => void cancel()}>Stopp</button>
+          ? <button className="primary stop" type="button" title="Antwort stoppen (Esc)" onClick={() => void cancel()}>Stopp</button>
           : <button className="primary" type="submit" disabled={!ready || submitting || !text.trim()}>Senden</button>}
       </form>
     </div>
@@ -138,6 +156,19 @@ export function App() {
 
   useEffect(() => { void init(); }, [init]);
 
+  // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('[role="dialog"], dialog[open]')) return;
+      const store = useStore.getState();
+      if (e.key === "Escape" && store.state === "thinking") { e.preventDefault(); void store.cancel(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "n" && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
+      else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings(true); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const win = (action: "minimize" | "hide" | "close") => {
     void getBackend().then((b) => b[action]());
   };
@@ -148,8 +179,8 @@ export function App() {
         <span className="brand" data-tauri-drag-region>JARVIS</span>
         <span className="status" data-tauri-drag-region role="status">{STATE_LABEL[status] ?? status}</span>
         <div className="win-btns">
-          <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch">＋</button>
-          <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Einstellungen" title="Einstellungen">⚙</button>
+          <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch (Strg+N)">＋</button>
+          <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Einstellungen" title="Einstellungen (Strg+,)">⚙</button>
           <button className="icon-btn" onClick={() => win("minimize")} aria-label="Minimieren" title="Minimieren">–</button>
           <button className="icon-btn" onClick={() => win("close")} aria-label="In den Infobereich schließen" title="In den Infobereich schließen">×</button>
         </div>
