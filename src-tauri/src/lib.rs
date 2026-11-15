@@ -10,6 +10,7 @@ mod db;
 mod desktop;
 mod events;
 mod google;
+mod memory;
 mod network;
 mod oauth;
 mod secrets;
@@ -492,6 +493,21 @@ async fn synthesize_speech(state: State<'_, AppState>, text: String) -> Result<S
     Ok(base64::engine::general_purpose::STANDARD.encode(audio))
 }
 
+/// Gedächtnis-Einträge für die Einstellungen.
+#[tauri::command]
+fn list_memory(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
+    state.db.memory_entries().map_err(|e| e.to_string())
+}
+
+/// Löscht einen Gedächtnis-Eintrag; der Nutzer löst das selbst in den Einstellungen aus.
+#[tauri::command]
+fn delete_memory(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    state
+        .db
+        .delete(db::Table::Memory, id)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn resolve_confirm(state: State<'_, AppState>, id: String, approved: bool) -> Result<(), String> {
     state.pending.resolve(&id, approved)
@@ -555,6 +571,12 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
             source: "chat".into(),
         });
 
+        // Das Gedächtnis steht nur im Prompt, wenn der Nutzer es erlaubt.
+        let facts = if settings.tool_permissions.memory {
+            db.list_memory().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let ctx = tools::ToolCtx {
             db,
             http,
@@ -563,7 +585,10 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
             provider_name: settings.provider.clone(),
             secrets,
         };
-        let system = agent_system_prompt(&settings);
+        let mut system = agent_system_prompt(&settings);
+        if settings.tool_permissions.memory {
+            system.push_str(&memory::prompt_block(&facts));
+        }
 
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
         let mut local = history.lock().unwrap().clone();
@@ -701,6 +726,8 @@ pub fn run() {
             set_secret,
             transcribe_audio,
             synthesize_speech,
+            list_memory,
+            delete_memory,
             connect_chatgpt,
             disconnect_chatgpt,
             chatgpt_models,

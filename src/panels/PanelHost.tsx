@@ -133,6 +133,23 @@ function Body({ panel }: { panel: Panel }) {
         </>
       );
     }
+    case "memory": {
+      const entries: any[] = d.entries ?? [];
+      return (
+        <>
+          {entries.length > 0 && <p className="panel-note">{entries.length} {entries.length === 1 ? "Eintrag" : "Einträge"} · steht Jarvis in jedem Gespräch zur Verfügung</p>}
+          <ul className="list">
+            {entries.map((e) => (
+              <li key={e.id}>
+                <span>{e.fact}</span>
+                <small className="muted">#{e.id}</small>
+              </li>
+            ))}
+            {entries.length === 0 && <li className="muted">Noch nichts gemerkt.</li>}
+          </ul>
+        </>
+      );
+    }
     case "limit":
       return (
         <div>

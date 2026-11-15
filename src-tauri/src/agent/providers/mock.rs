@@ -47,6 +47,25 @@ impl Provider for MockProvider {
             return Ok(());
         }
 
+        // "Merk dir, dass ..." → Gedächtnis-Werkzeug mit dem Rest des Satzes.
+        if let Some(position) = last.find("merk dir") {
+            if turn.tools.iter().any(|t| t.name == "remember") {
+                let fact = last[position + "merk dir".len()..]
+                    .trim_start_matches([',', ':', ' '])
+                    .trim_start_matches("dass ")
+                    .trim();
+                if !fact.is_empty() {
+                    sink(Chunk::ToolCall(ToolCall {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        name: "remember".into(),
+                        arguments: json!({ "fact": fact }),
+                    }));
+                    sink(Chunk::Done);
+                    return Ok(());
+                }
+            }
+        }
+
         for word in ["Alles", "klar", "—", "Mock-Modus", "aktiv."] {
             sink(Chunk::Text(format!("{word} ")));
         }

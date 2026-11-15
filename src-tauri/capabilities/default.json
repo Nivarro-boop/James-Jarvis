@@ -19,6 +19,8 @@
     "allow-disconnect-google",
     "allow-transcribe-audio",
     "allow-synthesize-speech",
+    "allow-list-memory",
+    "allow-delete-memory",
     "allow-resolve-confirm",
     "allow-send-message",
     "allow-cancel-turn",

@@ -20,6 +20,8 @@ pub struct ToolPermissions {
     pub music: bool,
     pub notes: bool,
     pub business: bool,
+    /// Dauerhaftes Gedächtnis über den Nutzer (Werkzeuge und Systemprompt).
+    pub memory: bool,
     pub google_read: bool,
     pub google_write: bool,
 }
@@ -32,6 +34,7 @@ impl Default for ToolPermissions {
             music: true,
             notes: true,
             business: true,
+            memory: true,
             google_read: true,
             google_write: false,
         }
@@ -49,6 +52,7 @@ impl ToolPermissions {
             "music_search" | "media_control" => self.music,
             "add_note" | "list_notes" | "add_task" | "list_tasks" | "complete_task" => self.notes,
             "add_income" | "list_income" => self.business,
+            "remember" | "forget_memory" => self.memory,
             "search_gmail" | "list_calendar_events" => self.google_read,
             "send_gmail" | "create_calendar_event" => self.google_write,
             _ => false,
@@ -138,6 +142,10 @@ mod tests {
         ] {
             assert!(!p.allows(name));
         }
+        assert!(p.allows("remember"));
+        p.memory = false;
+        assert!(!p.allows("remember"));
+        assert!(!p.allows("forget_memory"));
         p.web = false;
         assert!(!p.allows("read_wikipedia"));
         assert!(p.allows("clock"));

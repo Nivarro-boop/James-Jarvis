@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getBackend } from "./backend";
+import { getBackend, type MemoryEntry } from "./backend";
 import { setupProblems } from "./setupLogic";
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
 import { piperDownload, piperRemove, piperStored, piperSynthesize, piperVoice } from "./piperVoice";
@@ -43,6 +43,8 @@ export function Settings({ settings, onSaved, onClose }: Props) {
   const [piperReady, setPiperReady] = useState<boolean | null>(null);
   const [piperProgress, setPiperProgress] = useState<number | null>(null);
   const testAudio = useRef<HTMLAudioElement | null>(null);
+  // Gedächtnis: null = noch nicht geladen.
+  const [memory, setMemory] = useState<MemoryEntry[] | null>(null);
   const update = (name: string, value: unknown) => { setError(""); setNotice(""); setDraft((s: any) => ({ ...s, [name]: value })); };
   const refresh = async () => { const b = await getBackend(); const boot = await b.bootstrap(); setConnected(boot.secrets ?? {}); useStore.setState({ secrets: boot.secrets ?? {} }); return boot; };
   const loadModels = async () => {
@@ -125,6 +127,20 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     } catch (e) { setError(`Lokale Stimme: ${String(e)}`); } finally { setWorking(false); }
   };
   useEffect(() => stopTest, []);
+  useEffect(() => {
+    if (section !== "security") return;
+    let current = true;
+    void getBackend().then((b) => b.listMemory()).then((list) => { if (current) setMemory(list); }).catch((e) => { if (current) setError(String(e)); });
+    return () => { current = false; };
+  }, [section]);
+  const forget = async (id: number) => {
+    setError("");
+    try {
+      const backend = await getBackend();
+      await backend.deleteMemory(id);
+      setMemory(await backend.listMemory());
+    } catch (e) { setError(String(e)); }
+  };
   const selected = draft.provider as string;
   return <div className="settings-backdrop"><section ref={dialog} tabIndex={-1} className="settings" onKeyDown={e => {
     if (e.key === "Escape" && !onboarding && !working) { e.stopPropagation(); onClose(); }
@@ -156,7 +172,7 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     </>}
     {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du Jarvis wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> Jarvis bei Windows-Anmeldung starten</label></>}
     {section === "services" && <><h3>Google-Dienste</h3><div className="setting-card"><h4>Gmail & Kalender <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4><p>Jarvis kann E-Mails suchen und senden sowie Termine lesen und erstellen. Abgerufene Inhalte werden an den gewählten KI-Anbieter übermittelt. Abrufen, Senden und Erstellen erfordern deine Bestätigung. Senden und Erstellen müssen zusätzlich unter Sicherheit freigeschaltet sein.</p><p>Für die Verbindung benötigst du in Google Cloud einen OAuth-Client vom Typ „Desktop-App“ mit aktivierter Gmail- und Calendar-API.</p>{!connected.google ? <><label>Google OAuth-Client-ID<input autoComplete="off" value={googleId} onChange={e => setGoogleId(e.target.value)} /></label><label>Google OAuth-Client-Secret<input type="password" autoComplete="off" value={googleSecret} onChange={e => setGoogleSecret(e.target.value)} /></label><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(googleId, googleSecret); setGoogleSecret(""); }, "Google verbunden.")}>Google verbinden</button></> : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}</div><p className="muted">Weitere Werkzeuge: Uhr, Wetter, Notizen, Aufgaben, Einnahmen, PC-Status, Wikipedia und Musiksuche. Browseröffnungen und Einnahmen erfordern eine Bestätigung.</p></>}
-    {section === "security" && <><h3>Sicherheit & Daten</h3><p>Du entscheidest, welche Werkzeuge Jarvis verwenden darf. Gesperrte Bereiche werden im Rust-Kern blockiert. Uhr und Rechner bleiben verfügbar.</p><div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div><div className="setting-card"><h4>Was bleibt wo?</h4><p>API-Schlüssel und Login-Tokens werden unter Windows mit DPAPI verschlüsselt. Lokale Notizen, Aufgaben und Einnahmen liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Der Gesprächsverlauf bleibt im Arbeitsspeicher und wird für Antworten an den gewählten Anbieter gesendet.</p><p>Eine Änderung der Tool-Freigaben oder des KI-Anbieters startet ein neues Gespräch, damit alte Werkzeugdaten nicht erneut mitgesendet werden. Bereits an Anbieter übermittelte Daten werden dadurch nicht gelöscht.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Tool-Ergebnis verlangt. Solche Inhalte können irreführende Anweisungen enthalten.</p></div></>}
+    {section === "security" && <><h3>Sicherheit & Daten</h3><p>Du entscheidest, welche Werkzeuge Jarvis verwenden darf. Gesperrte Bereiche werden im Rust-Kern blockiert. Uhr und Rechner bleiben verfügbar.</p><div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div><div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß Jarvis dauerhaft über dich. Die Einträge stehen in jeder Anfrage an den KI-Anbieter. Sag „Merk dir, dass …“, um etwas hinzuzufügen; hier kannst du Einträge löschen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div><div className="setting-card"><h4>Was bleibt wo?</h4><p>API-Schlüssel und Login-Tokens werden unter Windows mit DPAPI verschlüsselt. Lokale Notizen, Aufgaben, Einnahmen und das Gedächtnis liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Der Gesprächsverlauf bleibt im Arbeitsspeicher und wird für Antworten an den gewählten Anbieter gesendet.</p><p>Eine Änderung der Tool-Freigaben oder des KI-Anbieters startet ein neues Gespräch, damit alte Werkzeugdaten nicht erneut mitgesendet werden. Bereits an Anbieter übermittelte Daten werden dadurch nicht gelöscht.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Tool-Ergebnis verlangt. Solche Inhalte können irreführende Anweisungen enthalten.</p></div></>}
     {section === "review" && <><h3>Deine Einrichtung</h3><dl className="setup-summary"><div><dt>Anbieter</dt><dd>{selected === "mock" ? "Demo ohne KI" : selected === "chatgpt" ? "ChatGPT-Plan" : names[selected]}</dd></div><div><dt>Modell</dt><dd>{selected === "mock" ? "Demo" : draft.models[selected] || "Noch nicht gewählt"}</dd></div><div><dt>Sprache</dt><dd>{draft.mic_enabled ? "Mikrofon aktivierbar" : "Mikrofon aus"} · {draft.speak ? "Vorlesen an" : "Vorlesen aus"}</dd></div><div><dt>Desktop</dt><dd>{draft.hotkey || "Kein Hotkey"} · {draft.autostart ? "Mit Windows starten" : "Manuell starten"}</dd></div><div><dt>Werkzeuge</dt><dd>{permissionGroups.filter(g => draft.tool_permissions[g.key]).map(g => g.label).join(", ") || "Nur Uhr & Rechner"}</dd></div><div><dt>Google</dt><dd>{connected.google ? "Verbunden" : "Optional, nicht verbunden"}</dd></div></dl>{problems.length ? <ul className="setup-problems">{problems.map(p => <li key={p}>{p}</li>)}</ul> : <p className="settings-notice">Alle benötigten Angaben sind vorhanden.</p>}<p className="muted">Diese Prüfung kontrolliert die Konfiguration. Ob Schlüssel und Konten funktionieren, zeigt erst eine tatsächliche Anfrage.</p></>}
     </div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}

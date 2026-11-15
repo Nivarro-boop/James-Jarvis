@@ -4,6 +4,7 @@
 pub mod basic;
 pub mod extended;
 pub mod google_tools;
+pub mod memory;
 pub mod weather;
 
 use crate::agent::providers::ToolSpec;
@@ -96,6 +97,8 @@ impl Registry {
             Arc::new(extended::CompleteTask),
             Arc::new(extended::AddIncome),
             Arc::new(extended::ListIncome),
+            Arc::new(memory::Remember),
+            Arc::new(memory::ForgetMemory),
             Arc::new(google_tools::SearchMail),
             Arc::new(google_tools::CalendarEvents),
             Arc::new(google_tools::SendMail),

@@ -366,3 +366,9 @@ button.primary.stop, button.primary.stop:hover { background: linear-gradient(135
 }
 .jarvis pre:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
 .code-copy:hover { color: var(--text); }
+
+/* Gedächtnis in den Einstellungen */
+.memory-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.memory-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px 8px 12px; background: var(--glass); border-radius: 10px; font-size: 13px; }
+.memory-list span { min-width: 0; overflow-wrap: anywhere; }
+.memory-list button { flex: none; height: 28px; padding: 0 10px; font-size: 12px; }

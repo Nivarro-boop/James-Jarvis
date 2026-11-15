@@ -96,6 +96,16 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Gedächtnis-Einträge für die Oberfläche, älteste zuerst.
+    pub fn memory_entries(&self) -> Result<Vec<Value>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, fact, created FROM memory ORDER BY id ASC")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(json!({"id": r.get::<_, i64>(0)?, "fact": r.get::<_, String>(1)?, "created": r.get::<_, String>(2)?}))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn add_income(&self, amount: f64, source: &str, date: &str, note: &str) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -159,6 +169,10 @@ mod tests {
 
         db.add_text(Table::Memory, "Trinkt Kaffee schwarz").unwrap();
         assert_eq!(db.list_memory().unwrap()[0].1, "Trinkt Kaffee schwarz");
+        assert_eq!(
+            db.memory_entries().unwrap()[0]["fact"],
+            "Trinkt Kaffee schwarz"
+        );
 
         db.add_income(250.0, "Kunde A", "2026-11-10", "").unwrap();
         db.add_income(100.0, "Kunde B", "2026-10-01", "").unwrap();

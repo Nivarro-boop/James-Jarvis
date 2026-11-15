@@ -5,6 +5,7 @@ import { simpleCalc } from "./chatLogic";
 import type { UiEvent } from "./types";
 
 type Listener = (ev: UiEvent) => void;
+export interface MemoryEntry { id: number; fact: string; created: string }
 
 interface Backend {
   bootstrap(): Promise<any>;
@@ -16,6 +17,8 @@ interface Backend {
   clearHistory(): Promise<void>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
+  listMemory(): Promise<MemoryEntry[]>;
+  deleteMemory(id: number): Promise<boolean>;
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
@@ -45,6 +48,8 @@ async function realBackend(): Promise<Backend> {
     clearHistory: () => invoke("clear_history"),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
+    listMemory: () => invoke("list_memory"),
+    deleteMemory: (id) => invoke("delete_memory", { id }),
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
@@ -72,6 +77,8 @@ function mockBackend(): Backend {
   const confirms = new Map<string, (approved: boolean) => void>();
   let settings: any = { user_name: "", city: "Wien", provider: "mock", models: { openai: "gpt-4.1-mini" }, setup_done: false, speak: false, mic_enabled: false, wake_word: false, hotkey: "Alt+J", autostart: false };
   let secrets: Record<string, boolean> = {};
+  let memory: MemoryEntry[] = [{ id: 1, fact: "Wohnt in Wien.", created: "2026-11-10 09:00" }];
+  let memoryId = 1;
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
     while (Date.now() < end && !cancelled) await new Promise((r) => setTimeout(r, 50));
@@ -136,6 +143,24 @@ function mockBackend(): Backend {
       emit({ type: "activity", id: "a" + id, tool: "list_income", label: "Einnahmen anzeigen", status: "done", detail: "2 Einträge" });
       emit({ type: "panel", id: "p" + id, kind: "income", title: "Einnahmen", data: { entries, total: 1730.5, since: "2026-11-01" } });
       if (!cancelled) await answer(id, "Im November sind es bisher **1.730,50 €**.");
+    } else if (/merk dir/i.test(text)) {
+      const fact = text.replace(/^.*?merk dir[,:]?\s*(dass\s+)?/i, "").trim() || "Mag kurze Antworten.";
+      const activity = "a" + id;
+      const confirm = "c" + id;
+      emit({ type: "activity", id: activity, tool: "remember", label: `Merken: ${fact}`, status: "running", detail: null });
+      emit({ type: "confirm", id: confirm, title: `Merken: ${fact}`, detail: `Werkzeug: remember\n\n${JSON.stringify({ fact }, null, 2)}` });
+      const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
+      confirms.delete(confirm);
+      emit({ type: "confirm_resolved", id: confirm });
+      if (approved) {
+        memory = [...memory, { id: ++memoryId, fact, created: new Date().toISOString().slice(0, 16).replace("T", " ") }];
+        emit({ type: "panel", id: "p" + id, kind: "memory", title: "Gedächtnis", data: { entries: memory } });
+      }
+      emit({ type: "activity", id: activity, tool: "remember", label: `Merken: ${fact}`, status: approved ? "done" : "denied", detail: null });
+      if (!cancelled) await answer(id, approved ? "Ist gemerkt." : "In Ordnung, ich merke mir das nicht.");
+    } else if (/was weißt du|gedächtnis/i.test(text)) {
+      emit({ type: "panel", id: "p" + id, kind: "memory", title: "Gedächtnis", data: { entries: memory } });
+      if (!cancelled) await answer(id, memory.length ? `Ich weiß ${memory.length === 1 ? "eine Sache" : `${memory.length} Dinge`} über dich:\n\n${memory.map((m) => `- ${m.fact}`).join("\n")}` : "Noch nichts. Sag zum Beispiel: *Merk dir, dass ich Kaffee schwarz trinke.*");
     } else if (/notiz/i.test(text)) {
       const notes = [
         { id: 2, text: "Geschenk für Mama besorgen", created: "14.11.2026" },
@@ -157,7 +182,7 @@ function mockBackend(): Backend {
       await pause(8000);
       if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
     if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
     emit({ type: "state", state: "idle" });
@@ -184,6 +209,8 @@ function mockBackend(): Backend {
     saveSettings: async (value) => { settings = value; },
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
     clearHistory: async () => {},
+    listMemory: async () => memory,
+    deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
     synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },

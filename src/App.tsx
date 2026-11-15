@@ -62,7 +62,7 @@ function VoiceHint() {
   return <p className="voice-hint" aria-live="polite">{mic ? (VOICE_HINT[state] ?? "") : "Mikrofon in den Einstellungen → Sprache aktivieren"}</p>;
 }
 
-const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Zeig meine Aufgaben", "Was kannst du alles?"];
+const SUGGESTIONS = ["Wie wird das Wetter?", "Was weißt du über mich?", "Zeig meine Aufgaben", "Was kannst du alles?"];
 
 // Empty state: one click sends a first question.
 function Suggestions() {

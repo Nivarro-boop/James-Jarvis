@@ -11,6 +11,8 @@ fn main() {
             "disconnect_google",
             "transcribe_audio",
             "synthesize_speech",
+            "list_memory",
+            "delete_memory",
             "resolve_confirm",
             "send_message",
             "cancel_turn",

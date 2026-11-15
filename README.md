@@ -34,6 +34,10 @@ Uhr, Wetter (Open-Meteo), Taschenrechner, Notizen, Aufgaben, einfache Einnahmen,
 
 Die App führt mehrere Gespräche nicht persistent: „Neues Gespräch“ löscht den laufenden Gesprächskontext im Speicher. Notizen, Aufgaben und Einnahmen liegen in der lokalen SQLite-Datenbank.
 
+### Gedächtnis
+
+Jarvis merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Personen, Arbeitsweise) – nach dem Vorbild der Gedächtnis-Dateien des Hermes Agent. Sag „Merk dir, dass …“ oder nenne etwas Dauerhaftes; Jarvis schlägt das Speichern vor und du bestätigst jeden Eintrag. Die Einträge (höchstens 150, je 400 Zeichen) liegen in der lokalen SQLite-Datenbank und stehen in jedem Gespräch im Systemprompt, gehen also mit jeder Anfrage an den gewählten KI-Anbieter. Unter Einstellungen → Sicherheit siehst und löschst du alle Einträge; dort lässt sich das Gedächtnis auch ganz abschalten. Jarvis soll keine Passwörter oder Inhalte aus Webseiten und Mails speichern; die Freigabe zeigt dir vorher den genauen Text.
+
 ### Antworten, Stopp und Gesprächsverlauf
 
 - **Stopp:** Während Jarvis nachdenkt, ersetzt „Stopp“ die Schaltfläche „Senden“. Ein wartender Modellaufruf endet sofort, offene Freigaben gelten als abgelehnt. Ein Werkzeug, das bereits läuft, wird nicht unterbrochen; sein Ergebnis bleibt im Verlauf, damit der Status einer Aktion bekannt ist.
