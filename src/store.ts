@@ -16,7 +16,7 @@ function savedVoiceMode(): boolean {
   try { return localStorage.getItem("jarvis.voiceMode") === "1"; } catch { return false; }
 }
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files"]);
 
 interface Store {
   ready: boolean;

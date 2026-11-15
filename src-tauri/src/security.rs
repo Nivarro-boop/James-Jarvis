@@ -45,16 +45,20 @@ impl ToolPermissions {
     pub fn allows(&self, tool: &str) -> bool {
         match tool {
             "clock" | "calc" => true,
-            "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link" => {
-                self.web
-            }
+            "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
+            | "web_search" | "read_webpage" => self.web,
             "system_info" | "open_app" => self.pc,
             "music_search" | "media_control" => self.music,
             "add_note" | "list_notes" | "add_task" | "list_tasks" | "complete_task" => self.notes,
             "add_income" | "list_income" => self.business,
             "remember" | "forget_memory" => self.memory,
-            "search_gmail" | "list_calendar_events" => self.google_read,
-            "send_gmail" | "create_calendar_event" => self.google_write,
+            "search_gmail"
+            | "list_calendar_events"
+            | "drive_search"
+            | "drive_read"
+            | "tasks_list"
+            | "contacts_search" => self.google_read,
+            "send_gmail" | "create_calendar_event" | "tasks_add" => self.google_write,
             _ => false,
         }
     }
@@ -130,8 +134,10 @@ mod tests {
         let mut p = ToolPermissions::default();
         assert!(!p.allows("shell"));
         assert!(!p.allows("send_gmail"));
+        assert!(!p.allows("tasks_add"));
+        assert!(p.allows("drive_read") && p.allows("web_search") && p.allows("read_webpage"));
         p.google_write = true;
-        assert!(p.allows("send_gmail"));
+        assert!(p.allows("send_gmail") && p.allows("tasks_add"));
         p.notes = false;
         for name in [
             "list_notes",

@@ -2061,6 +2061,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tokio",
+ "url",
  "urlencoding",
  "uuid",
  "whisper-rs",

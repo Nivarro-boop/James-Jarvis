@@ -173,6 +173,24 @@ function mockBackend(): Backend {
       emit({ type: "activity", id: "a" + id, tool: "list_income", label: "Einnahmen anzeigen", status: "done", detail: "2 Einträge" });
       emit({ type: "panel", id: "p" + id, kind: "income", title: "Einnahmen", data: { entries, total: 1730.5, since: "2026-11-01" } });
       if (!cancelled) await answer(id, "Im November sind es bisher **1.730,50 €**.");
+    } else if (/recherchier|im internet|im web|google.*such|such.*google/i.test(text)) {
+      const query = text.replace(/^.*?(recherchiere|suche)( im (internet|web))?( nach)?/i, "").trim() || "Hermes Agent";
+      emit({ type: "activity", id: "a" + id, tool: "web_search", label: `Websuche: ${query}`, status: "running", detail: null });
+      await pause(700);
+      const hits = [
+        { title: "Hermes Agent – offizielle Seite", url: "https://hermes-agent.nousresearch.com/", snippet: "Ein freier, selbstlernender KI-Agent mit Gedächtnis und Skills." },
+        { title: "NousResearch/hermes-agent auf GitHub", url: "https://github.com/NousResearch/hermes-agent", snippet: "Quelltext, Dokumentation und Releases." },
+      ];
+      emit({ type: "panel", id: "p" + id, kind: "web_results", title: "Websuche", data: { query, hits } });
+      emit({ type: "activity", id: "a" + id, tool: "web_search", label: `Websuche: ${query}`, status: "done", detail: "2 Treffer" });
+      if (!cancelled) await answer(id, `Ich habe **im Hintergrund** nach „${query}“ gesucht – ohne den Browser zu öffnen. Zwei Treffer stehen rechts.`);
+    } else if (/drive|dateien/i.test(text)) {
+      emit({ type: "activity", id: "a" + id, tool: "drive_search", label: "Drive durchsuchen", status: "done", detail: "2 Dateien" });
+      emit({ type: "panel", id: "p" + id, kind: "files", title: "Drive", data: { files: [
+        { id: "1", name: "Angebot Kundin.docx", mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-11-12T10:00:00Z", webViewLink: "https://docs.google.com/" },
+        { id: "2", name: "Rechnungen 2026", mimeType: "application/vnd.google-apps.spreadsheet", modifiedTime: "2026-11-03T08:30:00Z", webViewLink: "https://docs.google.com/spreadsheets/" },
+      ] } });
+      if (!cancelled) await answer(id, "In Drive habe ich **zwei Dateien** gefunden. Das ist nur die Demo; in der Desktop-App brauchst du dafür die Google-Verbindung.");
     } else if (/merk dir/i.test(text)) {
       const fact = text.replace(/^.*?merk dir[,:]?\s*(dass\s+)?/i, "").trim() || "Mag kurze Antworten.";
       const activity = "a" + id;
@@ -212,7 +230,7 @@ function mockBackend(): Backend {
       await pause(8000);
       if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
     if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
     emit({ type: "state", state: "idle" });

@@ -384,3 +384,10 @@ button.primary.stop, button.primary.stop:hover { background: linear-gradient(135
 .history-open:hover:not(:disabled) { border-color: rgba(122, 162, 255, .35); background: rgba(122, 162, 255, .08); }
 .history-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .history-open small { font-size: 11px; }
+
+/* Hintergrund-Web und Drive */
+.web-hits li > span { display: grid; gap: 3px; min-width: 0; }
+.web-hits small { overflow-wrap: anywhere; line-height: 1.4; }
+.panel-link { color: var(--accent); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.web-page h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.web-excerpt { font-size: 13px; line-height: 1.5; color: #b9c1d3; overflow-wrap: anywhere; }

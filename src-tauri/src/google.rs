@@ -65,7 +65,7 @@ pub async fn connect(
     let mut auth = reqwest::Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?;
     auth.query_pairs_mut().append_pair("client_id", client_id.trim())
         .append_pair("redirect_uri", &redirect).append_pair("response_type", "code")
-        .append_pair("scope", "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events")
+        .append_pair("scope", "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/contacts.readonly")
         .append_pair("access_type", "offline").append_pair("prompt", "consent")
         .append_pair("state", &state).append_pair("code_challenge", &challenge).append_pair("code_challenge_method", "S256");
     open::that(auth.as_str())?;

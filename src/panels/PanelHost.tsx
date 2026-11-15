@@ -1,6 +1,7 @@
 // Zeigt die Panels, die Tools öffnen. Unbekannte Arten fallen auf eine generische Ansicht zurück.
 
 import { useEffect, useState } from "react";
+import { getBackend } from "../backend";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -24,6 +25,21 @@ export function PanelHost() {
         </section>
       ))}
     </div>
+  );
+}
+
+/** Links in Panels öffnen im Systembrowser; der Rust-Kern prüft die Adresse erneut. */
+function Link({ href, children }: { href: string; children: React.ReactNode }) {
+  if (!/^https?:\/\//i.test(href)) return <>{children}</>;
+  return (
+    <a
+      href={href}
+      title={href}
+      className="panel-link"
+      onClick={(e) => { e.preventDefault(); void getBackend().then((b) => b.openUrl(href)).catch(() => {}); }}
+    >
+      {children}
+    </a>
   );
 }
 
@@ -148,6 +164,43 @@ function Body({ panel }: { panel: Panel }) {
             {entries.length === 0 && <li className="muted">Noch nichts gemerkt.</li>}
           </ul>
         </>
+      );
+    }
+    case "web_results": {
+      const hits: any[] = d.hits ?? [];
+      return (
+        <>
+          <p className="panel-note">{hits.length} Treffer für „{d.query}“ · im Hintergrund gesucht</p>
+          <ul className="list web-hits">
+            {hits.map((h, i) => (
+              <li key={i}>
+                <span><Link href={h.url}>{h.title}</Link><small className="muted">{(() => { try { return new URL(h.url).host; } catch { return ""; } })()}</small><small>{h.snippet}</small></span>
+              </li>
+            ))}
+            {hits.length === 0 && <li className="muted">Keine Treffer.</li>}
+          </ul>
+        </>
+      );
+    }
+    case "web_page":
+      return (
+        <div className="web-page">
+          <h3><Link href={d.url}>{d.title || d.url}</Link></h3>
+          <p className="panel-note">{(() => { try { return new URL(d.url).host; } catch { return ""; } })()} · im Hintergrund gelesen</p>
+          <p className="web-excerpt">{d.excerpt}</p>
+        </div>
+      );
+    case "files": {
+      const files: any[] = d.files ?? [];
+      return (
+        <ul className="list web-hits">
+          {files.map((f) => (
+            <li key={f.id}>
+              <span><Link href={f.webViewLink ?? ""}>{f.name}</Link><small className="muted">{String(f.mimeType ?? "").replace("application/vnd.google-apps.", "Google ").replace("application/", "")} · {String(f.modifiedTime ?? "").slice(0, 10)}</small></span>
+            </li>
+          ))}
+          {files.length === 0 && <li className="muted">Keine Dateien.</li>}
+        </ul>
       );
     }
     case "limit":
