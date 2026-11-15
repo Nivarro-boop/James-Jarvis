@@ -82,8 +82,21 @@ function Suggestions() {
   );
 }
 
+const COPY_FAILED = "Kopieren ist in diesem Fenster nicht möglich.";
+
 // Links never navigate the app window; they open in the system browser.
+// A click on the button of a code block copies that block.
 function openLink(e: MouseEvent<HTMLElement>) {
+  const copy = (e.target as HTMLElement).closest<HTMLButtonElement>(".code-copy");
+  if (copy) {
+    const code = copy.parentElement?.querySelector("code")?.textContent ?? "";
+    if (!navigator.clipboard) { useStore.setState({ error: COPY_FAILED }); return; }
+    void navigator.clipboard.writeText(code).then(() => {
+      copy.textContent = "Kopiert ✓";
+      setTimeout(() => { copy.textContent = "Kopieren"; }, 1500);
+    }).catch(() => useStore.setState({ error: COPY_FAILED }));
+    return;
+  }
   const link = (e.target as HTMLElement).closest("a");
   if (!link) return;
   e.preventDefault();
@@ -100,7 +113,8 @@ const Answer = memo(function Answer({ message, last }: { message: ChatMessage; l
     const question = sentTexts(store.messages)[0];
     if (question) void store.send(question).catch(() => {});
   };
-  const html = useMemo(() => renderMarkdown(message.text), [message.text]);
+  // The button is added after sanitising; the model cannot produce it itself.
+  const html = useMemo(() => renderMarkdown(message.text).replaceAll("<pre>", '<pre><button type="button" class="code-copy">Kopieren</button>'), [message.text]);
   const [copied, setCopied] = useState(false);
   const copy = () => {
     const clipboard = navigator.clipboard;
@@ -279,6 +293,7 @@ export function App() {
       if (document.querySelector('[role="dialog"], dialog[open]')) return;
       const store = useStore.getState();
       if (e.key === "Escape" && store.state === "thinking") { e.preventDefault(); void store.cancel(); }
+      else if (e.key === "Escape" && isSpeaking()) { e.preventDefault(); stopVoice(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings(true); }
       else if (e.ctrlKey && e.key.toLowerCase() === "m") { e.preventDefault(); store.setVoiceMode(!store.voiceMode); }
@@ -290,6 +305,7 @@ export function App() {
   }, []);
 
   const hasMessages = useStore((s) => s.messages.length > 0);
+  const speaking = useStore((s) => s.speaking);
   const voiceMode = useStore((s) => s.voiceMode);
   const setVoiceMode = useStore((s) => s.setVoiceMode);
   const [copiedAll, setCopiedAll] = useState(false);
@@ -312,6 +328,7 @@ export function App() {
         <span className="brand" data-tauri-drag-region>JARVIS</span>
         <span className={`status status-${status}`} data-tauri-drag-region role="status">{STATE_LABEL[status] ?? status}</span>
         <div className="win-btns">
+          {speaking && <button className="icon-btn active" onClick={() => stopVoice()} aria-label="Vorlesen stoppen" title="Vorlesen stoppen (Esc)">🔇</button>}
           {hasMessages && <button className="icon-btn" onClick={copyAll} aria-label="Gespräch kopieren" title="Gespräch kopieren">{copiedAll ? "✓" : "⧉"}</button>}
           <button className={voiceMode ? "icon-btn active" : "icon-btn"} onClick={() => setVoiceMode(!voiceMode)} aria-pressed={voiceMode} aria-label="Sprachmodus" title="Sprachmodus: nur sprechen und zuhören (Strg+M)">🎙</button>
           <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch (Strg+N)">＋</button>

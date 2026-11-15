@@ -54,22 +54,35 @@ let session: { id: string; ready: Promise<{ predict(text: string): Promise<Blob>
 // Das Modell rechnet einen Satz nach dem anderen.
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Spricht einen Text und liefert WAV-Audio. Setzt ein geladenes Modell voraus. */
-export function piperSynthesize(text: string, gender: VoiceGender): Promise<Blob> {
-  const run = async () => {
-    const id = piperVoice(gender).id;
-    if (!(await piperStored(gender))) throw new Error("Die lokale Stimme ist noch nicht heruntergeladen (Einstellungen → Sprache).");
-    if (session?.id !== id) {
-      const tts = await load();
-      // Die Bibliothek merkt sich genau eine Sitzung; für eine andere Stimme neu anlegen.
-      tts.TtsSession._instance = null;
-      const ready = tts.TtsSession.create({ voiceId: id, wasmPaths: WASM_PATHS });
-      session = { id, ready };
-      ready.catch(() => { if (session?.ready === ready) session = null; });
-    }
-    return (await session.ready).predict(text);
-  };
+async function ensureSession(gender: VoiceGender) {
+  const id = piperVoice(gender).id;
+  if (!(await piperStored(gender))) throw new Error("Die lokale Stimme ist noch nicht heruntergeladen (Einstellungen → Sprache).");
+  if (session?.id !== id) {
+    const tts = await load();
+    // Die Bibliothek merkt sich genau eine Sitzung; für eine andere Stimme neu anlegen.
+    tts.TtsSession._instance = null;
+    const ready = tts.TtsSession.create({ voiceId: id, wasmPaths: WASM_PATHS });
+    session = { id, ready };
+    ready.catch(() => { if (session?.ready === ready) session = null; });
+  }
+  return session!.ready;
+}
+
+function enqueue<T>(run: () => Promise<T>): Promise<T> {
   const result = queue.then(run, run);
   queue = result.catch(() => {});
   return result;
+}
+
+/** Spricht einen Text und liefert WAV-Audio. Setzt ein geladenes Modell voraus. */
+export function piperSynthesize(text: string, gender: VoiceGender): Promise<Blob> {
+  return enqueue(async () => (await ensureSession(gender)).predict(text));
+}
+
+/**
+ * Lädt das Modell schon vor der ersten Antwort in den Speicher, damit der erste Satz
+ * nicht mehrere Sekunden wartet. Ohne heruntergeladenes Modell passiert nichts.
+ */
+export function piperWarmUp(gender: VoiceGender): void {
+  void enqueue(async () => { if (await piperStored(gender)) await ensureSession(gender); }).catch(() => {});
 }

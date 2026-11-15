@@ -149,6 +149,8 @@ function mockBackend(): Backend {
       emit({ type: "activity", id: "a" + id, tool: "calc", label: `Rechnen: ${calc.expr}`, status: "done", detail: calc.result });
       emit({ type: "panel", id: "p" + id, kind: "calc", title: "Rechnen", data: calc });
       if (!cancelled) await answer(id, `${calc.expr} = **${calc.result}**`);
+    } else if (/code|skript/i.test(text)) {
+      if (!cancelled) await answer(id, "So sieht ein Code-Block aus:\n\n```js\nconst gruss = \"Hallo\";\nconsole.log(gruss);\n```\n\nDer Knopf oben rechts kopiert ihn.");
     } else if (/kannst du/i.test(text)) {
       if (!cancelled) await answer(id, "In der Desktop-App kann ich zum Beispiel:\n\n- Wetter, Uhrzeit und Rechnen\n- Notizen, Aufgaben und Einnahmen merken\n- Wikipedia durchsuchen und Links öffnen\n- Gmail und Kalender lesen, nach deiner Freigabe\n\nDas hier ist die Demo ohne KI.");
     } else if (/lang|warte/i.test(text)) {

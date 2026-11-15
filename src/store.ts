@@ -5,7 +5,7 @@ import { getBackend } from "./backend";
 import { appendMessage, assistantMessage } from "./chatLogic";
 import { contextChanged } from "./security";
 import { isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { piperSynthesize } from "./piperVoice";
+import { piperSynthesize, piperWarmUp } from "./piperVoice";
 import { speechText, spokenForm } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import type { VoicePhase } from "./voiceLogic";
@@ -56,6 +56,11 @@ function stopSpeaking() {
 }
 let voiceErrorShown = false;
 
+/** Lokale Stimme vorladen, sobald feststeht, dass vorgelesen wird. */
+function warmVoice(settings: any, voiceMode: boolean) {
+  if (settings.tts_engine === "piper" && (settings.speak || voiceMode)) piperWarmUp(settings.voice_gender ?? "");
+}
+
 export const useStore = create<Store>((set, get) => ({
   ready: false,
   submitting: false,
@@ -74,6 +79,7 @@ export const useStore = create<Store>((set, get) => ({
     try { localStorage.setItem("jarvis.voiceMode", on ? "1" : "0"); } catch { /* ohne Speicher bleibt es bei dieser Sitzung */ }
     if (!on) stopSpeaking();
     set({ voiceMode: on });
+    warmVoice(get().settings, on);
   },
   toggleMic: () => {
     const { settings, secrets } = get();
@@ -91,6 +97,7 @@ export const useStore = create<Store>((set, get) => ({
       set({ messages: [], activities: [], panels: [], confirms: [] });
     }
     set({ settings });
+    warmVoice(settings, get().voiceMode);
   },
 
   init: async () => {
@@ -103,6 +110,7 @@ export const useStore = create<Store>((set, get) => ({
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, error: warnings.length ? warnings.join(" ") : null });
+        warmVoice(boot.settings ?? {}, get().voiceMode);
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();
     await initPromise;
