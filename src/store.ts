@@ -2,14 +2,15 @@
 
 import { create } from "zustand";
 import { getBackend } from "./backend";
+import { appendMessage, assistantMessage } from "./chatLogic";
 import { contextChanged } from "./security";
 import { speakText } from "./speech";
-import type { Activity, Confirm, Panel, UiEvent } from "./types";
+import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import type { VoicePhase } from "./voiceLogic";
 
 let initPromise: Promise<void> | null = null;
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "calc", "limit"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit"]);
 
 interface Store {
   ready: boolean;
@@ -19,8 +20,8 @@ interface Store {
   voice: VoicePhase;
   /** Wahr, solange die Systemstimme vorliest. */
   speaking: boolean;
-  userText: string;
-  assistantText: string;
+  /** Sichtbares Gespräch, älteste Zeile zuerst. */
+  messages: ChatMessage[];
   activities: Activity[];
   panels: Panel[];
   confirms: Confirm[];
@@ -48,8 +49,7 @@ export const useStore = create<Store>((set, get) => ({
   state: "idle",
   voice: "idle",
   speaking: false,
-  userText: "",
-  assistantText: "",
+  messages: [],
   activities: [],
   panels: [],
   confirms: [],
@@ -62,7 +62,7 @@ export const useStore = create<Store>((set, get) => ({
     if (!settings.speak) stopSpeaking();
     if (contextChanged(get().settings, settings)) {
       stopSpeaking();
-      set({ userText: "", assistantText: "", activities: [], panels: [], confirms: [] });
+      set({ messages: [], activities: [], panels: [], confirms: [] });
     }
     set({ settings });
   },
@@ -105,7 +105,7 @@ export const useStore = create<Store>((set, get) => ({
     try {
       const backend = await getBackend(); await backend.clearHistory();
       stopSpeaking();
-      set({ userText: "", assistantText: "", activities: [], panels: [], error: null });
+      set({ messages: [], activities: [], panels: [], error: null });
     } catch (e) { set({ error: String(e) }); }
   },
 
@@ -138,13 +138,13 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       syncSpeaking();
       break;
     case "user_text":
-      set({ userText: ev.text, assistantText: "" });
+      set({ messages: appendMessage(get().messages, { role: "user", text: ev.text }) });
       break;
     case "assistant_delta":
-      set({ assistantText: get().assistantText + ev.text });
+      set({ messages: assistantMessage(get().messages, ev.turn, (old) => old + ev.text) });
       break;
     case "assistant_done":
-      set({ assistantText: ev.text });
+      set({ messages: assistantMessage(get().messages, ev.turn, () => ev.text) });
       break;
     case "speak":
       if (get().settings.speak) speakText(ev.text, get().settings.system_voice, false, syncSpeaking);

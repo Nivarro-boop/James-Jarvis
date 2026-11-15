@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type MouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { getBackend } from "./backend";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
@@ -7,6 +7,7 @@ import { Settings } from "./Settings";
 import { Orb } from "./orb/Orb";
 import { PanelHost } from "./panels/PanelHost";
 import { useStore } from "./store";
+import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 
 const STATE_LABEL: Record<string, string> = {
@@ -35,7 +36,7 @@ function LiveOrb({ size }: { size: number }) {
   return <Orb state={useDisplayState()} level={level} size={size} />;
 }
 
-const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Was kannst du alles?"];
+const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Zeig meine Aufgaben", "Was kannst du alles?"];
 
 // Empty state: one click sends a first question.
 function Suggestions() {
@@ -53,24 +54,49 @@ function Suggestions() {
   );
 }
 
-function Caption() {
-  const userText = useStore((s) => s.userText);
-  const assistantText = useStore((s) => s.assistantText);
-  const html = useMemo(() => renderMarkdown(assistantText), [assistantText]);
-  // Links never navigate the app window; they open in the system browser.
-  const openLink = (e: MouseEvent<HTMLElement>) => {
-    const link = (e.target as HTMLElement).closest("a");
-    if (!link) return;
-    e.preventDefault();
-    const href = link.getAttribute("href");
-    if (!href) return;
-    void getBackend().then((b) => b.openUrl(href)).catch((error) => useStore.setState({ error: String(error) }));
+// Links never navigate the app window; they open in the system browser.
+function openLink(e: MouseEvent<HTMLElement>) {
+  const link = (e.target as HTMLElement).closest("a");
+  if (!link) return;
+  e.preventDefault();
+  const href = link.getAttribute("href");
+  if (!href) return;
+  void getBackend().then((b) => b.openUrl(href)).catch((error) => useStore.setState({ error: String(error) }));
+}
+
+const Answer = memo(function Answer({ message }: { message: ChatMessage }) {
+  const html = useMemo(() => renderMarkdown(message.text), [message.text]);
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) { useStore.setState({ error: "Kopieren ist in diesem Fenster nicht möglich." }); return; }
+    void clipboard.writeText(message.text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => useStore.setState({ error: "Kopieren ist in diesem Fenster nicht möglich." }));
   };
   return (
-    <div className="caption">
-      {userText && <p className="you">{userText}</p>}
-      {assistantText && <div className="jarvis" aria-live="polite" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />}
-      {!userText && !assistantText && <Suggestions />}
+    <div className="answer">
+      <div className="jarvis" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />
+      {message.text && <button type="button" className="copy-btn" onClick={copy} aria-label="Antwort kopieren">{copied ? "Kopiert ✓" : "Kopieren"}</button>}
+    </div>
+  );
+});
+
+function Caption() {
+  const messages = useStore((s) => s.messages);
+  // Waiting for the first words of an answer.
+  const waiting = useStore((s) => s.state === "thinking" && s.messages[s.messages.length - 1]?.role !== "assistant");
+  const box = useRef<HTMLDivElement>(null);
+  // Keep the newest line in view while an answer grows.
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [messages, waiting]);
+  return (
+    <div className="caption" ref={box} role="log" aria-label="Gespräch">
+      {messages.length === 0 && <Suggestions />}
+      {messages.map((m) => m.role === "user"
+        ? <p key={m.id} className="you">{m.text}</p>
+        : <Answer key={m.id} message={m} />)}
+      {waiting && <div className="typing" aria-hidden="true"><i /><i /><i /></div>}
     </div>
   );
 }
@@ -177,7 +203,7 @@ export function App() {
     <div className="app">
       <header className="titlebar" data-tauri-drag-region>
         <span className="brand" data-tauri-drag-region>JARVIS</span>
-        <span className="status" data-tauri-drag-region role="status">{STATE_LABEL[status] ?? status}</span>
+        <span className={`status status-${status}`} data-tauri-drag-region role="status">{STATE_LABEL[status] ?? status}</span>
         <div className="win-btns">
           <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch (Strg+N)">＋</button>
           <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Einstellungen" title="Einstellungen (Strg+,)">⚙</button>

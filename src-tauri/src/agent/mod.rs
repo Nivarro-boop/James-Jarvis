@@ -39,6 +39,22 @@ pub fn split_sentences(text: &str) -> Vec<String> {
 
 const MAX_STEPS: usize = 6;
 
+/// How often a model call is repeated after a transient failure.
+const MAX_RETRIES: u32 = 2;
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Server overload and network trouble usually pass within seconds. Rate
+/// limits (429) are not repeated: they often mean an exhausted quota.
+fn is_transient(error: &anyhow::Error) -> bool {
+    if let Some(network) = error.downcast_ref::<reqwest::Error>() {
+        return network.is_connect() || network.is_timeout();
+    }
+    let text = error.to_string();
+    ["(500 ", "(502 ", "(503 ", "(504 ", "(529 "]
+        .iter()
+        .any(|code| text.contains(code))
+}
+
 /// Error text of a turn that the user stopped.
 pub const CANCELLED: &str = "Antwort abgebrochen.";
 
@@ -187,24 +203,44 @@ pub async fn run_turn(
         let mut limited: Option<(String, String)> = None;
         let mut provider_data = None;
 
-        {
-            let specs = registry.specs_for(&ctx.permissions);
-            let turn_data = Turn {
-                system,
-                messages: history,
-                tools: &specs,
+        let specs = registry.specs_for(&ctx.permissions);
+        let mut attempt = 0;
+        loop {
+            let result = {
+                let turn_data = Turn {
+                    system,
+                    messages: history,
+                    tools: &specs,
+                };
+                let mut sink = |chunk: Chunk| match chunk {
+                    Chunk::Text(t) => {
+                        buffer.push_str(&t);
+                        emit(UiEvent::AssistantDelta { turn, text: t });
+                    }
+                    Chunk::ToolCall(tc) => calls.push(tc),
+                    Chunk::ProviderData(data) => provider_data = Some(data),
+                    Chunk::LimitReached { code, message } => limited = Some((code, message)),
+                    Chunk::Done => {}
+                };
+                provider.run(turn_data, &mut sink).await
             };
-            let mut sink = |chunk: Chunk| match chunk {
-                Chunk::Text(t) => {
-                    buffer.push_str(&t);
-                    emit(UiEvent::AssistantDelta { turn, text: t });
+            match result {
+                Ok(()) => break,
+                // Retry only while nothing of the answer has arrived, so no text
+                // appears twice and no tool call is requested twice.
+                Err(error)
+                    if attempt < MAX_RETRIES
+                        && buffer.is_empty()
+                        && calls.is_empty()
+                        && is_transient(&error) =>
+                {
+                    attempt += 1;
+                    limited = None;
+                    provider_data = None;
+                    tokio::time::sleep(RETRY_DELAY * attempt).await;
                 }
-                Chunk::ToolCall(tc) => calls.push(tc),
-                Chunk::ProviderData(data) => provider_data = Some(data),
-                Chunk::LimitReached { code, message } => limited = Some((code, message)),
-                Chunk::Done => {}
-            };
-            provider.run(turn_data, &mut sink).await?;
+                Err(error) => return Err(error),
+            }
         }
 
         if let Some((code, message)) = limited {
@@ -571,6 +607,58 @@ mod tests {
         ));
         assert!(result.unwrap_err().to_string().contains("keine Antwort"));
         assert_eq!(history.len(), 1);
+    }
+
+    // Test-Provider: scheitert zweimal mit Überlastung, antwortet dann.
+    struct Flaky(std::sync::atomic::AtomicUsize);
+    #[async_trait]
+    impl Provider for Flaky {
+        fn id(&self) -> &'static str {
+            "flaky"
+        }
+        async fn run(&self, _turn: Turn<'_>, sink: &mut providers::Sink<'_>) -> anyhow::Result<()> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                anyhow::bail!("Test (503 Service Unavailable): überlastet");
+            }
+            sink(Chunk::Text("Da bin ich.".into()));
+            sink(Chunk::Done);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_failures_are_retried_before_any_text_arrived() {
+        let (emit, _log) = emitter();
+        let provider = Flaky(std::sync::atomic::AtomicUsize::new(0));
+        let mut history = vec![Msg::user("Hallo")];
+        run_turn(
+            &provider,
+            &Registry::standard(),
+            &ctx(),
+            &emit,
+            &AllowAll,
+            "",
+            &mut history,
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(provider.0.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(history.last().unwrap().content, "Da bin ich.");
+    }
+
+    #[test]
+    fn only_overload_and_network_errors_count_as_transient() {
+        assert!(is_transient(&anyhow::anyhow!(
+            "OpenAI (503 Service Unavailable): x"
+        )));
+        assert!(!is_transient(&anyhow::anyhow!(
+            "OpenAI (401 Unauthorized): x"
+        )));
+        assert!(!is_transient(&anyhow::anyhow!(
+            "OpenAI (429 Too Many Requests): x"
+        )));
+        assert!(!is_transient(&anyhow::anyhow!(CANCELLED)));
     }
 
     #[test]

@@ -101,11 +101,37 @@ function mockBackend(): Backend {
       emit({ type: "confirm_resolved", id: confirm });
       emit({ type: "activity", id: activity, tool: "open_link", label: "Link im Browser öffnen", status: approved ? "done" : "denied", detail: null });
       if (!cancelled) answer(id, approved ? "Geöffnet: [Wien in der Wikipedia](https://de.wikipedia.org/wiki/Wien)." : "In Ordnung, ich öffne nichts.");
+    } else if (/spät|uhr/i.test(text)) {
+      const now = new Date();
+      const time = now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+      const date = now.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
+      emit({ type: "activity", id: "a" + id, tool: "clock", label: "Uhrzeit", status: "done", detail: `${time} Uhr` });
+      emit({ type: "panel", id: "p" + id, kind: "clock", title: "Uhr", data: { time, date } });
+      if (!cancelled) answer(id, `Es ist **${time} Uhr**.`);
+    } else if (/aufgabe/i.test(text)) {
+      const tasks = [
+        { id: 3, text: "Angebot an Kundin schicken", done: false, created: "" },
+        { id: 2, text: "Rechnung November schreiben", done: false, created: "" },
+        { id: 1, text: "Steuerunterlagen sammeln", done: true, created: "" },
+      ];
+      emit({ type: "activity", id: "a" + id, tool: "list_tasks", label: "Aufgaben anzeigen", status: "done", detail: "3 Aufgaben" });
+      emit({ type: "panel", id: "p" + id, kind: "tasks", title: "Aufgaben", data: { tasks } });
+      if (!cancelled) answer(id, "Zwei Aufgaben sind offen, eine ist erledigt.");
+    } else if (/einnahme/i.test(text)) {
+      const entries = [
+        { id: 2, amount: 1250, source: "Webdesign", date: "2026-11-12", note: "" },
+        { id: 1, amount: 480.5, source: "Beratung", date: "2026-11-03", note: "" },
+      ];
+      emit({ type: "activity", id: "a" + id, tool: "list_income", label: "Einnahmen anzeigen", status: "done", detail: "2 Einträge" });
+      emit({ type: "panel", id: "p" + id, kind: "income", title: "Einnahmen", data: { entries, total: 1730.5, since: "2026-11-01" } });
+      if (!cancelled) answer(id, "Im November sind es bisher **1.730,50 €**.");
+    } else if (/kannst du/i.test(text)) {
+      if (!cancelled) answer(id, "In der Desktop-App kann ich zum Beispiel:\n\n- Wetter, Uhrzeit und Rechnen\n- Notizen, Aufgaben und Einnahmen merken\n- Wikipedia durchsuchen und Links öffnen\n- Gmail und Kalender lesen, nach deiner Freigabe\n\nDas hier ist die Demo ohne KI.");
     } else if (/lang|warte/i.test(text)) {
       await pause(8000);
       if (!cancelled) answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Wetter*, *Link öffnen* oder *lange Antwort*.");
+      answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Wetter*, *Aufgaben*, *Einnahmen*, *Link öffnen* oder *lange Antwort*.");
     }
     if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
     emit({ type: "state", state: "idle" });

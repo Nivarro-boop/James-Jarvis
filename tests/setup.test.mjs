@@ -72,3 +72,19 @@ test("nothing is spoken for a text that only consists of marks", async () => {
     globalThis.SpeechSynthesisUtterance = oldUtterance;
   }
 });
+
+test("a streamed answer grows in one line and a new turn starts a new line", async () => {
+  const { assistantMessage, appendMessage, MAX_MESSAGES } = await import("../src/chatLogic.ts");
+  let messages = [{ id: 900, role: "user", text: "Hallo" }];
+  messages = assistantMessage(messages, 1, (old) => old + "Gu");
+  messages = assistantMessage(messages, 1, (old) => old + "ten Tag");
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].text, "Guten Tag");
+  messages = assistantMessage(messages, 1, () => "Guten Tag.");
+  assert.equal(messages[1].text, "Guten Tag.");
+  messages = assistantMessage(messages, 2, () => "Neu");
+  assert.equal(messages.length, 3);
+  assert.notEqual(messages[2].id, messages[1].id);
+  for (let i = 0; i < MAX_MESSAGES + 5; i++) messages = appendMessage(messages, { role: "user", text: String(i) });
+  assert.equal(messages.length, MAX_MESSAGES);
+});

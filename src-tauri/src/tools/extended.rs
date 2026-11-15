@@ -178,6 +178,27 @@ impl Tool for MusicSearch {
     }
 }
 
+/// Result of a task tool together with the current task list as a panel.
+fn tasks_outcome(summary: String, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
+    let tasks = ctx.db.list_tasks()?;
+    Ok(Outcome::text(summary).with_panel("tasks", "Aufgaben", json!({ "tasks": tasks })))
+}
+
+/// Result of an income tool with the entries since a date and their sum.
+fn income_outcome(summary: Option<String>, since: &str, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
+    let entries = ctx.db.list_income(since)?;
+    let total: f64 = entries.iter().filter_map(|e| e["amount"].as_f64()).sum();
+    let summary = match summary {
+        Some(text) => text,
+        None => serde_json::to_string(&entries)?,
+    };
+    Ok(Outcome::text(summary).with_panel(
+        "income",
+        "Einnahmen",
+        json!({ "entries": entries, "total": total, "since": since }),
+    ))
+}
+
 pub struct AddTask;
 #[async_trait]
 impl Tool for AddTask {
@@ -199,7 +220,7 @@ impl Tool for AddTask {
     async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let text = required(&args, "text")?;
         let id = ctx.db.add_text(Table::Tasks, text)?;
-        Ok(Outcome::text(format!("Aufgabe {id} gespeichert: {text}")))
+        tasks_outcome(format!("Aufgabe {id} gespeichert: {text}"), ctx)
     }
 }
 
@@ -220,11 +241,12 @@ impl Tool for ListTasks {
     }
     async fn run(&self, _: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let tasks = ctx.db.list_tasks()?;
-        Ok(Outcome::text(if tasks.is_empty() {
+        let summary = if tasks.is_empty() {
             "Keine Aufgaben vorhanden.".into()
         } else {
             serde_json::to_string(&tasks)?
-        }))
+        };
+        Ok(Outcome::text(summary).with_panel("tasks", "Aufgaben", json!({ "tasks": tasks })))
     }
 }
 
@@ -252,7 +274,7 @@ impl Tool for CompleteTask {
             .filter(|id| *id > 0)
             .ok_or_else(|| anyhow::anyhow!("Ungültige Aufgaben-ID"))?;
         if ctx.db.set_task_done(id, true)? {
-            Ok(Outcome::text(format!("Aufgabe {id} ist erledigt.")))
+            tasks_outcome(format!("Aufgabe {id} ist erledigt."), ctx)
         } else {
             anyhow::bail!("Aufgabe {id} nicht gefunden")
         }
@@ -284,15 +306,20 @@ impl Tool for AddIncome {
             .ok_or_else(|| anyhow::anyhow!("Ungültiger Betrag"))?;
         let source = required(&args, "source")?;
         let date = required(&args, "date")?;
-        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
+        let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")?;
         let note = args["note"].as_str().unwrap_or("");
         if note.len() > 4000 {
             anyhow::bail!("Notiz zu lang");
         }
         let id = ctx.db.add_income(amount, source, date, note)?;
-        Ok(Outcome::text(format!(
-            "Einnahme {id} gespeichert: {amount:.2}, {source}, {date}."
-        )))
+        // The panel shows the month of the new entry.
+        income_outcome(
+            Some(format!(
+                "Einnahme {id} gespeichert: {amount:.2}, {source}, {date}."
+            )),
+            &day.format("%Y-%m-01").to_string(),
+            ctx,
+        )
     }
 }
 
@@ -317,8 +344,7 @@ impl Tool for ListIncome {
     async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let since = required(&args, "since")?;
         chrono::NaiveDate::parse_from_str(since, "%Y-%m-%d")?;
-        let entries = ctx.db.list_income(since)?;
-        Ok(Outcome::text(serde_json::to_string(&entries)?))
+        income_outcome(None, since, ctx)
     }
 }
 

@@ -26,6 +26,13 @@ export function PanelHost() {
   );
 }
 
+const EURO = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Amount with two decimals, or a dash when a tool sent no usable value. */
+function money(value: unknown): string {
+  return typeof value === "number" && Number.isFinite(value) ? EURO.format(value) : "–";
+}
+
 /** Rounded number, or a dash when a tool sent no usable value. */
 function num(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? String(Math.round(value)) : "–";
@@ -75,6 +82,43 @@ function Body({ panel }: { panel: Panel }) {
           {(d.notes ?? []).length === 0 && <li className="muted">Keine Notizen.</li>}
         </ul>
       );
+    case "tasks": {
+      const tasks: any[] = d.tasks ?? [];
+      const open = tasks.filter((t) => !t.done).length;
+      return (
+        <>
+          {tasks.length > 0 && <p className="panel-note">{open} offen · {tasks.length - open} erledigt</p>}
+          <ul className="list">
+            {tasks.map((t) => (
+              <li key={t.id} className={t.done ? "task done" : "task"}>
+                <span className="task-mark" aria-hidden="true">{t.done ? "✓" : ""}</span>
+                <span className="task-text">{t.text}</span>
+                <small className="muted">#{t.id}</small>
+              </li>
+            ))}
+            {tasks.length === 0 && <li className="muted">Keine Aufgaben.</li>}
+          </ul>
+        </>
+      );
+    }
+    case "income": {
+      const entries: any[] = d.entries ?? [];
+      return (
+        <>
+          <div className="income-total">{money(d.total)}</div>
+          <p className="panel-note">{entries.length} {entries.length === 1 ? "Eintrag" : "Einträge"} seit {d.since}</p>
+          <ul className="list">
+            {entries.map((e) => (
+              <li key={e.id}>
+                <span>{e.source}<small className="muted"> · {e.date}</small></span>
+                <span className="amount">{money(e.amount)}</span>
+              </li>
+            ))}
+            {entries.length === 0 && <li className="muted">Keine Einnahmen.</li>}
+          </ul>
+        </>
+      );
+    }
     case "limit":
       return (
         <div>

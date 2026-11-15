@@ -19,6 +19,8 @@ export type UiEvent =
   | { type: "error"; message: string }
   | { type: "settings_changed" };
 
+export type { ChatMessage } from "./chatLogic";
+
 export interface Activity {
   id: string;
   tool: string;

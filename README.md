@@ -39,6 +39,10 @@ Die App führt mehrere Gespräche nicht persistent: „Neues Gespräch“ lösch
 - **Schnellstart und Bedienung:** Im Einrichtungsdialog startet „Sofort mit Demo starten“ ohne weitere Schritte. Im leeren Hauptfenster senden Vorschläge eine erste Frage mit einem Klick. Tastenkürzel: Esc stoppt die Antwort, Strg+N beginnt ein neues Gespräch, Strg+, öffnet die Einstellungen.
 - **Darstellung:** Antworten werden als kleine Markdown-Auswahl dargestellt (Hervorhebungen, Listen, Code, Tabellen, Links). HTML, Bilder und Adressen außer `http`/`https` werden entfernt. Ein Klick auf einen Link öffnet ihn im Systembrowser; der Tooltip zeigt die tatsächliche Zieladresse. Beim Vorlesen werden Markdown-Zeichen und Adressen ausgelassen.
 - **Verlauf:** Mit jeder Anfrage geht der Gesprächsverlauf an den Anbieter. Überschreitet er rund 120 kB, entfallen die ältesten vollständigen Wechsel. Einzelne Werkzeugergebnisse sind auf 24 kB begrenzt; Notizen und Aufgaben auf die 200, Einnahmen auf die 500 neuesten Einträge.
+- **Gespräch im Fenster:** Das Fenster zeigt die letzten 60 Zeilen des Gesprächs; die neueste Antwort steht groß, ältere treten zurück. „Kopieren“ unter einer Antwort legt ihren Text in die Zwischenablage. Der sichtbare Verlauf wird nicht gespeichert und endet mit „Neues Gespräch“ oder dem Schließen der App.
+- **Panels:** Aufgaben und Einnahmen erscheinen wie Wetter, Uhr und Notizen als eigenes Panel; das Einnahmen-Panel zeigt Summe und Einträge ab dem abgefragten Datum.
+- **Wiederholung:** Meldet der Anbieter Überlastung (HTTP 500, 502, 503, 504, 529) oder scheitert die Verbindung, wiederholt Jarvis den Modellaufruf bis zu zweimal, solange noch kein Teil der Antwort angekommen ist. Ratenlimits (429) und Anmeldefehler werden nicht wiederholt.
+- **Datum:** Datum und Uhrzeit des Rechners stehen in jeder Anfrage, damit das Modell „heute“ und „morgen“ ohne Werkzeugaufruf einordnen kann.
 - **Start mit defekten Dateien:** Sind `settings.json` oder `secrets.bin` nicht lesbar, legt Jarvis die Datei als `….defekt-<Zeitstempel>` im selben Ordner ab, startet mit Standardwerten und zeigt einen Hinweis. Es wird nichts gelöscht.
 
 
