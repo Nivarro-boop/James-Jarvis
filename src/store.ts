@@ -4,11 +4,17 @@ import { create } from "zustand";
 import { getBackend } from "./backend";
 import { appendMessage, assistantMessage } from "./chatLogic";
 import { contextChanged } from "./security";
-import { speakText } from "./speech";
+import { isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
+import { piperSynthesize } from "./piperVoice";
+import { speechText, spokenForm } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import type { VoicePhase } from "./voiceLogic";
 
 let initPromise: Promise<void> | null = null;
+
+function savedVoiceMode(): boolean {
+  try { return localStorage.getItem("jarvis.voiceMode") === "1"; } catch { return false; }
+}
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
 const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit"]);
 
@@ -27,6 +33,12 @@ interface Store {
   confirms: Confirm[];
   error: string | null;
   micLevel: number;
+  /** Sprachmodus: kein Textfeld, Orb antippen zum Sprechen, Antworten werden immer vorgelesen. */
+  voiceMode: boolean;
+  /** Zähler; jede Änderung startet oder beendet eine Aufnahme (siehe VoiceControl). */
+  micToggle: number;
+  setVoiceMode: (on: boolean) => void;
+  toggleMic: () => void;
   settings: any;
   secrets: Record<string, boolean>;
   updateSettings: (settings: any) => void;
@@ -40,8 +52,9 @@ interface Store {
 }
 
 function stopSpeaking() {
-  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+  stopVoice();
 }
+let voiceErrorShown = false;
 
 export const useStore = create<Store>((set, get) => ({
   ready: false,
@@ -55,6 +68,19 @@ export const useStore = create<Store>((set, get) => ({
   confirms: [],
   error: null,
   micLevel: 0,
+  voiceMode: savedVoiceMode(),
+  micToggle: 0,
+  setVoiceMode: (on) => {
+    try { localStorage.setItem("jarvis.voiceMode", on ? "1" : "0"); } catch { /* ohne Speicher bleibt es bei dieser Sitzung */ }
+    if (!on) stopSpeaking();
+    set({ voiceMode: on });
+  },
+  toggleMic: () => {
+    const { settings, secrets } = get();
+    if (!settings.mic_enabled) { set({ error: "Mikrofon zuerst unter Einstellungen → Sprache aktivieren." }); return; }
+    if (!secrets.openai) { set({ error: "Für Spracheingabe unter Einstellungen → Sprache einen OpenAI API-Schlüssel hinterlegen." }); return; }
+    set({ micToggle: get().micToggle + 1 });
+  },
   settings: {},
   secrets: {},
 
@@ -126,7 +152,7 @@ type Set = (partial: Partial<Store>) => void;
 /** Reads the real state of the system voice; its events arrive just before the flags change. */
 function syncSpeaking() {
   setTimeout(() => {
-    const speaking = typeof speechSynthesis !== "undefined" && (speechSynthesis.speaking || speechSynthesis.pending);
+    const speaking = isSpeaking();
     if (useStore.getState().speaking !== speaking) useStore.setState({ speaking });
   }, 50);
 }
@@ -147,7 +173,21 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       set({ messages: assistantMessage(get().messages, ev.turn, () => ev.text) });
       break;
     case "speak":
-      if (get().settings.speak) speakText(ev.text, get().settings.system_voice, false, syncSpeaking);
+      if (get().settings.speak || get().voiceMode) {
+        const { settings, secrets } = get();
+        const cloud = settings.tts_engine === "openai" && secrets.openai;
+        const local = settings.tts_engine === "piper";
+        const spoken = spokenForm(speechText(ev.text));
+        if (!spoken) break;
+        queueSpeech(ev.text, {
+          voiceURI: settings.system_voice,
+          gender: settings.voice_gender,
+          synthesize: local ? () => piperSynthesize(spoken, settings.voice_gender ?? "")
+            : cloud ? (text) => getBackend().then((b) => b.synthesizeSpeech(text)) : undefined,
+          onActivity: syncSpeaking,
+          onError: (error) => { if (!voiceErrorShown) { voiceErrorShown = true; set({ error: `${local ? "Lokale Stimme" : "OpenAI-Stimme"}: ${String(error)} Systemstimme springt ein.` }); } },
+        });
+      }
       break;
     case "stop_speaking":
       stopSpeaking();

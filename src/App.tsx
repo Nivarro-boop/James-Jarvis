@@ -1,5 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from "react";
+import { conversationText, greeting, sentTexts } from "./chatLogic";
 import { getBackend } from "./backend";
+import { isSpeaking, stopVoice } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
 import { VoiceControl } from "./VoiceControl";
@@ -33,7 +35,31 @@ function useDisplayState(): string {
 // must not re-render the rest of the window.
 function LiveOrb({ size }: { size: number }) {
   const level = useStore((s) => s.micLevel);
-  return <Orb state={useDisplayState()} level={level} size={size} />;
+  const voiceMode = useStore((s) => s.voiceMode);
+  const state = useDisplayState();
+  // Im Sprachmodus ist der Orb die Bedienung: stoppen, wenn Jarvis denkt oder spricht, sonst sprechen.
+  const press = () => {
+    const store = useStore.getState();
+    if (store.state === "thinking") void store.cancel();
+    else if (isSpeaking()) stopVoice();
+    else store.toggleMic();
+  };
+  return <Orb state={state} level={level} size={size} onClick={voiceMode ? press : undefined} />;
+}
+
+const VOICE_HINT: Record<string, string> = {
+  idle: "Tippe auf den Orb und sprich",
+  listening: "Mikrofon wird geöffnet …",
+  hearing: "Ich höre dich – tippe zum Senden",
+  transcribing: "Verstehe …",
+  thinking: "Denkt nach – tippe zum Stoppen",
+  speaking: "Spricht – tippe zum Unterbrechen",
+};
+
+function VoiceHint() {
+  const state = useDisplayState();
+  const mic = useStore((s) => !!s.settings.mic_enabled);
+  return <p className="voice-hint" aria-live="polite">{mic ? (VOICE_HINT[state] ?? "") : "Mikrofon in den Einstellungen → Sprache aktivieren"}</p>;
 }
 
 const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Zeig meine Aufgaben", "Was kannst du alles?"];
@@ -42,8 +68,10 @@ const SUGGESTIONS = ["Wie wird das Wetter?", "Wie spät ist es?", "Zeig meine Au
 function Suggestions() {
   const blocked = useStore((s) => !s.ready || s.submitting || s.state === "thinking");
   const send = useStore((s) => s.send);
+  const name = useStore((s) => s.settings.user_name as string | undefined);
   return (
     <div className="suggestions">
+      <h1 className="hello">{greeting(new Date().getHours(), name)}</h1>
       <p className="muted">Frag etwas oder probier einen Vorschlag.</p>
       <div className="chips">
         {SUGGESTIONS.map((text) => (
@@ -64,7 +92,14 @@ function openLink(e: MouseEvent<HTMLElement>) {
   void getBackend().then((b) => b.openUrl(href)).catch((error) => useStore.setState({ error: String(error) }));
 }
 
-const Answer = memo(function Answer({ message }: { message: ChatMessage }) {
+const Answer = memo(function Answer({ message, last }: { message: ChatMessage; last: boolean }) {
+  const busy = useStore((s) => !s.ready || s.submitting || s.state === "thinking");
+  // Stellt die letzte eigene Frage noch einmal.
+  const again = () => {
+    const store = useStore.getState();
+    const question = sentTexts(store.messages)[0];
+    if (question) void store.send(question).catch(() => {});
+  };
   const html = useMemo(() => renderMarkdown(message.text), [message.text]);
   const [copied, setCopied] = useState(false);
   const copy = () => {
@@ -78,7 +113,12 @@ const Answer = memo(function Answer({ message }: { message: ChatMessage }) {
   return (
     <div className="answer">
       <div className="jarvis" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />
-      {message.text && <button type="button" className="copy-btn" onClick={copy} aria-label="Antwort kopieren">{copied ? "Kopiert ✓" : "Kopieren"}</button>}
+      {message.text && (
+        <div className="answer-tools">
+          <button type="button" className="copy-btn" onClick={copy} aria-label="Antwort kopieren">{copied ? "Kopiert ✓" : "Kopieren"}</button>
+          {last && !busy && <button type="button" className="copy-btn" onClick={again} title="Letzte Frage noch einmal stellen">Nochmal fragen</button>}
+        </div>
+      )}
     </div>
   );
 });
@@ -88,15 +128,35 @@ function Caption() {
   // Waiting for the first words of an answer.
   const waiting = useStore((s) => s.state === "thinking" && s.messages[s.messages.length - 1]?.role !== "assistant");
   const box = useRef<HTMLDivElement>(null);
-  // Keep the newest line in view while an answer grows.
-  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight }); }, [messages, waiting]);
+  // Follows the newest line while an answer grows, unless the user scrolled up to read.
+  const pinned = useRef(true);
+  const [away, setAway] = useState(false);
+  const lastId = messages[messages.length - 1]?.id;
+  const ownQuestion = messages[messages.length - 1]?.role === "user";
+  const toEnd = () => {
+    const el = box.current;
+    if (!el) return;
+    pinned.current = true;
+    setAway(false);
+    el.scrollTop = el.scrollHeight;
+  };
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    setAway(!pinned.current);
+  };
+  // An own question always brings the view back to the end.
+  useEffect(() => { if (ownQuestion) toEnd(); }, [lastId, ownQuestion]);
+  useEffect(() => { if (pinned.current) toEnd(); }, [messages, waiting]);
   return (
-    <div className="caption" ref={box} role="log" aria-label="Gespräch">
+    <div className="caption" ref={box} role="log" aria-label="Gespräch" onScroll={onScroll}>
       {messages.length === 0 && <Suggestions />}
-      {messages.map((m) => m.role === "user"
+      {messages.map((m, i) => m.role === "user"
         ? <p key={m.id} className="you">{m.text}</p>
-        : <Answer key={m.id} message={m} />)}
+        : <Answer key={m.id} message={m} last={i === messages.length - 1} />)}
       {waiting && <div className="typing" aria-hidden="true"><i /><i /><i /></div>}
+      {away && <button type="button" className="to-end" onClick={toEnd} aria-label="Zum Ende des Gesprächs">↓ Neueste</button>}
     </div>
   );
 }
@@ -139,25 +199,56 @@ function Composer() {
   const thinking = useStore((s) => s.state === "thinking");
   const send = useStore((s) => s.send);
   const cancel = useStore((s) => s.cancel);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // Position in den früheren Fragen beim Blättern mit den Pfeiltasten; -1 = eigener Text.
+  const recall = useRef(-1);
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  // Das Feld wächst mit dem Text, bis zu fünf Zeilen.
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 136)}px`;
+  }, [text]);
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
     const t = text.trim();
     if (!t || !ready || submitting || thinking) return;
     setText("");
+    recall.current = -1;
     try { await send(t); } catch { setText((current) => current || t); }
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void submit(); return; }
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    // Pfeil hoch/runter blättert durch frühere Fragen, solange kein eigener Text im Feld steht.
+    const earlier = sentTexts(useStore.getState().messages);
+    const browsing = recall.current >= 0 && earlier[recall.current] === text;
+    if (text && !browsing) return;
+    const next = (browsing ? recall.current : -1) + (e.key === "ArrowUp" ? 1 : -1);
+    if (next >= earlier.length || next < -1) return;
+    e.preventDefault();
+    recall.current = next;
+    setText(next < 0 ? "" : earlier[next]);
   };
 
   return (
     <div className="composer">
       <VoiceControl />
       <form className="inputbar" onSubmit={(e) => void submit(e)}>
-        <input
+        <textarea
+          ref={field}
+          rows={1}
           maxLength={8000}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
           placeholder="Frag Jarvis …"
           aria-label="Nachricht"
+          title="Enter sendet · Umschalt+Enter neue Zeile · ↑ frühere Frage"
           autoFocus
         />
         {thinking
@@ -182,7 +273,7 @@ export function App() {
 
   useEffect(() => { void init(); }, [init]);
 
-  // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen.
+  // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen, Strg+K Eingabefeld.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"], dialog[open]')) return;
@@ -190,10 +281,26 @@ export function App() {
       if (e.key === "Escape" && store.state === "thinking") { e.preventDefault(); void store.cancel(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings(true); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "m") { e.preventDefault(); store.setVoiceMode(!store.voiceMode); }
+      else if (e.key === " " && store.voiceMode && !(e.target as HTMLElement).closest("button, input, textarea, select, a")) { e.preventDefault(); store.toggleMic(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); document.querySelector<HTMLTextAreaElement>(".inputbar textarea")?.focus(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const hasMessages = useStore((s) => s.messages.length > 0);
+  const voiceMode = useStore((s) => s.voiceMode);
+  const setVoiceMode = useStore((s) => s.setVoiceMode);
+  const [copiedAll, setCopiedAll] = useState(false);
+  const copyAll = () => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) { useStore.setState({ error: "Kopieren ist in diesem Fenster nicht möglich." }); return; }
+    void clipboard.writeText(conversationText(useStore.getState().messages)).then(() => {
+      setCopiedAll(true);
+      setTimeout(() => setCopiedAll(false), 1500);
+    }).catch(() => useStore.setState({ error: "Kopieren ist in diesem Fenster nicht möglich." }));
+  };
 
   const win = (action: "minimize" | "hide" | "close") => {
     void getBackend().then((b) => b[action]());
@@ -205,6 +312,8 @@ export function App() {
         <span className="brand" data-tauri-drag-region>JARVIS</span>
         <span className={`status status-${status}`} data-tauri-drag-region role="status">{STATE_LABEL[status] ?? status}</span>
         <div className="win-btns">
+          {hasMessages && <button className="icon-btn" onClick={copyAll} aria-label="Gespräch kopieren" title="Gespräch kopieren">{copiedAll ? "✓" : "⧉"}</button>}
+          <button className={voiceMode ? "icon-btn active" : "icon-btn"} onClick={() => setVoiceMode(!voiceMode)} aria-pressed={voiceMode} aria-label="Sprachmodus" title="Sprachmodus: nur sprechen und zuhören (Strg+M)">🎙</button>
           <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch (Strg+N)">＋</button>
           <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Einstellungen" title="Einstellungen (Strg+,)">⚙</button>
           <button className="icon-btn" onClick={() => win("minimize")} aria-label="Minimieren" title="Minimieren">–</button>
@@ -212,9 +321,10 @@ export function App() {
         </div>
       </header>
 
-      <main className={hasPanels ? "stage with-panels" : "stage"}>
+      <main className={(hasPanels ? "stage with-panels" : "stage") + (voiceMode ? " voice-mode" : "")}>
         <div className="core">
-          <LiveOrb size={hasPanels ? 200 : 280} />
+          <LiveOrb size={voiceMode && !hasPanels ? 320 : hasPanels ? 200 : 280} />
+          {voiceMode && <VoiceHint />}
           <Caption />
           <Feed />
         </div>
@@ -226,7 +336,7 @@ export function App() {
 
       {ready && (showSettings || !settings.setup_done) && <Settings settings={settings} onClose={() => setShowSettings(false)} onSaved={(next) => { updateSettings(next); setShowSettings(false); }} />}
 
-      <Composer />
+      {voiceMode ? <div className="composer voice-only"><VoiceControl /></div> : <Composer />}
     </div>
   );
 }

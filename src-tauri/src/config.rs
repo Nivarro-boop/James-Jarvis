@@ -22,10 +22,12 @@ pub struct Settings {
     pub stt_model: String,
     /// OpenAI model used for microphone recordings.
     pub transcription_model: String,
-    /// auto | elevenlabs | openai | system
+    /// auto | elevenlabs | openai | piper | system
     pub tts_engine: String,
     pub speak: bool,
     pub system_voice: String,
+    /// Gewünschte Stimme: "" (automatisch) | female | male
+    pub voice_gender: String,
     pub elevenlabs_voice: String,
     pub openai_voice: String,
     pub hotkey: String,
@@ -58,6 +60,7 @@ impl Default for Settings {
             tts_engine: "auto".into(),
             speak: true,
             system_voice: String::new(),
+            voice_gender: String::new(),
             elevenlabs_voice: String::new(),
             openai_voice: String::new(),
             hotkey: "Alt+J".into(),
@@ -96,6 +99,16 @@ impl Settings {
         }
         if !["gpt-transcribe", "whisper-1"].contains(&self.transcription_model.as_str()) {
             anyhow::bail!("Unbekanntes Sprachmodell.");
+        }
+        if !["auto", "elevenlabs", "openai", "piper", "system"].contains(&self.tts_engine.as_str())
+        {
+            anyhow::bail!("Unbekannte Sprachausgabe.");
+        }
+        if !["", "female", "male"].contains(&self.voice_gender.as_str()) {
+            anyhow::bail!("Unbekannte Stimmwahl.");
+        }
+        if !crate::tts::valid_voice(&self.openai_voice) {
+            anyhow::bail!("Unbekannte OpenAI-Stimme.");
         }
         if serde_json::to_vec(self)?.len() > 16_000 {
             anyhow::bail!("Einstellungen sind zu groß.");

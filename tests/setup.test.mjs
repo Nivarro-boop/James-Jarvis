@@ -88,3 +88,81 @@ test("a streamed answer grows in one line and a new turn starts a new line", asy
   for (let i = 0; i < MAX_MESSAGES + 5; i++) messages = appendMessage(messages, { role: "user", text: String(i) });
   assert.equal(messages.length, MAX_MESSAGES);
 });
+
+test("greeting follows the time of day and uses the name when there is one", async () => {
+  const { greeting } = await import("../src/chatLogic.ts");
+  assert.equal(greeting(7, "Fabio"), "Guten Morgen, Fabio.");
+  assert.equal(greeting(14, " "), "Guten Tag.");
+  assert.equal(greeting(20), "Guten Abend.");
+  assert.equal(greeting(2, "Fabio"), "Hallo, Fabio.");
+});
+
+test("earlier questions come back newest first without direct repeats", async () => {
+  const { sentTexts } = await import("../src/chatLogic.ts");
+  const messages = [
+    { id: 1, role: "user", text: "A" },
+    { id: 2, role: "assistant", text: "x", turn: 1 },
+    { id: 3, role: "user", text: "B" },
+    { id: 4, role: "user", text: "B" },
+  ];
+  assert.deepEqual(sentTexts(messages), ["B", "A"]);
+});
+
+test("demo calculator handles decimal commas and rejects division by zero", async () => {
+  const { simpleCalc } = await import("../src/chatLogic.ts");
+  assert.deepEqual(simpleCalc("Rechne 12 * 3,5"), { expr: "12 * 3,5", result: "42" });
+  assert.equal(simpleCalc("was ist 7 x 6")?.result, "42");
+  assert.equal(simpleCalc("1 / 0"), null);
+  assert.equal(simpleCalc("Hallo"), null);
+});
+
+test("conversation text labels both sides and skips empty lines", async () => {
+  const { conversationText } = await import("../src/chatLogic.ts");
+  const messages = [
+    { id: 1, role: "user", text: "Hallo" },
+    { id: 2, role: "assistant", text: "  ", turn: 1 },
+    { id: 3, role: "assistant", text: "Guten Tag", turn: 2 },
+  ];
+  assert.equal(conversationText(messages), "Du: Hallo\n\nJarvis: Guten Tag");
+  assert.equal(conversationText([]), "");
+});
+
+test("automatic voice prefers a natural German voice over old system voices", async () => {
+  const { pickVoice, sortVoices } = await import("../src/speech.ts");
+  const voices = [
+    { voiceURI: "hedda", name: "Microsoft Hedda - German (Germany)", lang: "de-DE" },
+    { voiceURI: "aria", name: "Microsoft Aria Online (Natural) - English", lang: "en-US" },
+    { voiceURI: "katja", name: "Microsoft Katja Online (Natural) - German (Germany)", lang: "de-DE" },
+  ];
+  assert.equal(pickVoice(voices, "").voiceURI, "katja");
+  assert.equal(pickVoice(voices, "hedda").voiceURI, "hedda");
+  assert.equal(pickVoice(voices.slice(0, 2), "gone").voiceURI, "hedda");
+  assert.deepEqual(sortVoices(voices).map(v => v.voiceURI), ["katja", "aria", "hedda"]);
+});
+
+test("voice choice follows the wanted gender and falls back when none matches", async () => {
+  const { pickVoice, voiceGender } = await import("../src/speech.ts");
+  const voices = [
+    { voiceURI: "hedda", name: "Microsoft Hedda - German (Germany)", lang: "de-DE" },
+    { voiceURI: "stefan", name: "Microsoft Stefan - German (Germany)", lang: "de-DE" },
+    { voiceURI: "conrad", name: "Microsoft Conrad Online (Natural) - German (Germany)", lang: "de-DE" },
+    { voiceURI: "david", name: "Microsoft David - English (United States)", lang: "en-US" },
+  ];
+  assert.equal(voiceGender(voices[0].name), "female");
+  assert.equal(voiceGender(voices[1].name), "male");
+  assert.equal(voiceGender("Unbekannte Stimme"), "");
+  assert.equal(pickVoice(voices, "", "male").voiceURI, "conrad");
+  assert.equal(pickVoice(voices, "", "female").voiceURI, "hedda");
+  assert.equal(pickVoice(voices.slice(1, 2), "", "female").voiceURI, "stefan");
+  assert.equal(pickVoice(voices, "hedda", "male").voiceURI, "hedda");
+});
+
+test("spoken form writes out abbreviations, units and times", async () => {
+  const { spokenForm } = await import("../src/speech.ts");
+  assert.equal(spokenForm("In Wien sind es 7 °C, z. B. morgens."), "In Wien sind es 7 Grad Celsius, zum Beispiel morgens.");
+  assert.equal(spokenForm("Es ist 10:05 Uhr."), "Es ist 10 Uhr 5.");
+  assert.equal(spokenForm("Um 9:00 Uhr"), "Um 9 Uhr");
+  assert.equal(spokenForm("Wind 12 km/h, Feuchte 72 %"), "Wind 12 Kilometer pro Stunde, Feuchte 72 Prozent");
+  assert.equal(spokenForm("Bisher 1.730,50 €"), "Bisher 1730,50 Euro");
+  assert.equal(spokenForm("Fertig 🎉 – super"), "Fertig, super");
+});

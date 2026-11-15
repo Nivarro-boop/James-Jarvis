@@ -10,6 +10,7 @@ fn main() {
             "connect_google",
             "disconnect_google",
             "transcribe_audio",
+            "synthesize_speech",
             "resolve_confirm",
             "send_message",
             "cancel_turn",

@@ -1,5 +1,6 @@
 // Zeigt die Panels, die Tools öffnen. Unbekannte Arten fallen auf eine generische Ansicht zurück.
 
+import { useEffect, useState } from "react";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -38,6 +39,24 @@ function num(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) ? String(Math.round(value)) : "–";
 }
 
+// Die Uhr läuft im Panel weiter, statt bei der Abfragezeit stehenzubleiben.
+function LiveClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="clock">
+      <div className="clock-time">
+        {now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}
+        <span className="clock-sec">{String(now.getSeconds()).padStart(2, "0")}</span>
+      </div>
+      <div className="muted">{now.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}</div>
+    </div>
+  );
+}
+
 function Body({ panel }: { panel: Panel }) {
   const d = panel.data ?? {};
   switch (panel.kind) {
@@ -57,12 +76,7 @@ function Body({ panel }: { panel: Panel }) {
         </div>
       );
     case "clock":
-      return (
-        <div className="clock">
-          <div className="clock-time">{d.time}</div>
-          <div className="muted">{d.date}</div>
-        </div>
-      );
+      return <LiveClock />;
     case "calc":
       return (
         <div className="calc">

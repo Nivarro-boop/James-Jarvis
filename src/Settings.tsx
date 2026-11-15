@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { getBackend } from "./backend";
 import { setupProblems } from "./setupLogic";
-import { speakText } from "./speech";
+import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
+import { piperDownload, piperRemove, piperStored, piperSynthesize, piperVoice } from "./piperVoice";
 import { permissionGroups, permissionsFrom } from "./security";
 import { useStore } from "./store";
 
@@ -23,7 +24,7 @@ export function Settings({ settings, onSaved, onClose }: Props) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   useEffect(() => {
     if (typeof speechSynthesis === "undefined") return;
-    const refreshVoices = () => setVoices(speechSynthesis.getVoices());
+    const refreshVoices = () => setVoices(sortVoices(speechSynthesis.getVoices()));
     refreshVoices();
     speechSynthesis.addEventListener("voiceschanged", refreshVoices);
     return () => { speechSynthesis.removeEventListener("voiceschanged", refreshVoices); speechSynthesis.cancel(); };
@@ -38,6 +39,10 @@ export function Settings({ settings, onSaved, onClose }: Props) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
+  // Lokale Stimme: null = wird geprüft, sonst ob das Modell auf dem Rechner liegt.
+  const [piperReady, setPiperReady] = useState<boolean | null>(null);
+  const [piperProgress, setPiperProgress] = useState<number | null>(null);
+  const testAudio = useRef<HTMLAudioElement | null>(null);
   const update = (name: string, value: unknown) => { setError(""); setNotice(""); setDraft((s: any) => ({ ...s, [name]: value })); };
   const refresh = async () => { const b = await getBackend(); const boot = await b.bootstrap(); setConnected(boot.secrets ?? {}); useStore.setState({ secrets: boot.secrets ?? {} }); return boot; };
   const loadModels = async () => {
@@ -89,6 +94,37 @@ export function Settings({ settings, onSaved, onClose }: Props) {
       onSaved(boot.settings ?? next);
     } catch (e) { setError(String(e)); } finally { setWorking(false); }
   };
+  const gender = (draft.voice_gender ?? "") as "" | "female" | "male";
+  useEffect(() => {
+    if (draft.tts_engine !== "piper") return;
+    let current = true;
+    setPiperReady(null);
+    void piperStored(gender).then((stored) => { if (current) setPiperReady(stored); });
+    return () => { current = false; };
+  }, [draft.tts_engine, gender]);
+  const downloadPiper = async () => {
+    setError(""); setNotice(""); setPiperProgress(0);
+    try { await piperDownload(gender, setPiperProgress); setPiperReady(true); setNotice("Stimme geladen."); }
+    catch (e) { setError(`Download der Stimme: ${String(e)}`); }
+    finally { setPiperProgress(null); }
+  };
+  const stopTest = () => {
+    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    testAudio.current?.pause();
+    testAudio.current = null;
+  };
+  const TEST_TEXT = "Hallo, ich bin Jarvis. So klingt meine Stimme. Heute sind es 7 °C, z. B. um 10:05 Uhr.";
+  const testVoice = async () => {
+    stopTest(); setError("");
+    if (draft.tts_engine !== "piper") { speakText(TEST_TEXT, draft.system_voice, true, undefined, gender); return; }
+    setWorking(true);
+    try {
+      const audio = new Audio(URL.createObjectURL(await piperSynthesize(spokenForm(speechText(TEST_TEXT)), gender)));
+      testAudio.current = audio;
+      await audio.play();
+    } catch (e) { setError(`Lokale Stimme: ${String(e)}`); } finally { setWorking(false); }
+  };
+  useEffect(() => stopTest, []);
   const selected = draft.provider as string;
   return <div className="settings-backdrop"><section ref={dialog} tabIndex={-1} className="settings" onKeyDown={e => {
     if (e.key === "Escape" && !onboarding && !working) { e.stopPropagation(); onClose(); }
@@ -115,7 +151,7 @@ export function Settings({ settings, onSaved, onClose }: Props) {
       {selected in names && <div className="setting-card"><h4>{names[selected]} API <span className="connection">{connected[selected] ? "Schlüssel gespeichert" : "Kein Schlüssel"}</span></h4><label>Modell<input value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })} /></label><label>API-Schlüssel<input type="password" autoComplete="off" value={keys[selected] ?? ""} onChange={e => setKeys({ ...keys, [selected]: e.target.value })} placeholder="Neuen Schlüssel eingeben" /></label><div className="setting-actions"><button disabled={working} onClick={() => void setKey(selected)}>Schlüssel speichern</button>{connected[selected] && <button disabled={working} onClick={() => void setKey(selected, true)}>Entfernen</button>}</div><p>API-Nutzung und Abrechnung hängen vom jeweiligen Anbieter ab.</p></div>}
     </>}
     {section === "voice" && <><h3>Sprache</h3><label className="check"><input type="checkbox" checked={!!draft.speak} onChange={e => update("speak", e.target.checked)} /> Antworten mit der verfügbaren Systemstimme vorlesen</label><label className="check"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mikrofonaufnahme anbieten</label><label className="check"><input type="checkbox" disabled={!draft.mic_enabled} checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> Wake-Word-Modus anbieten</label>
-      <div className="setting-card"><h4>Vorlesestimme</h4><label>Systemstimme<select value={draft.system_voice ?? ""} onChange={e => update("system_voice", e.target.value)}><option value="">Automatisch (Deutsch bevorzugt)</option>{voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{v.name} · {v.lang}</option>)}</select></label><div className="setting-actions"><button disabled={!voices.length} onClick={() => speakText("Hallo, ich bin Jarvis. So klingt meine Stimme.", draft.system_voice)}>Stimme testen</button><button onClick={() => { if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel(); }}>Vorlesen stoppen</button></div>{!voices.length && <p>Derzeit sind keine Systemstimmen verfügbar.</p>}</div>
+      <div className="setting-card"><h4>Vorlesestimme</h4><label>Stimme<select value={draft.voice_gender ?? ""} onChange={e => update("voice_gender", e.target.value)}><option value="">Automatisch</option><option value="female">Frau</option><option value="male">Mann</option></select></label><label>Sprachausgabe<select value={draft.tts_engine === "openai" || draft.tts_engine === "piper" ? draft.tts_engine : "system"} onChange={e => update("tts_engine", e.target.value)}><option value="system">Systemstimme (kostenlos, einfach)</option><option value="piper">Neural-Stimme Piper (kostenlos, offline, natürlicher)</option><option value="openai">OpenAI-Stimme (natürlich, kostenpflichtig)</option></select></label>{draft.tts_engine === "openai" && <><label>OpenAI-Stimme<select value={draft.openai_voice ?? ""} onChange={e => update("openai_voice", e.target.value)}><option value="">{draft.voice_gender === "male" ? "Cedar (Standard, Mann)" : "Marin (Standard, Frau)"}</option>{["cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}</select></label><p>Antworttexte werden zum Vorlesen an OpenAI gesendet. Nutzt den OpenAI-Schlüssel unten; ohne Schlüssel liest die Systemstimme. Auswahl nach dem Speichern aktiv.</p></>}{draft.tts_engine === "piper" && <><p>Stimme: <strong>{piperVoice(gender).label}</strong>. Läuft komplett auf deinem Rechner, kein Text wird übertragen. Das Stimmmodell (rund 60 MB) wird einmal von Hugging Face geladen.{gender === "female" && " Für Frauenstimmen gibt es bei Piper nur einfache Qualität; die Männerstimme klingt natürlicher."}</p><div className="setting-actions">{piperReady === false && <button disabled={piperProgress !== null} onClick={() => void downloadPiper()}>{piperProgress !== null ? `Lädt … ${Math.round(piperProgress * 100)} %` : "Stimme herunterladen"}</button>}{piperReady && <><span className="connection">Stimme geladen</span><button disabled={working} onClick={() => void piperRemove(gender).then(() => setPiperReady(false))}>Stimme löschen</button></>}</div>{piperProgress !== null && <progress className="voice-progress" max={1} value={piperProgress} />}</>}<label>Systemstimme<select value={draft.system_voice ?? ""} onChange={e => update("system_voice", e.target.value)}><option value="">Automatisch (beste deutsche Stimme)</option>{voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{/natural|neural|online/i.test(v.name) ? "★ " : ""}{v.name} · {v.lang}{voiceGender(v.name) === "female" ? " · Frau" : voiceGender(v.name) === "male" ? " · Mann" : ""}</option>)}</select></label><div className="setting-actions"><button disabled={working || (draft.tts_engine === "piper" ? !piperReady : !voices.length)} onClick={() => void testVoice()}>Stimme testen</button><button onClick={stopTest}>Vorlesen stoppen</button></div>{!voices.length && <p>Derzeit sind keine Systemstimmen verfügbar.</p>}</div>
       <div className="setting-card"><h4>Spracherkennung über OpenAI</h4><p>Audio wird zur Transkription an OpenAI gesendet. Wake-Word muss zusätzlich im Hauptfenster gestartet werden und überträgt währenddessen jede Aufnahme, in der etwas zu hören ist; stille Abschnitte bleiben auf dem Gerät. API-Nutzung kann Kosten verursachen.</p><label>Modell<select value={draft.transcription_model ?? "gpt-transcribe"} onChange={e => update("transcription_model", e.target.value)}><option value="gpt-transcribe">GPT Transcribe</option><option value="whisper-1">Whisper API (bis 26.02.2027)</option></select></label><label>OpenAI API-Schlüssel<input type="password" autoComplete="off" value={keys.openai ?? ""} onChange={e => setKeys({ ...keys, openai: e.target.value })} placeholder={connected.openai ? "Schlüssel bereits gespeichert" : "API-Schlüssel eingeben"} /></label><div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai")}>Schlüssel speichern</button>{connected.openai && <button disabled={working} onClick={() => void setKey("openai", true)}>Entfernen</button>}</div><p>Eine lokale Offline-Whisper-Erkennung ist noch nicht verfügbar.</p></div>
     </>}
     {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du Jarvis wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> Jarvis bei Windows-Anmeldung starten</label></>}

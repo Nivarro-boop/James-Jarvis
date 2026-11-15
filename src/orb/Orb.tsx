@@ -36,6 +36,10 @@ export function Orb({ state, level, size = 260, onClick }: Props) {
 
     let raf = 0;
     let energy = 0;
+    // Wellenringe laufen nach außen, solange Jarvis hört oder spricht.
+    const ripples: number[] = [];
+    let lastRipple = 0;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     const start = performance.now();
 
     const draw = (now: number) => {
@@ -86,6 +90,36 @@ export function Orb({ state, level, size = 260, onClick }: Props) {
       ctx.fillRect(0, 0, size, size);
       ctx.restore();
 
+      // Wellenringe
+      const active = s === "speaking" || s === "hearing" || s === "thinking";
+      if (active && !reduced && t - lastRipple > (s === "thinking" ? 1.4 : 0.9 - Math.min(0.5, energy * 0.5))) {
+        ripples.push(t);
+        lastRipple = t;
+      }
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const age = (t - ripples[i]) / 2.2;
+        if (age >= 1) { ripples.splice(i, 1); continue; }
+        ctx.beginPath();
+        ctx.arc(c, c, r + 8 + age * (size * 0.5 - r - 8), 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(colors[i % 2], (1 - age) * 0.35);
+        ctx.lineWidth = 1.5 * (1 - age) + 0.4;
+        ctx.stroke();
+      }
+
+      // kleine Funken, die die Kugel umkreisen
+      if (!reduced) {
+        for (let i = 0; i < 7; i++) {
+          const a = t * (0.25 + i * 0.05 + energy * 0.5) + i * 0.9;
+          const dist = r + 22 + Math.sin(t * 0.8 + i * 2.1) * 10 + energy * 16;
+          const x = c + Math.cos(a) * dist;
+          const y = c + Math.sin(a) * dist * 0.92;
+          ctx.beginPath();
+          ctx.arc(x, y, 1.1 + (i % 3) * 0.5, 0, Math.PI * 2);
+          ctx.fillStyle = rgba(colors[i % 2], 0.25 + 0.4 * Math.abs(Math.sin(t * 1.3 + i)));
+          ctx.fill();
+        }
+      }
+
       // feiner Ring
       ctx.beginPath();
       ctx.arc(c, c, r + 10 + energy * 14, 0, Math.PI * 2);
@@ -103,8 +137,10 @@ export function Orb({ state, level, size = 260, onClick }: Props) {
       className={onClick ? "orb orb-interactive" : "orb"}
       style={{ width: size, height: size }}
       onClick={onClick}
+      onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); onClick(); } } : undefined}
+      tabIndex={onClick ? 0 : undefined}
       role={onClick ? "button" : "img"}
-      aria-label="Jarvis"
+      aria-label={onClick ? "Jarvis – sprechen oder stoppen" : "Jarvis"}
     />
   );
 }

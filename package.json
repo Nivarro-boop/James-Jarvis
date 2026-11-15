@@ -4,16 +4,20 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "voice-assets": "node scripts/copy-voice-assets.mjs",
+    "dev": "npm run voice-assets && vite",
+    "build": "npm run voice-assets && tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "node --experimental-strip-types --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@diffusionstudio/piper-wasm": "^1.0.0",
+    "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@tauri-apps/api": "^2.12.4",
     "dompurify": "^3.4.17",
     "marked": "^18.2.0",
+    "onnxruntime-web": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

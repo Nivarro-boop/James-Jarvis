@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getBackend } from "./backend";
+import { isSpeaking, stopVoice } from "./voiceOutput";
 import { useStore } from "./store";
 import { CaptureEpoch, interpretWake, isSilent, type VoicePhase } from "./voiceLogic";
 
@@ -33,6 +34,8 @@ export function VoiceControl() {
   const peak = useRef(0);
   const meterWorks = useRef(false);
   const micEnabled = useStore(s => !!s.settings.mic_enabled);
+  const micToggle = useStore(s => s.micToggle);
+  const firstToggle = useRef(true);
   const wakeEnabled = useStore(s => !!s.settings.wake_word);
 
   // The store copy lets orb and status line follow the recording.
@@ -67,7 +70,7 @@ export function VoiceControl() {
     setError("");
     if (busy) { setError("Bitte warte auf die laufende Antwort."); return; }
     if (!useStore.getState().secrets.openai) { setError("Bitte unter Einstellungen → Sprache einen OpenAI API-Schlüssel hinterlegen."); return; }
-    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    stopVoice();
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { setError("Mikrofonaufnahme wird in diesem Fenster nicht unterstützt."); return; }
     const id = epoch.current.start();
     const active = () => epoch.current.isCurrent(id) && current.current !== "off";
@@ -104,7 +107,7 @@ export function VoiceControl() {
       } catch { /* Recording can still work without a visual meter. */ }
       const cycle = () => {
         if (!active() || !stream.current) return;
-        if (current.current === "wake" && (useStore.getState().state === "thinking" || (typeof speechSynthesis !== "undefined" && (speechSynthesis.speaking || speechSynthesis.pending)))) {
+        if (current.current === "wake" && (useStore.getState().state === "thinking" || isSpeaking())) {
           setPhase("idle"); setStatus("Warte auf Antwort …"); timer.current = setTimeout(cycle, 1000); return;
         }
         const recording = new MediaRecorder(stream.current);
@@ -163,6 +166,12 @@ export function VoiceControl() {
     if (recorder.current?.state === "recording") recorder.current.stop();
     else stop();
   }
+  // Orb or space bar: start a recording, or end the running one.
+  useEffect(() => {
+    if (firstToggle.current) { firstToggle.current = false; return; }
+    if (mode === "once") finishRecording();
+    else if (mode === "off") void begin("once");
+  }, [micToggle]);
   if (!micEnabled) return null;
   return <div className="voice-area">
     <div className="voice-buttons">

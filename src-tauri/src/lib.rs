@@ -15,6 +15,7 @@ mod oauth;
 mod secrets;
 mod security;
 mod tools;
+mod tts;
 
 use agent::providers::{mock::MockProvider, Msg, Provider};
 use agent::Confirmer;
@@ -452,6 +453,45 @@ async fn transcribe_audio(
         .ok_or_else(|| "Keine Transkription erhalten.".into())
 }
 
+/// Liest einen Text mit der OpenAI-Stimme vor. Liefert MP3 als Base64.
+/// Der Text wird dafür an OpenAI übertragen.
+#[tauri::command]
+async fn synthesize_speech(state: State<'_, AppState>, text: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let (voice, gender) = {
+        let settings = state.settings.lock().unwrap();
+        (settings.openai_voice.clone(), settings.voice_gender.clone())
+    };
+    let body = tts::request_body(&text, &voice, &gender)?;
+    let key = state
+        .secrets
+        .get("openai_api_key")
+        .ok_or("Für die OpenAI-Stimme wird ein OpenAI-API-Schlüssel benötigt.")?;
+    let response = state
+        .http
+        .post("https://api.openai.com/v1/audio/speech")
+        .bearer_auth(key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let body: serde_json::Value = response.bounded_json().await.unwrap_or_default();
+        return Err(format!(
+            "Sprachausgabe ({status}): {}",
+            body.pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("API-Fehler")
+        ));
+    }
+    let audio = response.bounded_bytes().await.map_err(|e| e.to_string())?;
+    if audio.is_empty() {
+        return Err("Keine Audiodaten erhalten.".into());
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(audio))
+}
+
 #[tauri::command]
 fn resolve_confirm(state: State<'_, AppState>, id: String, approved: bool) -> Result<(), String> {
     state.pending.resolve(&id, approved)
@@ -660,6 +700,7 @@ pub fn run() {
             save_settings,
             set_secret,
             transcribe_audio,
+            synthesize_speech,
             connect_chatgpt,
             disconnect_chatgpt,
             chatgpt_models,

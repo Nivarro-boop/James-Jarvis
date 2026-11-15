@@ -6,6 +6,8 @@ use serde_json::Value;
 #[async_trait]
 pub trait ResponseExt {
     async fn bounded_json(self) -> anyhow::Result<Value>;
+    /// Raw body (e.g. audio), with the same size limit.
+    async fn bounded_bytes(self) -> anyhow::Result<Vec<u8>>;
 }
 
 #[async_trait]
@@ -27,6 +29,23 @@ impl ResponseExt for reqwest::Response {
         // Do not echo response bodies, which may contain credentials or mail.
         serde_json::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("Dienst lieferte keine gültige JSON-Antwort."))
+    }
+
+    async fn bounded_bytes(mut self) -> anyhow::Result<Vec<u8>> {
+        if self
+            .content_length()
+            .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+        {
+            anyhow::bail!("Netzwerkantwort überschreitet die Größenbegrenzung.");
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                anyhow::bail!("Netzwerkantwort überschreitet die Größenbegrenzung.");
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 }
 

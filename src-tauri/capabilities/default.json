@@ -18,6 +18,7 @@
     "allow-connect-google",
     "allow-disconnect-google",
     "allow-transcribe-audio",
+    "allow-synthesize-speech",
     "allow-resolve-confirm",
     "allow-send-message",
     "allow-cancel-turn",

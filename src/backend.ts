@@ -1,6 +1,7 @@
 // Brücke zum Rust-Kern. Im echten Fenster über Tauri-IPC; im Browser (Vite-Dev
 // ohne Tauri) über einen Mock, damit Oberfläche und Panels auch so testbar sind.
 
+import { simpleCalc } from "./chatLogic";
 import type { UiEvent } from "./types";
 
 type Listener = (ev: UiEvent) => void;
@@ -14,6 +15,7 @@ interface Backend {
   setSecret(key: string, value: string): Promise<boolean>;
   clearHistory(): Promise<void>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
+  synthesizeSpeech(text: string): Promise<string>;
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
@@ -42,6 +44,7 @@ async function realBackend(): Promise<Backend> {
     setSecret: (key, value) => invoke("set_secret", { key, value }),
     clearHistory: () => invoke("clear_history"),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
+    synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
@@ -73,8 +76,16 @@ function mockBackend(): Backend {
     const end = Date.now() + ms;
     while (Date.now() < end && !cancelled) await new Promise((r) => setTimeout(r, 50));
   };
-  const answer = (id: number, text: string) => {
-    emit({ type: "assistant_delta", turn: id, text });
+  // Wie ein echtes Modell: die Antwort kommt Wort für Wort.
+  const answer = async (id: number, text: string) => {
+    for (const part of text.match(/\S+\s*/g) ?? []) {
+      if (cancelled) return;
+      emit({ type: "assistant_delta", turn: id, text: part });
+      await new Promise((r) => setTimeout(r, 28));
+    }
+    if (cancelled) return;
+    // Wie der Rust-Kern: die fertige Antwort geht zum Vorlesen.
+    emit({ type: "speak", turn: id, text });
     emit({ type: "assistant_done", turn: id, text });
   };
   const run = async (id: number, text: string) => {
@@ -90,7 +101,7 @@ function mockBackend(): Backend {
         data: { city: "Wien", temp: 7, feels: 4, wind: 12, humidity: 72, desc: "teils bewölkt", icon: "⛅" },
       });
       emit({ type: "activity", id: activity, tool: "get_weather", label: "Wetter: Wien", status: "done", detail: "7 °C" });
-      if (!cancelled) answer(id, "In Wien sind es **7 Grad**, teils bewölkt.");
+      if (!cancelled) await answer(id, "In Wien sind es **7 Grad**, teils bewölkt.");
     } else if (/link|öffne/i.test(text)) {
       const activity = "a" + id;
       const confirm = "c" + id;
@@ -100,14 +111,14 @@ function mockBackend(): Backend {
       confirms.delete(confirm);
       emit({ type: "confirm_resolved", id: confirm });
       emit({ type: "activity", id: activity, tool: "open_link", label: "Link im Browser öffnen", status: approved ? "done" : "denied", detail: null });
-      if (!cancelled) answer(id, approved ? "Geöffnet: [Wien in der Wikipedia](https://de.wikipedia.org/wiki/Wien)." : "In Ordnung, ich öffne nichts.");
+      if (!cancelled) await answer(id, approved ? "Geöffnet: [Wien in der Wikipedia](https://de.wikipedia.org/wiki/Wien)." : "In Ordnung, ich öffne nichts.");
     } else if (/spät|uhr/i.test(text)) {
       const now = new Date();
       const time = now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
       const date = now.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
       emit({ type: "activity", id: "a" + id, tool: "clock", label: "Uhrzeit", status: "done", detail: `${time} Uhr` });
       emit({ type: "panel", id: "p" + id, kind: "clock", title: "Uhr", data: { time, date } });
-      if (!cancelled) answer(id, `Es ist **${time} Uhr**.`);
+      if (!cancelled) await answer(id, `Es ist **${time} Uhr**.`);
     } else if (/aufgabe/i.test(text)) {
       const tasks = [
         { id: 3, text: "Angebot an Kundin schicken", done: false, created: "" },
@@ -116,7 +127,7 @@ function mockBackend(): Backend {
       ];
       emit({ type: "activity", id: "a" + id, tool: "list_tasks", label: "Aufgaben anzeigen", status: "done", detail: "3 Aufgaben" });
       emit({ type: "panel", id: "p" + id, kind: "tasks", title: "Aufgaben", data: { tasks } });
-      if (!cancelled) answer(id, "Zwei Aufgaben sind offen, eine ist erledigt.");
+      if (!cancelled) await answer(id, "Zwei Aufgaben sind offen, eine ist erledigt.");
     } else if (/einnahme/i.test(text)) {
       const entries = [
         { id: 2, amount: 1250, source: "Webdesign", date: "2026-11-12", note: "" },
@@ -124,14 +135,27 @@ function mockBackend(): Backend {
       ];
       emit({ type: "activity", id: "a" + id, tool: "list_income", label: "Einnahmen anzeigen", status: "done", detail: "2 Einträge" });
       emit({ type: "panel", id: "p" + id, kind: "income", title: "Einnahmen", data: { entries, total: 1730.5, since: "2026-11-01" } });
-      if (!cancelled) answer(id, "Im November sind es bisher **1.730,50 €**.");
+      if (!cancelled) await answer(id, "Im November sind es bisher **1.730,50 €**.");
+    } else if (/notiz/i.test(text)) {
+      const notes = [
+        { id: 2, text: "Geschenk für Mama besorgen", created: "14.11.2026" },
+        { id: 1, text: "Idee: Newsletter im Dezember", created: "09.11.2026" },
+      ];
+      emit({ type: "activity", id: "a" + id, tool: "list_notes", label: "Notizen anzeigen", status: "done", detail: "2 Notizen" });
+      emit({ type: "panel", id: "p" + id, kind: "notes", title: "Notizen", data: { notes } });
+      if (!cancelled) await answer(id, "Du hast **zwei Notizen**.");
+    } else if (simpleCalc(text)) {
+      const calc = simpleCalc(text)!;
+      emit({ type: "activity", id: "a" + id, tool: "calc", label: `Rechnen: ${calc.expr}`, status: "done", detail: calc.result });
+      emit({ type: "panel", id: "p" + id, kind: "calc", title: "Rechnen", data: calc });
+      if (!cancelled) await answer(id, `${calc.expr} = **${calc.result}**`);
     } else if (/kannst du/i.test(text)) {
-      if (!cancelled) answer(id, "In der Desktop-App kann ich zum Beispiel:\n\n- Wetter, Uhrzeit und Rechnen\n- Notizen, Aufgaben und Einnahmen merken\n- Wikipedia durchsuchen und Links öffnen\n- Gmail und Kalender lesen, nach deiner Freigabe\n\nDas hier ist die Demo ohne KI.");
+      if (!cancelled) await answer(id, "In der Desktop-App kann ich zum Beispiel:\n\n- Wetter, Uhrzeit und Rechnen\n- Notizen, Aufgaben und Einnahmen merken\n- Wikipedia durchsuchen und Links öffnen\n- Gmail und Kalender lesen, nach deiner Freigabe\n\nDas hier ist die Demo ohne KI.");
     } else if (/lang|warte/i.test(text)) {
       await pause(8000);
-      if (!cancelled) answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
+      if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Wetter*, *Aufgaben*, *Einnahmen*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
     if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
     emit({ type: "state", state: "idle" });
@@ -158,6 +182,7 @@ function mockBackend(): Backend {
     saveSettings: async (value) => { settings = value; },
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
     clearHistory: async () => {},
+    synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     disconnectChatgpt: async () => {},
