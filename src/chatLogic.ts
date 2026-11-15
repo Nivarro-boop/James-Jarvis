@@ -61,3 +61,26 @@ export function conversationText(messages: ChatMessage[]): string {
     .map((m) => `${m.role === "user" ? "Du" : "Jarvis"}: ${m.text.trim()}`)
     .join("\n\n");
 }
+
+/** Zeilen eines gespeicherten Gesprächs als sichtbare Nachrichten. */
+export function messagesFrom(lines: { role: string; text: string }[]): ChatMessage[] {
+  let messages: ChatMessage[] = [];
+  lines.forEach((line, index) => {
+    messages = appendMessage(messages, line.role === "user"
+      ? { role: "user", text: line.text }
+      // Negative Runden kollidieren nicht mit den Runden neuer Antworten.
+      : { role: "assistant", text: line.text, turn: -1 - index });
+  });
+  return messages;
+}
+
+/** Sehr lange Adressen können Daten aus dem Gespräch tragen; vor dem Öffnen nachfragen. */
+export const LONG_LINK = 200;
+export function linkWarning(href: string): string | null {
+  if (href.length <= LONG_LINK) return null;
+  let host = "unbekannt";
+  try { host = new URL(href).host; } catch { /* Adresse wird vom Rust-Kern ohnehin geprüft */ }
+  return `Dieser Link ist ungewöhnlich lang (${href.length} Zeichen) und kann Inhalte aus dem Gespräch an ${host} übertragen.
+
+Trotzdem öffnen?`;
+}

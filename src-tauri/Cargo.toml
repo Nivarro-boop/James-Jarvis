@@ -33,16 +33,9 @@ sha2 = "0.10"
 rand = "0.8"
 ring = "0.17"
 urlencoding = "2"
-regex = "1"
-strsim = "0.11"
-feed-rs = "2"
 sysinfo = "0.33"
-walkdir = "2"
-arboard = "3"
 meval = "0.2"
-tiny_http = "0.12"
 open = "5"
-cpal = "0.15"
 whisper-rs = { version = "0.14", optional = true }
 
 [target.'cfg(windows)'.dependencies]

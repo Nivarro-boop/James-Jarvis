@@ -1,11 +1,12 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent } from "react";
-import { conversationText, greeting, sentTexts } from "./chatLogic";
+import { conversationText, greeting, linkWarning, sentTexts } from "./chatLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
 import { VoiceControl } from "./VoiceControl";
 import { Settings } from "./Settings";
+import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { PanelHost } from "./panels/PanelHost";
 import { useStore } from "./store";
@@ -102,6 +103,8 @@ function openLink(e: MouseEvent<HTMLElement>) {
   e.preventDefault();
   const href = link.getAttribute("href");
   if (!href) return;
+  const warning = linkWarning(href);
+  if (warning && !window.confirm(warning)) return;
   void getBackend().then((b) => b.openUrl(href)).catch((error) => useStore.setState({ error: String(error) }));
 }
 
@@ -284,10 +287,11 @@ export function App() {
   const updateSettings = useStore((s) => s.updateSettings);
   const status = useDisplayState();
   const [showSettings, setShowSettings] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   useEffect(() => { void init(); }, [init]);
 
-  // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen, Strg+K Eingabefeld.
+  // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen, Strg+K Eingabefeld, Strg+H Gespräche, Strg+M Sprachmodus.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('[role="dialog"], dialog[open]')) return;
@@ -296,6 +300,7 @@ export function App() {
       else if (e.key === "Escape" && isSpeaking()) { e.preventDefault(); stopVoice(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings(true); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setShowHistory(true); }
       else if (e.ctrlKey && e.key.toLowerCase() === "m") { e.preventDefault(); store.setVoiceMode(!store.voiceMode); }
       else if (e.key === " " && store.voiceMode && !(e.target as HTMLElement).closest("button, input, textarea, select, a")) { e.preventDefault(); store.toggleMic(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); document.querySelector<HTMLTextAreaElement>(".inputbar textarea")?.focus(); }
@@ -331,6 +336,7 @@ export function App() {
           {speaking && <button className="icon-btn active" onClick={() => stopVoice()} aria-label="Vorlesen stoppen" title="Vorlesen stoppen (Esc)">🔇</button>}
           {hasMessages && <button className="icon-btn" onClick={copyAll} aria-label="Gespräch kopieren" title="Gespräch kopieren">{copiedAll ? "✓" : "⧉"}</button>}
           <button className={voiceMode ? "icon-btn active" : "icon-btn"} onClick={() => setVoiceMode(!voiceMode)} aria-pressed={voiceMode} aria-label="Sprachmodus" title="Sprachmodus: nur sprechen und zuhören (Strg+M)">🎙</button>
+          <button className="icon-btn" onClick={() => setShowHistory(true)} disabled={!ready} aria-label="Gespräche" title="Gespeicherte Gespräche (Strg+H)">🕘</button>
           <button className="icon-btn" onClick={() => void clearHistory()} disabled={!ready || busy} aria-label="Neues Gespräch" title="Neues Gespräch (Strg+N)">＋</button>
           <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="Einstellungen" title="Einstellungen (Strg+,)">⚙</button>
           <button className="icon-btn" onClick={() => win("minimize")} aria-label="Minimieren" title="Minimieren">–</button>
@@ -352,6 +358,8 @@ export function App() {
       <ErrorToast />
 
       {ready && (showSettings || !settings.setup_done) && <Settings settings={settings} onClose={() => setShowSettings(false)} onSaved={(next) => { updateSettings(next); setShowSettings(false); }} />}
+
+      {ready && showHistory && <History onClose={() => setShowHistory(false)} />}
 
       {voiceMode ? <div className="composer voice-only"><VoiceControl /></div> : <Composer />}
     </div>

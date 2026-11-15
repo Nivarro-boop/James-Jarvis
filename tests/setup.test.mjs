@@ -166,3 +166,27 @@ test("spoken form writes out abbreviations, units and times", async () => {
   assert.equal(spokenForm("Bisher 1.730,50 €"), "Bisher 1730,50 Euro");
   assert.equal(spokenForm("Fertig 🎉 – super"), "Fertig, super");
 });
+
+test("a stored conversation becomes visible messages in order", async () => {
+  const { messagesFrom, assistantMessage } = await import("../src/chatLogic.ts");
+  const messages = messagesFrom([
+    { role: "user", text: "Hallo" },
+    { role: "assistant", text: "Guten Tag" },
+    { role: "user", text: "Wetter?" },
+    { role: "assistant", text: "Sonnig." },
+  ]);
+  assert.deepEqual(messages.map((m) => [m.role, m.text]), [["user", "Hallo"], ["assistant", "Guten Tag"], ["user", "Wetter?"], ["assistant", "Sonnig."]]);
+  assert.equal(new Set(messages.map((m) => m.id)).size, 4);
+  // Eine neue Antwort (Runde 1) überschreibt keine alte.
+  const next = assistantMessage(messages, 1, () => "Neu");
+  assert.equal(next.length, 5);
+  assert.equal(next[3].text, "Sonnig.");
+});
+
+test("only very long links trigger a warning that names the target host", async () => {
+  const { linkWarning } = await import("../src/chatLogic.ts");
+  assert.equal(linkWarning("https://de.wikipedia.org/wiki/Wien"), null);
+  const warning = linkWarning("https://evil.example/c?d=" + "a".repeat(300));
+  assert.match(warning, /evil\.example/);
+  assert.match(warning, /Trotzdem öffnen/);
+});

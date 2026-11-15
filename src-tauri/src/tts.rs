@@ -29,6 +29,11 @@ pub fn voice_or_default<'a>(voice: &'a str, gender: &str) -> &'a str {
     }
 }
 
+/// Nur wenn der Nutzer die OpenAI-Stimme gewählt hat, darf Text an OpenAI gehen.
+pub fn engine_uses_openai(engine: &str) -> bool {
+    engine == "openai"
+}
+
 pub fn valid_voice(voice: &str) -> bool {
     voice.is_empty() || VOICES.contains(&voice)
 }
@@ -65,6 +70,14 @@ mod tests {
         assert_eq!(body["input"], "Hallo");
         assert_eq!(body["model"], MODEL);
         assert_eq!(body["response_format"], "mp3");
+    }
+
+    #[test]
+    fn only_the_openai_engine_sends_text_out() {
+        assert!(engine_uses_openai("openai"));
+        for other in ["auto", "piper", "system", "elevenlabs", ""] {
+            assert!(!engine_uses_openai(other));
+        }
     }
 
     #[test]

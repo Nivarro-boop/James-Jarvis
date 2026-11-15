@@ -25,6 +25,8 @@ pub struct Settings {
     /// auto | elevenlabs | openai | piper | system
     pub tts_engine: String,
     pub speak: bool,
+    /// Gespräche lokal speichern, damit sie nach einem Neustart weitergehen können.
+    pub save_history: bool,
     pub system_voice: String,
     /// Gewünschte Stimme: "" (automatisch) | female | male
     pub voice_gender: String,
@@ -59,6 +61,7 @@ impl Default for Settings {
             transcription_model: "gpt-transcribe".into(),
             tts_engine: "auto".into(),
             speak: true,
+            save_history: true,
             system_voice: String::new(),
             voice_gender: String::new(),
             elevenlabs_voice: String::new(),

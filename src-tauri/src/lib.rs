@@ -50,11 +50,15 @@ struct AppState {
     http: reqwest::Client,
     registry: Arc<tools::Registry>,
     history: Arc<Mutex<Vec<Msg>>>,
+    /// Gespeichertes Gespräch, zu dem der laufende Verlauf gehört; None = noch keines.
+    conversation: Arc<Mutex<Option<i64>>>,
     turn: Arc<AtomicU64>,
     busy: Arc<AtomicBool>,
     /// Gesetzt, sobald der Nutzer die laufende Antwort stoppt.
     cancel: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
+    /// Höchstens eine Sprachsynthese gleichzeitig (OpenAI-Stimme); weitere warten.
+    speaking: tokio::sync::Mutex<()>,
     pending: Arc<PendingConfirmations>,
     /// Hinweise vom Start, z. B. beiseitegelegte defekte Dateien.
     startup_warnings: Vec<String>,
@@ -123,10 +127,12 @@ impl AppState {
             http,
             registry: Arc::new(tools::Registry::standard()),
             history: Arc::new(Mutex::new(Vec::new())),
+            conversation: Arc::new(Mutex::new(None)),
             turn: Arc::new(AtomicU64::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
             cancel: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
+            speaking: tokio::sync::Mutex::new(()),
             pending: Arc::new(PendingConfirmations::default()),
             startup_warnings,
         })
@@ -278,6 +284,7 @@ fn save_settings(
         || current.tool_permissions != settings.tool_permissions
     {
         state.history.lock().unwrap().clear();
+        *state.conversation.lock().unwrap() = None;
     }
     *current = settings;
     let _ = app.emit_to("main", "jarvis", UiEvent::SettingsChanged);
@@ -461,8 +468,14 @@ async fn synthesize_speech(state: State<'_, AppState>, text: String) -> Result<S
     use base64::Engine as _;
     let (voice, gender) = {
         let settings = state.settings.lock().unwrap();
+        // Ohne diese Wahl darf kein Text an OpenAI gehen, auch nicht auf Anfrage der Oberfläche.
+        if !tts::engine_uses_openai(&settings.tts_engine) {
+            return Err("Die OpenAI-Stimme ist in den Einstellungen nicht ausgewählt.".into());
+        }
         (settings.openai_voice.clone(), settings.voice_gender.clone())
     };
+    // Sätze einer Antwort kommen nacheinander an die Reihe, nie gleichzeitig.
+    let _turn = state.speaking.lock().await;
     let body = tts::request_body(&text, &voice, &gender)?;
     let key = state
         .secrets
@@ -547,6 +560,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
     let db = state.db.clone();
     let http = state.http.clone();
     let history = state.history.clone();
+    let conversation = state.conversation.clone();
     let turn_counter = state.turn.clone();
     let busy = state.busy.clone();
     let pending = state.pending.clone();
@@ -594,6 +608,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         let mut local = history.lock().unwrap().clone();
         agent::trim_history(&mut local, security::MAX_HISTORY_BYTES);
         let initial_len = local.len();
+        let question = text.clone();
         local.push(Msg::user(text));
 
         let result = std::panic::AssertUnwindSafe(agent::run_turn(
@@ -615,7 +630,35 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         } else {
             false
         };
+        // Frage und fertige Antwort ins gespeicherte Gespräch; Werkzeugdaten bleiben draußen.
+        let answer = local
+            .last()
+            .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
+            .map(|m| m.content.clone());
         *history.lock().unwrap() = local;
+        if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
+            let saved = (|| -> anyhow::Result<()> {
+                let mut current = conversation.lock().unwrap();
+                let id = match *current {
+                    Some(id) => id,
+                    None => {
+                        let id = ctx
+                            .db
+                            .create_conversation(&db::conversation_title(&question))?;
+                        *current = Some(id);
+                        id
+                    }
+                };
+                ctx.db.add_message(id, "user", &question)?;
+                ctx.db.add_message(id, "assistant", &answer)?;
+                Ok(())
+            })();
+            if let Err(error) = saved {
+                emit(UiEvent::Error {
+                    message: format!("Das Gespräch konnte nicht gespeichert werden: {error}"),
+                });
+            }
+        }
         if let Err(e) = result {
             let cancelled = cancel.load(Ordering::SeqCst);
             let mut message = if cancelled {
@@ -649,7 +692,70 @@ fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
     }
     let _busy_reset = BusyReset(state.busy.clone());
     state.history.lock().unwrap().clear();
+    *state.conversation.lock().unwrap() = None;
     Ok(())
+}
+
+/// Gespeicherte Gespräche für die Verlaufsliste.
+#[tauri::command]
+fn list_conversations(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
+    state.db.list_conversations().map_err(|e| e.to_string())
+}
+
+/// Öffnet ein gespeichertes Gespräch: Der Verlauf für das Modell wird aus den
+/// gespeicherten Fragen und Antworten neu aufgebaut, neue Zeilen hängen daran an.
+#[tauri::command]
+fn open_conversation(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<Vec<serde_json::Value>, String> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
+    }
+    let _busy_reset = BusyReset(state.busy.clone());
+    let lines = state
+        .db
+        .conversation_messages(id)
+        .map_err(|e| e.to_string())?;
+    if lines.is_empty() {
+        return Err("Dieses Gespräch gibt es nicht mehr.".into());
+    }
+    let mut rebuilt: Vec<Msg> = lines
+        .iter()
+        .map(|(role, text)| {
+            if role == "user" {
+                Msg::user(text.clone())
+            } else {
+                Msg::assistant(text.clone())
+            }
+        })
+        .collect();
+    agent::trim_history(&mut rebuilt, security::MAX_HISTORY_BYTES);
+    *state.history.lock().unwrap() = rebuilt;
+    *state.conversation.lock().unwrap() = Some(id);
+    Ok(lines
+        .into_iter()
+        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
+        .collect())
+}
+
+/// Löscht ein gespeichertes Gespräch. Ist es das laufende, beginnt ein neues.
+#[tauri::command]
+fn delete_conversation(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
+    }
+    let _busy_reset = BusyReset(state.busy.clone());
+    let deleted = state
+        .db
+        .delete_conversation(id)
+        .map_err(|e| e.to_string())?;
+    let mut current = state.conversation.lock().unwrap();
+    if *current == Some(id) {
+        *current = None;
+        state.history.lock().unwrap().clear();
+    }
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -728,6 +834,9 @@ pub fn run() {
             synthesize_speech,
             list_memory,
             delete_memory,
+            list_conversations,
+            open_conversation,
+            delete_conversation,
             connect_chatgpt,
             disconnect_chatgpt,
             chatgpt_models,

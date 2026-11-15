@@ -6,6 +6,8 @@ import type { UiEvent } from "./types";
 
 type Listener = (ev: UiEvent) => void;
 export interface MemoryEntry { id: number; fact: string; created: string }
+export interface ConversationInfo { id: number; title: string; updated: string }
+export interface StoredLine { role: string; text: string }
 
 interface Backend {
   bootstrap(): Promise<any>;
@@ -19,6 +21,9 @@ interface Backend {
   synthesizeSpeech(text: string): Promise<string>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
+  listConversations(): Promise<ConversationInfo[]>;
+  openConversation(id: number): Promise<StoredLine[]>;
+  deleteConversation(id: number): Promise<boolean>;
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
@@ -50,6 +55,9 @@ async function realBackend(): Promise<Backend> {
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
+    listConversations: () => invoke("list_conversations"),
+    openConversation: (id) => invoke("open_conversation", { id }),
+    deleteConversation: (id) => invoke("delete_conversation", { id }),
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
@@ -79,6 +87,26 @@ function mockBackend(): Backend {
   let secrets: Record<string, boolean> = {};
   let memory: MemoryEntry[] = [{ id: 1, fact: "Wohnt in Wien.", created: "2026-11-10 09:00" }];
   let memoryId = 1;
+  // Gespeicherte Gespräche der Demo; nur im Speicher dieses Fensters.
+  const stamp = () => new Date().toISOString().slice(0, 16).replace("T", " ");
+  let conversations: (ConversationInfo & { lines: StoredLine[] })[] = [{
+    id: 1, title: "Wie wird das Wetter in Wien?", updated: "2026-11-14 18:30",
+    lines: [{ role: "user", text: "Wie wird das Wetter in Wien?" }, { role: "assistant", text: "In Wien sind es **7 Grad**, teils bewölkt." }],
+  }];
+  let conversationId = 1;
+  let currentConversation: number | null = null;
+  const remember = (question: string, reply: string) => {
+    if (settings.save_history === false) return;
+    let entry = conversations.find((c) => c.id === currentConversation);
+    if (!entry) {
+      entry = { id: ++conversationId, title: question.length > 60 ? `${question.slice(0, 59)}…` : question, updated: stamp(), lines: [] };
+      conversations = [entry, ...conversations];
+      currentConversation = entry.id;
+    }
+    entry.lines.push({ role: "user", text: question }, { role: "assistant", text: reply });
+    entry.updated = stamp();
+  };
+  let asked = "";
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
     while (Date.now() < end && !cancelled) await new Promise((r) => setTimeout(r, 50));
@@ -94,8 +122,10 @@ function mockBackend(): Backend {
     // Wie der Rust-Kern: die fertige Antwort geht zum Vorlesen.
     emit({ type: "speak", turn: id, text });
     emit({ type: "assistant_done", turn: id, text });
+    remember(asked, text);
   };
   const run = async (id: number, text: string) => {
+    asked = text;
     emit({ type: "user_text", text, source: "chat" });
     emit({ type: "state", state: "thinking" });
     await pause(400);
@@ -208,7 +238,20 @@ function mockBackend(): Backend {
     resolveConfirm: async (id, approved) => { confirms.get(id)?.(approved); },
     saveSettings: async (value) => { settings = value; },
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
-    clearHistory: async () => {},
+    clearHistory: async () => { currentConversation = null; },
+    listConversations: async () => [...conversations].sort((a, b) => b.updated.localeCompare(a.updated) || b.id - a.id).map(({ id, title, updated }) => ({ id, title, updated })),
+    openConversation: async (id) => {
+      const entry = conversations.find((c) => c.id === id);
+      if (!entry) throw new Error("Dieses Gespräch gibt es nicht mehr.");
+      currentConversation = id;
+      return [...entry.lines];
+    },
+    deleteConversation: async (id) => {
+      const before = conversations.length;
+      conversations = conversations.filter((c) => c.id !== id);
+      if (currentConversation === id) currentConversation = null;
+      return conversations.length < before;
+    },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
     synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },

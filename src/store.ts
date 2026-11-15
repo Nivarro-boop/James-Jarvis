@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { getBackend } from "./backend";
-import { appendMessage, assistantMessage } from "./chatLogic";
+import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { piperSynthesize, piperWarmUp } from "./piperVoice";
@@ -46,6 +46,8 @@ interface Store {
   send: (text: string) => Promise<void>;
   cancel: () => Promise<void>;
   clearHistory: () => Promise<void>;
+  /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
+  openConversation: (id: number) => Promise<void>;
   closePanel: (id: string) => void;
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
@@ -141,6 +143,14 @@ export const useStore = create<Store>((set, get) => ({
       stopSpeaking();
       set({ messages: [], activities: [], panels: [], error: null });
     } catch (e) { set({ error: String(e) }); }
+  },
+
+  openConversation: async (id) => {
+    if (get().submitting || get().state === "thinking") throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
+    const backend = await getBackend();
+    const lines = await backend.openConversation(id);
+    stopSpeaking();
+    set({ messages: messagesFrom(lines), activities: [], panels: [], error: null });
   },
 
   closePanel: (id) => set({ panels: get().panels.filter((p) => p.id !== id) }),
