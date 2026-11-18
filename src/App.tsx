@@ -70,11 +70,13 @@ function Suggestions() {
   const blocked = useStore((s) => !s.ready || s.submitting || s.state === "thinking");
   const send = useStore((s) => s.send);
   const name = useStore((s) => s.settings.user_name as string | undefined);
+  const briefing = useStore(s => s.secrets.google && s.settings.tool_permissions?.google_read !== false && s.settings.provider !== "mock");
   return (
     <div className="suggestions">
       <h1 className="hello">{greeting(new Date().getHours(), name)}</h1>
       <p className="muted">Frag etwas oder probier einen Vorschlag.</p>
       <div className="chips">
+        {briefing && <button type="button" className="chip" disabled={blocked} onClick={() => void send("Gib mir mein Morgenbriefing mit dem heutigen Wetter, meinen heutigen Kalenderterminen und den ungelesenen E-Mails seit gestern. Fasse nur tatsächlich abgerufene Daten zusammen.").catch(() => {})}>Morgenbriefing</button>}
         {SUGGESTIONS.map((text) => (
           <button key={text} type="button" className="chip" disabled={blocked} onClick={() => void send(text).catch(() => {})}>{text}</button>
         ))}
@@ -211,6 +213,31 @@ function ErrorToast() {
 
 function Composer() {
   const [text, setText] = useState("");
+  const [reading, setReading] = useState(false);
+  const [ocrNotice, setOcrNotice] = useState("");
+  const imageFile = useRef<HTMLInputElement>(null);
+  const readScreenshot = async (file?: File) => {
+    if (!file) return;
+    setReading(true);
+    setOcrNotice("");
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error("Bitte ein Bild bis 8 MiB auswählen.");
+      const encoded = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.onerror = () => reject(new Error("Bild konnte nicht gelesen werden."));
+        reader.readAsDataURL(file);
+      });
+      const words = (await (await getBackend()).screenshotText(encoded)).trim();
+      if (!words) throw new Error("Im Bild wurde kein Text erkannt.");
+      const draft = [field.current?.value.trimEnd(), words].filter(Boolean).join("\n");
+      if (draft.length > 8000) throw new Error("Der Text passt nicht ins Eingabefeld. Bitte einen kleineren Bildausschnitt auswählen.");
+      setText(draft);
+      setOcrNotice("Text lokal erkannt. Prüfe ihn vor dem Senden.");
+      field.current?.focus();
+    } catch (e) { setOcrNotice(e instanceof Error ? e.message : String(e)); }
+    finally { setReading(false); }
+  };
   const ready = useStore((s) => s.ready);
   const submitting = useStore((s) => s.submitting);
   const thinking = useStore((s) => s.state === "thinking");
@@ -255,6 +282,11 @@ function Composer() {
   return (
     <div className="composer">
       <VoiceControl />
+      <input hidden ref={imageFile} type="file" accept="image/png,image/jpeg" onChange={e => {
+        const file = e.target.files?.[0]; e.target.value = ""; void readScreenshot(file);
+      }} />
+      <button type="button" disabled={reading || !ready || submitting || thinking} onClick={() => imageFile.current?.click()}>{reading ? "Text wird erkannt …" : "Bildtext einfügen"}</button>
+      {ocrNotice && <p role="status">{ocrNotice}</p>}
       <form className="inputbar" onSubmit={(e) => void submit(e)}>
         <textarea
           ref={field}

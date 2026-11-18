@@ -12,6 +12,8 @@
     "allow-get-bootstrap",
     "allow-save-settings",
     "allow-set-secret",
+    "allow-check-api-key",
+    "allow-screenshot-text",
     "allow-connect-chatgpt",
     "allow-disconnect-chatgpt",
     "allow-chatgpt-models",

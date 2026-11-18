@@ -22,7 +22,7 @@ impl Tool for SystemInfo {
         "system_info"
     }
     fn description(&self) -> &'static str {
-        "Zeigt Betriebssystem und Arbeitsspeicher des PCs."
+        "Zeigt Betriebssystem, Arbeitsspeicher und freien Platz auf lokalen Datenträgern."
     }
     fn label(&self, _: &Value) -> String {
         "PC-Status".into()
@@ -33,9 +33,22 @@ impl Tool for SystemInfo {
         let name = sysinfo::System::long_os_version().unwrap_or_else(|| "Unbekannt".into());
         let total = system.total_memory() as f64 / 1_073_741_824.0;
         let used = system.used_memory() as f64 / 1_073_741_824.0;
-        Ok(Outcome::text(format!(
-            "{name}; Arbeitsspeicher: {used:.1} von {total:.1} GiB belegt."
-        )))
+        let disks = tokio::task::spawn_blocking(sysinfo::Disks::new_with_refreshed_list).await?;
+        let mut report = format!("{name}; Arbeitsspeicher: {used:.1} von {total:.1} GiB belegt.");
+        for disk in disks.list().iter().filter(|disk| disk.total_space() > 0) {
+            let free = disk.available_space() as f64 / 1_073_741_824.0;
+            let percent = 100.0 * disk.available_space() as f64 / disk.total_space() as f64;
+            let warning = if percent < 5.0 {
+                " (wenig Speicherplatz)"
+            } else {
+                ""
+            };
+            report.push_str(&format!(
+                "\n{}: {free:.1} GiB ({percent:.0} %) frei{warning}",
+                disk.mount_point().display()
+            ));
+        }
+        Ok(Outcome::text(report))
     }
 }
 

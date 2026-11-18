@@ -45,8 +45,18 @@ jobs:
             echo "::warning::Keine Azure-Trusted-Signing-Secrets -> Installer bleibt unsigniert."
           fi
 
-      - name: Build (Tauri)
-        run: npm run tauri build
+      - name: Google-Desktop-Client für den Build vorbereiten
+        shell: pwsh
+        env:
+          CLIENT_ID: ${{ secrets.JARVIS_GOOGLE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.JARVIS_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if ($env:CLIENT_ID -and $env:CLIENT_SECRET) {
+            @{ client_id = $env:CLIENT_ID; client_secret = $env:CLIENT_SECRET } |
+              ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM src-tauri/google-client.local.json
+          }
+      - name: App bauen (Tauri)
+        run: npm run tauri build -- --no-bundle
 
       # --- Signieren (nur wenn Secrets gesetzt) ---
       - name: Azure-Login
@@ -57,7 +67,21 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Trusted Signing
+      - name: Jarvis-App signieren
+        if: steps.sign.outputs.enabled == 'true'
+        uses: azure/trusted-signing-action@v0.5
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files: ${{ github.workspace }}\src-tauri\target\release\jarvis.exe
+          file-digest: SHA256
+
+      # Tauri darf die signierte App nicht nachträglich ändern.
+      - name: Installer erstellen
+        run: npm run tauri bundle -- --bundles nsis --no-binary-patching
+
+      - name: Installer signieren
         if: steps.sign.outputs.enabled == 'true'
         uses: azure/trusted-signing-action@v0.5
         with:
@@ -68,14 +92,30 @@ jobs:
           files-folder-filter: exe
           file-digest: SHA256
 
+      - name: Signaturen der App und des Installers prüfen
+        if: steps.sign.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe -File)
+          if (!$installer.Count) { throw "Installer fehlt." }
+          foreach ($file in @((Get-Item src-tauri/target/release/jarvis.exe)) + $installer) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.Status -ne 'Valid') { throw "Ungültige Signatur: $($file.Name)" }
+          }
+
+      - name: Öffentliche Releases benötigen eine Signatur
+        if: startsWith(github.ref, 'refs/tags/') && steps.sign.outputs.enabled != 'true'
+        run: throw "Für eine Veröffentlichung fehlt die Signierkonfiguration."
+
       - name: Installer als Artefakt
+        if: steps.sign.outputs.enabled == 'true' || !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:
           name: Jarvis-Setup
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
 
       - name: An Release haengen
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && steps.sign.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: src-tauri/target/release/bundle/nsis/*-setup.exe

@@ -1,9 +1,20 @@
 fn main() {
+    let source = "google-client.local.json";
+    println!("cargo:rerun-if-changed={source}");
+    let client = match std::fs::read(source) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(error) => panic!("Google-Client-Konfiguration nicht lesbar: {error}"),
+    };
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("google-client.json"), client).expect("Google-Client einbetten");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "get_bootstrap",
             "save_settings",
             "set_secret",
+            "check_api_key",
+            "screenshot_text",
             "connect_chatgpt",
             "disconnect_chatgpt",
             "chatgpt_models",

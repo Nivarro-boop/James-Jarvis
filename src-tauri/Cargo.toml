@@ -42,8 +42,14 @@ whisper-rs = { version = "0.14", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
+  "Win32_System_WinRT",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_UI_Input_KeyboardAndMouse",

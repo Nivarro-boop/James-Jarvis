@@ -46,13 +46,14 @@ impl Default for Settings {
     fn default() -> Self {
         let mut models = HashMap::new();
         models.insert("anthropic".to_string(), "claude-sonnet-5-5".to_string());
-        models.insert("openai".to_string(), "gpt-4.1-mini".to_string());
+        models.insert("openai".to_string(), "gpt-6-luna".to_string());
+        models.insert("ollama".into(), "qwen2.5:7b".into());
         models.insert("gemini".to_string(), "gemini-2.5-flash".to_string());
         Self {
             tool_permissions: crate::security::ToolPermissions::default(),
             user_name: String::new(),
             city: String::new(),
-            provider: "openai".into(),
+            provider: "chatgpt".into(),
             models,
             effort: "low".into(),
             mic_enabled: false,
@@ -78,7 +79,9 @@ impl Default for Settings {
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !["mock", "openai", "anthropic", "gemini", "chatgpt"].contains(&self.provider.as_str()) {
+        if !["mock", "ollama", "openai", "anthropic", "gemini", "chatgpt"]
+            .contains(&self.provider.as_str())
+        {
             anyhow::bail!("Unbekannter KI-Anbieter.");
         }
         for (label, value, limit) in [
@@ -91,9 +94,9 @@ impl Settings {
                 anyhow::bail!("{label} ist ungültig oder zu lang.");
             }
         }
-        if self.models.len() > 4
+        if self.models.len() > 5
             || self.models.iter().any(|(name, model)| {
-                !["openai", "anthropic", "gemini", "chatgpt"].contains(&name.as_str())
+                !["ollama", "openai", "anthropic", "gemini", "chatgpt"].contains(&name.as_str())
                     || model.len() > 200
                     || model.chars().any(char::is_control)
             })
@@ -159,9 +162,9 @@ mod tests {
     fn unknown_or_missing_fields_fall_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"city":"Wien","gibt_es_nicht":1}"#).unwrap();
         assert_eq!(s.city, "Wien");
-        assert_eq!(s.provider, "openai");
+        assert_eq!(s.provider, "chatgpt");
         assert_eq!(s.model_for("anthropic"), "claude-sonnet-5-5");
-        assert_eq!(s.model_for("openai"), "gpt-4.1-mini");
+        assert_eq!(s.model_for("openai"), "gpt-6-luna");
     }
 
     #[test]

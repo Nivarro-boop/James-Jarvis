@@ -5,14 +5,18 @@ use serde_json::{json, Value};
 
 pub struct OpenAiProvider {
     pub client: reqwest::Client,
-    pub key: String,
+    pub key: Option<String>,
     pub model: String,
 }
 
 #[async_trait]
 impl Provider for OpenAiProvider {
     fn id(&self) -> &'static str {
-        "openai"
+        if self.key.is_some() {
+            "openai"
+        } else {
+            "ollama"
+        }
     }
     async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()> {
         let mut messages = vec![json!({"role":"system", "content":turn.system})];
@@ -28,17 +32,31 @@ impl Provider for OpenAiProvider {
         }
         let tools: Vec<Value> = turn.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
         let mut request = json!({"model":self.model,"messages":messages});
+        // GPT-6 Luna/Sol accept function calls in Chat Completions with reasoning disabled.
+        if self.model == "gpt-6-luna" || self.model == "gpt-6-sol" {
+            request["reasoning_effort"] = json!("none");
+        }
         // The API rejects an empty tool list.
         if !tools.is_empty() {
             request["tools"] = Value::Array(tools);
         }
-        let response = self
-            .client
-            .post("https://api.openai.com/v1/chat/completions")
-            .bearer_auth(&self.key)
-            .json(&request)
-            .send()
-            .await?;
+        let request = match &self.key {
+            Some(key) => self
+                .client
+                .post("https://api.openai.com/v1/chat/completions")
+                .bearer_auth(key),
+            None => self
+                .client
+                .post("http://127.0.0.1:11434/v1/chat/completions"),
+        }
+        .json(&request);
+        let response = request.send().await.map_err(|err| {
+            if self.key.is_none() && err.is_connect() {
+                anyhow::anyhow!("Ollama ist lokal nicht erreichbar. Bitte Ollama starten.")
+            } else {
+                err.into()
+            }
+        })?;
         let status = response.status();
         let body: Value = response.bounded_json().await?;
         if !status.is_success() {
@@ -46,7 +64,7 @@ impl Provider for OpenAiProvider {
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .unwrap_or("Unbekannter API-Fehler");
-            anyhow::bail!("OpenAI ({status}): {message}");
+            anyhow::bail!("{} ({status}): {message}", self.id());
         }
         if body
             .pointer("/choices/0/finish_reason")

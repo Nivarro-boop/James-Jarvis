@@ -11,11 +11,13 @@ export interface StoredLine { role: string; text: string }
 
 interface Backend {
   bootstrap(): Promise<any>;
+  screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
   cancel(): Promise<void>;
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
+  checkApiKey(provider: string, value: string): Promise<void>;
   clearHistory(): Promise<void>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
@@ -27,7 +29,7 @@ interface Backend {
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
-  connectGoogle(clientId: string, clientSecret: string): Promise<void>;
+  connectGoogle(): Promise<void>;
   disconnectGoogle(): Promise<void>;
   openUrl(url: string): Promise<void>;
   minimize(): void;
@@ -45,11 +47,13 @@ async function realBackend(): Promise<Backend> {
   await listen<UiEvent>("jarvis", (e) => listeners.forEach((fn) => fn(e.payload)));
   return {
     bootstrap: () => invoke("get_bootstrap"),
+    screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
     cancel: () => invoke("cancel_turn"),
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     setSecret: (key, value) => invoke("set_secret", { key, value }),
+    checkApiKey: (provider, value) => invoke("check_api_key", { provider, value }),
     clearHistory: () => invoke("clear_history"),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
@@ -61,7 +65,7 @@ async function realBackend(): Promise<Backend> {
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
-    connectGoogle: (clientId, clientSecret) => invoke("connect_google", { clientId, clientSecret }),
+    connectGoogle: () => invoke("connect_google"),
     disconnectGoogle: () => invoke("disconnect_google"),
     openUrl: (url) => invoke("open_url", { url }),
     minimize: () => void invoke("window_minimize"),
@@ -83,7 +87,7 @@ function mockBackend(): Backend {
   let busy = false;
   let cancelled = false;
   const confirms = new Map<string, (approved: boolean) => void>();
-  let settings: any = { user_name: "", city: "Wien", provider: "mock", models: { openai: "gpt-4.1-mini" }, setup_done: false, speak: false, mic_enabled: false, wake_word: false, hotkey: "Alt+J", autostart: false };
+  let settings: any = { user_name: "", city: "", provider: "chatgpt", models: { openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: false, mic_enabled: false, wake_word: false, hotkey: "Alt+J", autostart: false };
   let secrets: Record<string, boolean> = {};
   let memory: MemoryEntry[] = [{ id: 1, fact: "Wohnt in Wien.", created: "2026-11-10 09:00" }];
   let memoryId = 1;
@@ -256,6 +260,7 @@ function mockBackend(): Backend {
     resolveConfirm: async (id, approved) => { confirms.get(id)?.(approved); },
     saveSettings: async (value) => { settings = value; },
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
+    checkApiKey: async () => { throw new Error("Die Schlüsselprüfung ist nur in der Desktop-App verfügbar."); },
     clearHistory: async () => { currentConversation = null; },
     listConversations: async () => [...conversations].sort((a, b) => b.updated.localeCompare(a.updated) || b.id - a.id).map(({ id, title, updated }) => ({ id, title, updated })),
     openConversation: async (id) => {
@@ -275,6 +280,7 @@ function mockBackend(): Backend {
     synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
+    screenshotText: async () => { throw new Error("Die lokale Texterkennung ist in der Windows-App verfügbar."); },
     disconnectChatgpt: async () => {},
     chatgptModels: async () => [],
     connectGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },

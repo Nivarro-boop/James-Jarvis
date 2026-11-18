@@ -22,7 +22,26 @@ pub fn split_sentences(text: &str) -> Vec<String> {
         cur.push(c);
         let ends = matches!(c, '.' | '!' | '?' | '…' | '\n');
         let next_space = chars.peek().map(|n| n.is_whitespace()).unwrap_or(true);
-        if ends && next_space {
+        let abbreviation = c == '.'
+            && cur.split_whitespace().next_back().is_some_and(|word| {
+                matches!(
+                    word,
+                    "z." | "B."
+                        | "z.B."
+                        | "d."
+                        | "h."
+                        | "d.h."
+                        | "u."
+                        | "a."
+                        | "u.a."
+                        | "ca."
+                        | "Nr."
+                        | "bzw."
+                        | "Dr."
+                        | "inkl."
+                )
+            });
+        if (c == '\n' || (ends && next_space)) && !abbreviation {
             let s = cur.trim().to_string();
             if !s.is_empty() {
                 out.push(s);
@@ -193,6 +212,7 @@ pub async fn run_turn(
     turn: u64,
 ) -> anyhow::Result<()> {
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
+    let mut denied_tools = std::collections::HashSet::new();
     for _ in 0..MAX_STEPS {
         emit(UiEvent::State {
             state: "thinking".into(),
@@ -342,9 +362,24 @@ pub async fn run_turn(
             });
 
             if tool.risk() == Risk::Confirm {
+                if denied_tools.contains(&call.name) {
+                    emit(UiEvent::Activity {
+                        id: call.id.clone(),
+                        tool: call.name.clone(),
+                        label,
+                        status: "denied".into(),
+                        detail: Some("In diesem Nutzerauftrag bereits abgelehnt.".into()),
+                    });
+                    history.push(Msg::tool_result(
+                        &call.id,
+                        "Freigabe bereits abgelehnt. Warte auf einen neuen Nutzerauftrag.",
+                    ));
+                    continue;
+                }
                 let detail = format!("Werkzeug: {}\nKI-Anbieter dieser Unterhaltung: {}\nErgebnisse fließen in diese Unterhaltung ein. Freigabe gilt einmalig und läuft nach 2 Minuten ab.\n\n{}", call.name, ctx.provider_name, serde_json::to_string_pretty(&call.arguments).unwrap_or_default());
                 let ok = confirm.ask(&call.id, &label, &detail).await;
                 if !ok {
+                    denied_tools.insert(call.name.clone());
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
                         tool: call.name.clone(),
@@ -665,6 +700,10 @@ mod tests {
     fn sentences_split_on_punctuation() {
         let s = split_sentences("Hallo Welt. Wie geht es dir? Gut!");
         assert_eq!(s, vec!["Hallo Welt.", "Wie geht es dir?", "Gut!"]);
+        assert_eq!(
+            split_sentences("Heute z. B. Regen.\nMorgen Sonne."),
+            vec!["Heute z. B. Regen.", "Morgen Sonne."]
+        );
     }
 
     // Test-Provider: ruft zuerst `clock`, nach dem Ergebnis antwortet er mit Text.

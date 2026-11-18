@@ -63,6 +63,9 @@ const SPOKEN: [RegExp, string][] = [
   [/(\d)\s?°\s?C\b/g, "$1 Grad Celsius"],
   [/(\d)\s?°/g, "$1 Grad"],
   [/(\d)\s?km\/h\b/g, "$1 Kilometer pro Stunde"],
+  [/(\d)\s?km\b/g, "$1 Kilometer"],
+  [/(\d)\s?kg\b/g, "$1 Kilogramm"],
+  [/(\d)\s?cm\b/g, "$1 Zentimeter"],
   [/(\d)\s?%/g, "$1 Prozent"],
   [/(\d)\s?€/g, "$1 Euro"],
   [/€\s?(\d[\d.,]*)/g, "$1 Euro"],
@@ -70,7 +73,7 @@ const SPOKEN: [RegExp, string][] = [
   [/\b(\d{1,2}):00(?:\s?Uhr)?/g, "$1 Uhr"],
   [/\b(\d{1,2}):0?(\d{1,2})(?:\s?Uhr)?/g, "$1 Uhr $2"],
   // Tausenderpunkte würden als Satzende gelesen: 1.730,50 → 1730,50
-  [/(\d)\.(\d{3})(?=\D|$)/g, "$1$2"],
+  [/(?<=\d)\.(?=\d{3}(?:\D|$))/g, ""],
   [/\s[–—-]\s/g, ", "],
   [/\s&\s/g, " und "],
   [/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, ""],
@@ -89,11 +92,11 @@ export function sortVoices<T extends { name: string; lang: string }>(voices: T[]
 }
 
 /** Speaks a text. `onActivity` runs whenever speaking starts, ends or fails. */
-export function speakText(text: string, voiceURI = "", interrupt = true, onActivity?: () => void, gender: VoiceGender = ""): void {
-  if (typeof speechSynthesis === "undefined") return;
+export function speakText(text: string, voiceURI = "", interrupt = true, onActivity?: () => void, gender: VoiceGender = "", onFinished?: () => void): void {
+  if (typeof speechSynthesis === "undefined") { onFinished?.(); return; }
   if (interrupt) speechSynthesis.cancel();
   const spoken = spokenForm(speechText(text));
-  if (!spoken) return;
+  if (!spoken) { onFinished?.(); return; }
   const utterance = new SpeechSynthesisUtterance(spoken);
   const voices = speechSynthesis.getVoices();
   const voice = pickVoice(voices, voiceURI, gender);
@@ -106,7 +109,7 @@ export function speakText(text: string, voiceURI = "", interrupt = true, onActiv
     const actual = voice ? voiceGender(voice.name) : "";
     utterance.pitch = gender && actual && actual !== gender ? (gender === "male" ? 0.7 : 1.35) : 1;
   }
-  const finished = () => { active.delete(utterance); onActivity?.(); };
+  const finished = () => { active.delete(utterance); onActivity?.(); onFinished?.(); };
   utterance.onstart = () => onActivity?.();
   utterance.onend = finished;
   utterance.onerror = finished;

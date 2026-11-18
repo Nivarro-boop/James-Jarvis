@@ -6,6 +6,7 @@ mod agent;
 mod chatgpt;
 mod config;
 mod confirmations;
+mod credentials;
 mod db;
 mod desktop;
 mod events;
@@ -13,6 +14,7 @@ mod google;
 mod memory;
 mod network;
 mod oauth;
+mod ocr;
 mod secrets;
 mod security;
 mod tools;
@@ -183,6 +185,17 @@ fn pick_provider(
     if name == "mock" {
         return Ok(Arc::new(MockProvider));
     }
+    if name == "ollama" {
+        return Ok(Arc::new(agent::providers::openai::OpenAiProvider {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(180))
+                .build()?,
+            key: None,
+            model: settings.model_for(name),
+        }));
+    }
     if name == "chatgpt" {
         if !secrets.has("chatgpt_session") {
             anyhow::bail!("Bitte zuerst mit ChatGPT anmelden.");
@@ -213,7 +226,7 @@ fn pick_provider(
     match name {
         "openai" => Ok(Arc::new(agent::providers::openai::OpenAiProvider {
             client: http.clone(),
-            key,
+            key: Some(key),
             model,
         })),
         "anthropic" => Ok(Arc::new(agent::providers::anthropic::AnthropicProvider {
@@ -315,6 +328,25 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
 }
 
 #[tauri::command]
+async fn check_api_key(
+    state: State<'_, AppState>,
+    provider: String,
+    value: String,
+) -> Result<(), String> {
+    let key = if value.trim().is_empty() {
+        state
+            .secrets
+            .get(&format!("{provider}_api_key"))
+            .ok_or("Bitte zuerst einen API-Schlüssel eingeben.")?
+    } else {
+        value
+    };
+    credentials::check(&state.http, &provider, &key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn connect_chatgpt(state: State<'_, AppState>) -> Result<(), String> {
     let _guard = state.chatgpt_lock.lock().await;
     let (host, client) = {
@@ -367,21 +399,36 @@ async fn chatgpt_models(state: State<'_, AppState>) -> Result<serde_json::Value,
         .into_iter()
         .flatten()
         .filter(|m| m["visibility"] == "list")
-        .map(|m| serde_json::json!({"slug": m["slug"], "display_name": m["display_name"]}))
+        .filter_map(|m| {
+            let slug = m["slug"].as_str().filter(|slug| !slug.trim().is_empty())?;
+            let name = m["display_name"].as_str().unwrap_or(slug);
+            Some(serde_json::json!({"slug": slug, "display_name": name}))
+        })
         .collect();
     Ok(serde_json::json!(models))
 }
 
 #[tauri::command]
-async fn connect_google(
-    state: State<'_, AppState>,
-    client_id: String,
-    client_secret: String,
-) -> Result<(), String> {
+async fn connect_google(state: State<'_, AppState>) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct DesktopClient {
+        client_id: String,
+        client_secret: String,
+    }
+    let client: DesktopClient = serde_json::from_slice(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/google-client.json"
+    )))
+    .map_err(|_| "Für diese Jarvis-Version wurde kein Google-Client eingerichtet.")?;
     let _guard = state.google_lock.lock().await;
-    google::connect(&state.http, &state.secrets, client_id, client_secret)
-        .await
-        .map_err(|e| e.to_string())
+    google::connect(
+        &state.http,
+        &state.secrets,
+        client.client_id,
+        client.client_secret,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -434,9 +481,14 @@ async fn transcribe_audio(
         .file_name(format!("recording.{extension}"))
         .mime_str(mime.split(';').next().unwrap_or("audio/webm"))
         .map_err(|e| e.to_string())?;
+    let language_field = if model == "gpt-transcribe" {
+        "languages[]"
+    } else {
+        "language"
+    };
     let form = reqwest::multipart::Form::new()
         .text("model", model)
-        .text("language", "de")
+        .text(language_field, "de")
         .part("file", part);
     let response = state
         .http
@@ -592,15 +644,22 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         } else {
             Vec::new()
         };
+        let google_connected = secrets.has("google_session");
+        let mut permissions = settings.tool_permissions.clone();
+        permissions.google_read &= google_connected;
+        permissions.google_write &= google_connected;
         let ctx = tools::ToolCtx {
             db,
             http,
             city: settings.city.clone(),
-            permissions: settings.tool_permissions.clone(),
+            permissions,
             provider_name: settings.provider.clone(),
             secrets,
         };
         let mut system = agent_system_prompt(&settings);
+        if !google_connected {
+            system.push_str(" Für Gmail, Kalender, Drive, Google-Aufgaben und Kontakte muss der Nutzer zuerst unter Einstellungen → Dienste sein Google-Konto verbinden. Biete bei Bedarf Anleitung an.");
+        }
         if settings.tool_permissions.memory {
             system.push_str(&memory::prompt_block(&facts));
         }
@@ -833,6 +892,8 @@ pub fn run() {
             get_bootstrap,
             save_settings,
             set_secret,
+            check_api_key,
+            ocr::screenshot_text,
             transcribe_audio,
             synthesize_speech,
             list_memory,

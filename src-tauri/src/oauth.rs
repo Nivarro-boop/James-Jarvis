@@ -89,7 +89,7 @@ pub async fn wait_for_callback(
                 let body = if params.contains_key("error") {
                     "Die Anmeldung wurde abgebrochen. Du kannst dieses Fenster schließen und zu Jarvis zurückkehren."
                 } else {
-                    "Anmeldung abgeschlossen. Du kannst dieses Fenster schließen und zu Jarvis zurückkehren."
+                    "Antwort empfangen. Jarvis prüft die Anmeldung. Du kannst dieses Fenster schließen und zu Jarvis zurückkehren."
                 };
                 reply(&mut socket, "200 OK", body).await;
                 return Ok::<_, anyhow::Error>(params);

@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setupProblems } from "../src/setupLogic.ts";
+import { setupProblems, verifyAndSaveKey } from "../src/setupLogic.ts";
 import { speakText } from "../src/speech.ts";
+
+test("local Ollama requires a model but no cloud credentials", () => {
+  const draft = { provider: "ollama", models: { ollama: "qwen2.5:7b" } };
+  assert.deepEqual(setupProblems(draft, {}, {}), []);
+  assert.equal(setupProblems({ ...draft, models: {} }, {}, {}).length, 1);
+});
 
 test("demo works without credentials, but cloud microphone needs its own key", () => {
   assert.deepEqual(setupProblems({ provider: "mock" }, {}, {}), []);
@@ -20,6 +26,28 @@ test("ChatGPT login alone does not authorize microphone transcription", () => {
   assert.equal(setupProblems(draft, { chatgpt: true }, {}).length, 1);
   assert.deepEqual(setupProblems(draft, { chatgpt: true, openai: true }, {}), []);
   assert.equal(setupProblems({ provider: "unknown" }, {}, {}).length, 1);
+});
+
+test("onboarding asks for the next useful ChatGPT action", () => {
+  const draft = { provider: "chatgpt", models: { chatgpt: "" } };
+  assert.deepEqual(setupProblems(draft, {}, {}), ["Bitte zuerst mit ChatGPT anmelden."]);
+  assert.deepEqual(setupProblems(draft, { chatgpt: true }, {}), ["Bitte die ChatGPT-Modelle erneut laden."]);
+});
+
+test("a replacement key is checked before it can overwrite the stored key", async () => {
+  const calls = [];
+  const backend = {
+    checkApiKey: async (provider, value) => { calls.push(["check", provider, value]); if (value === "bad") throw new Error("rejected"); },
+    setSecret: async (name, value) => { calls.push(["save", name, value]); return true; },
+  };
+  await assert.rejects(verifyAndSaveKey(backend, "openai", "  bad  "), /rejected/);
+  assert.deepEqual(calls, [["check", "openai", "bad"]]);
+  calls.length = 0;
+  await verifyAndSaveKey(backend, "openai", "  good  ");
+  assert.deepEqual(calls, [["check", "openai", "good"], ["save", "openai_api_key", "good"]]);
+  calls.length = 0;
+  await assert.rejects(verifyAndSaveKey(backend, "openai", "  "), /eingeben/);
+  assert.deepEqual(calls, []);
 });
 
 test("speech uses selected voice and falls back to German when it disappears", () => {
@@ -164,6 +192,8 @@ test("spoken form writes out abbreviations, units and times", async () => {
   assert.equal(spokenForm("Um 9:00 Uhr"), "Um 9 Uhr");
   assert.equal(spokenForm("Wind 12 km/h, Feuchte 72 %"), "Wind 12 Kilometer pro Stunde, Feuchte 72 Prozent");
   assert.equal(spokenForm("Bisher 1.730,50 €"), "Bisher 1730,50 Euro");
+  assert.equal(spokenForm("Bisher 12.345.678,90 €"), "Bisher 12345678,90 Euro");
+  assert.equal(spokenForm("3 km, 2,5 kg und 30 cm"), "3 Kilometer, 2,5 Kilogramm und 30 Zentimeter");
   assert.equal(spokenForm("Fertig 🎉 – super"), "Fertig, super");
 });
 

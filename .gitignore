@@ -2,6 +2,7 @@ node_modules/
 dist/
 public/voice/
 src-tauri/target/
+src-tauri/google-client.local.json
 src-tauri/gen/schemas/
 *.log
 

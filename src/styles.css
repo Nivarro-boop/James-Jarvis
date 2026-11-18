@@ -156,7 +156,7 @@ button.primary.stop { background: var(--bad); }
 .settings-nav { display: flex; gap: 6px; border-bottom: 1px solid var(--line); padding-bottom: 10px; overflow-x: auto; }
 .settings-nav button { border-radius: 8px; padding: 0 14px; white-space: nowrap; }
 .settings-nav button[aria-pressed=true] { background: #365c77; color: white; }
-.settings-content { overflow-y: auto; min-height: 180px; padding-right: 5px; }
+.settings-content { overflow-y: auto; min-height: 180px; min-width: 0; margin: 0; padding: 0 5px 0 0; border: 0; }
 .settings-content h3 { font-size: 16px; margin: 0 0 8px; }
 .settings-content h4 { font-size: 14px; margin: 0 0 10px; }
 .settings-content label { font-size: 13px; color: #cfdae1; }
@@ -325,6 +325,15 @@ button.primary.stop, button.primary.stop:hover { background: linear-gradient(135
 @keyframes fade { from { opacity: 0; } }
 .setting-card { transition: border-color .15s; }
 .setting-card:hover { border-color: rgba(122, 162, 255, .28); }
+.setup-primary { border-color: rgba(122, 162, 255, .38); background: rgba(122, 162, 255, .08); }
+.setup-primary .primary { min-height: 40px; padding: 0 20px; }
+.settings-content p.settings-notice { color: var(--ok); }
+.provider-toggle { margin: 4px 0; text-align: left; }
+.setting-card details { margin-top: 14px; color: var(--muted); font-size: 13px; }
+.setting-card summary { cursor: pointer; }
+.setup-demo { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 0; }
+.setup-demo button { flex: none; }
+@media (max-width: 480px) { .setup-demo { align-items: flex-start; flex-direction: column; } }
 
 /* ---------- Begrüßung, mehrzeilige Eingabe, Verlauf ---------- */
 .hello { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.02em; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; animation: rise .4s ease-out; }

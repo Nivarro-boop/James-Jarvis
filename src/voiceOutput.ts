@@ -56,16 +56,14 @@ export function queueSpeech(text: string, options: { voiceURI?: string; gender?:
   const mine = epoch;
   pending++;
   onActivity?.();
-  const loaded = synthesize(text).then((data) => typeof data === "string" ? base64ToBlob(data, "audio/mpeg") : data, (error) => error as unknown);
+  const loaded = Promise.resolve().then(() => synthesize(text)).then((data) => typeof data === "string" ? base64ToBlob(data, "audio/mpeg") : data).catch((error: unknown) => error);
   chain = chain.then(async () => {
     const result = await loaded;
     if (mine !== epoch) return;
     if (result instanceof Blob) await play(result, mine);
     else {
       onError?.(result);
-      await new Promise<void>((resolve) => speakText(text, voiceURI, false, () => {
-        if (!(typeof speechSynthesis !== "undefined" && (speechSynthesis.speaking || speechSynthesis.pending))) resolve();
-      }, gender));
+      await new Promise<void>((resolve) => speakText(text, voiceURI, false, onActivity, gender, resolve));
     }
   }).finally(() => {
     if (mine === epoch) pending = Math.max(0, pending - 1);
