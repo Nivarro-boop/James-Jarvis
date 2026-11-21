@@ -249,10 +249,11 @@ impl VoiceServer {
         let current = {
             let mut running = self.running.lock().await;
             match running.as_mut() {
-                Some(server) if matches!(server.child.try_wait(), Ok(None)) => {
-                    Some((server.port, server.token.clone()))
-                }
-                _ => None,
+                Some(server) => match server.child.try_wait() {
+                    Ok(None) => Some((server.port, server.token.clone())),
+                    _ => None,
+                },
+                None => None,
             }
         };
         if let Some((port, token)) = current {
