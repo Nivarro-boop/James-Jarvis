@@ -13,8 +13,12 @@ pub const VOICES: &[&str] = &[
 /// OpenAI nimmt höchstens 4096 Zeichen je Anfrage an.
 pub const MAX_CHARS: usize = 4096;
 
-const INSTRUCTIONS: &str = "Sprich natürlich, warm und freundlich auf Deutsch, \
-in ruhigem Gesprächstempo wie ein persönlicher Assistent. Keine übertriebene Betonung.";
+const INSTRUCTIONS: &str = "Sprich in klarem, natürlichem Deutsch mit ruhiger Präsenz. \
+Klinge wie ein aufmerksamer Gesprächspartner. Setze kurze, hörbare Pausen zwischen Gedanken, \
+betone die entscheidenden Wörter leicht und sprich Namen und Zahlen verständlich aus. \
+Nutze natürliche Satzmelodie und einen ruhigen Abschluss. Stelle Rückfragen mit lebendiger, aufmerksamer Intonation.";
+
+pub const PREVIEW_TEXT: &str = "Hallo, ich bin James. Ich habe zwei passende Aufträge gefunden. Soll ich dir den kürzeren zuerst zeigen?";
 
 pub const DEFAULT_MALE_VOICE: &str = "cedar";
 

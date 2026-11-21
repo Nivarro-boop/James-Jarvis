@@ -24,6 +24,8 @@ pub struct ToolPermissions {
     pub memory: bool,
     pub google_read: bool,
     pub google_write: bool,
+    /// Werkzeuge verbundener Apps (MCP); jeder Aufruf braucht trotzdem eine Freigabe.
+    pub connectors: bool,
 }
 
 impl Default for ToolPermissions {
@@ -37,6 +39,7 @@ impl Default for ToolPermissions {
             memory: true,
             google_read: true,
             google_write: false,
+            connectors: true,
         }
     }
 }
@@ -49,7 +52,10 @@ impl ToolPermissions {
             | "web_search" | "read_webpage" => self.web,
             "system_info" | "open_app" => self.pc,
             "music_search" | "media_control" => self.music,
-            "add_note" | "list_notes" | "add_task" | "list_tasks" | "complete_task" => self.notes,
+            "add_note" | "list_notes" | "add_task_list" | "add_task" | "list_tasks"
+            | "complete_task" => self.notes,
+            "earning_research" | "plan_paid_work" => self.business,
+            "payout_options" => self.business && self.web,
             "add_income" | "list_income" => self.business,
             "remember" | "forget_memory" => self.memory,
             "search_gmail"
@@ -59,17 +65,33 @@ impl ToolPermissions {
             | "tasks_list"
             | "contacts_search" => self.google_read,
             "send_gmail" | "create_calendar_event" | "tasks_add" => self.google_write,
+            // Eingebaute Werkzeuge beginnen nie mit diesem Präfix.
+            name if name.starts_with("mcp_") => self.connectors,
             _ => false,
         }
     }
 }
 
-/// Validate the flat, primitive schemas used by the current registry. Fail closed
-/// on unsupported schema types, unknown fields, oversized strings and bad enums.
+/// Arguments for a connected app's tool. Its server checks the full schema itself.
+pub fn validate_connector_arguments(args: &Value) -> Result<()> {
+    if args.to_string().len() > MAX_ARGUMENT_BYTES {
+        bail!("Werkzeugargumente sind zu groß.");
+    }
+    if !args.is_object() {
+        bail!("Werkzeugargumente müssen ein Objekt sein.");
+    }
+    Ok(())
+}
+
+/// Reject unsupported schemas, unknown fields, oversized values and bad enums.
 pub fn validate_arguments(args: &Value, schema: &Value) -> Result<()> {
     if args.to_string().len() > MAX_ARGUMENT_BYTES {
         bail!("Werkzeugargumente sind zu groß.");
     }
+    validate_object(args, schema)
+}
+
+fn validate_object(args: &Value, schema: &Value) -> Result<()> {
     let object = args
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("Werkzeugargumente müssen ein Objekt sein."))?;
@@ -103,6 +125,21 @@ pub fn validate_arguments(args: &Value, schema: &Value) -> Result<()> {
             Some("integer") => value.as_i64().is_some(),
             Some("number") => value.as_f64().is_some_and(f64::is_finite),
             Some("boolean") => value.is_boolean(),
+            Some("array") if rule["items"]["type"] == "object" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("Liste für {key} erwartet."))?;
+                if !rule["maxItems"]
+                    .as_u64()
+                    .is_some_and(|limit| items.len() as u64 <= limit)
+                {
+                    bail!("Zu viele Einträge für {key}.");
+                }
+                for item in items {
+                    validate_object(item, &rule["items"])?;
+                }
+                true
+            }
             _ => false,
         };
         if !valid {
@@ -182,5 +219,29 @@ mod tests {
         let schema = json!({"properties":{"text":{"type":"string"}}});
         assert!(validate_arguments(&json!({"text":"x".repeat(40_001)}), &schema).is_err());
         assert!(validate_arguments(&json!({"text":"a\0b"}), &schema).is_err());
+    }
+
+    #[test]
+    fn paid_work_validates_nested_jobs_and_honors_business_setting() {
+        use crate::tools::{paid_work::Plan, Tool};
+        let schema = Plan.parameters();
+        let job = json!({"title":"Layout","seconds":1800,"payout_cents":5000,"cost_cents":0});
+        let mut args = json!({"budget_seconds":3600,"currency":"EUR","jobs":[job.clone()]});
+        assert!(validate_arguments(&args, &schema).is_ok());
+        args["jobs"][0]["seconds"] = json!("1800");
+        assert!(validate_arguments(&args, &schema).is_err());
+        args["jobs"] = json!(vec![job; 17]);
+        assert!(validate_arguments(&args, &schema).is_err());
+        let permissions = ToolPermissions {
+            business: false,
+            ..Default::default()
+        };
+        assert!(!permissions.allows("earning_research") && !permissions.allows("plan_paid_work"));
+        assert!(!permissions.allows("payout_options"));
+        assert!(!ToolPermissions {
+            web: false,
+            ..Default::default()
+        }
+        .allows("payout_options"));
     }
 }

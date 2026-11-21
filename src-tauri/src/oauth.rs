@@ -87,9 +87,9 @@ pub async fn wait_for_callback(
             };
             if let Some(params) = parse_callback(&line, expected_path, state) {
                 let body = if params.contains_key("error") {
-                    "Die Anmeldung wurde abgebrochen. Du kannst dieses Fenster schließen und zu Jarvis zurückkehren."
+                    "Die Anmeldung wurde abgebrochen. Du kannst dieses Fenster schließen und zu James zurückkehren."
                 } else {
-                    "Antwort empfangen. Jarvis prüft die Anmeldung. Du kannst dieses Fenster schließen und zu Jarvis zurückkehren."
+                    "Antwort empfangen. James prüft die Anmeldung. Du kannst dieses Fenster schließen und zu James zurückkehren."
                 };
                 reply(&mut socket, "200 OK", body).await;
                 return Ok::<_, anyhow::Error>(params);

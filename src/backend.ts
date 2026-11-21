@@ -2,14 +2,22 @@
 // ohne Tauri) über einen Mock, damit Oberfläche und Panels auch so testbar sind.
 
 import { simpleCalc } from "./chatLogic";
+import { contextChanged } from "./security";
 import type { UiEvent } from "./types";
+import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus } from "./earnings";
 
 type Listener = (ev: UiEvent) => void;
+export type VoiceServerStatus = { installed: boolean; running: boolean; ready: boolean; device: string; error: string };
+
 export interface MemoryEntry { id: number; fact: string; created: string }
 export interface ConversationInfo { id: number; title: string; updated: string }
 export interface StoredLine { role: string; text: string }
+export interface Connector { id: string; name: string; kind: "stdio" | "http"; command: string; args: string[]; url: string; enabled: boolean }
+export interface ConnectorStatus { id: string; name: string; ok: boolean; tools: string[]; error: string; has_token: boolean }
 
 interface Backend {
+  planWork(request: PlanRequest): Promise<PaidPlan>;
+  research(action: ResearchAction, durationSeconds?: number): Promise<ResearchStatus>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -17,10 +25,24 @@ interface Backend {
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
+  /** Findet den lokalen Modellserver selbst (Port, ggf. Serverstart) und listet seine Chatmodelle. */
+  localModels(provider: string): Promise<{ port: number; models: string[] }>;
+  /** Lädt ein Chatmodell mit LM Studio oder Ollama herunter. */
+  localDownload(provider: string, model: string): Promise<void>;
+  refreshConnectors(): Promise<ConnectorStatus[]>;
+  checkConnector(connector: Connector, token?: string): Promise<string[]>;
   checkApiKey(provider: string, value: string): Promise<void>;
   clearHistory(): Promise<void>;
+  startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
+  previewVoice(voice: string, gender: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
+  /** Lokaler Stimm-Server (Qwen3-TTS auf der Grafikkarte). */
+  voiceServerStatus(): Promise<VoiceServerStatus>;
+  voiceServerInstall(): Promise<void>;
+  voiceServerStart(): Promise<void>;
+  /** WAV als Base64. */
+  voiceServerSpeak(text: string, gender?: string): Promise<string>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
   listConversations(): Promise<ConversationInfo[]>;
@@ -38,7 +60,7 @@ interface Backend {
   onEvent(fn: Listener): () => void;
 }
 
-const hasTauri = typeof (globalThis as any).__TAURI_INTERNALS__ !== "undefined";
+export const isDesktop = typeof (globalThis as any).__TAURI_INTERNALS__ !== "undefined";
 
 async function realBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -46,6 +68,8 @@ async function realBackend(): Promise<Backend> {
   const listeners: Listener[] = [];
   await listen<UiEvent>("jarvis", (e) => listeners.forEach((fn) => fn(e.payload)));
   return {
+    planWork: request => invoke("calculate_paid_work", { request }),
+    research: (action, durationSeconds) => invoke("manage_earning_research", { action, durationSeconds }),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -53,10 +77,20 @@ async function realBackend(): Promise<Backend> {
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     setSecret: (key, value) => invoke("set_secret", { key, value }),
+    localModels: (provider) => invoke("local_models", { provider }),
+    localDownload: (provider, model) => invoke("local_download", { provider, model }),
+    refreshConnectors: () => invoke("refresh_connectors"),
+    checkConnector: (connector, token) => invoke("check_connector", { connector, token: token || null }),
     checkApiKey: (provider, value) => invoke("check_api_key", { provider, value }),
     clearHistory: () => invoke("clear_history"),
+    startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
+    previewVoice: (voice, gender) => invoke("preview_voice", { voice, gender }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
+    voiceServerStatus: () => invoke("voice_server_status"),
+    voiceServerInstall: () => invoke("voice_server_install"),
+    voiceServerStart: () => invoke("voice_server_start"),
+    voiceServerSpeak: (text, gender) => invoke("voice_server_speak", { text, gender: gender ?? null }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
     listConversations: () => invoke("list_conversations"),
@@ -87,12 +121,31 @@ function mockBackend(): Backend {
   let busy = false;
   let cancelled = false;
   const confirms = new Map<string, (approved: boolean) => void>();
-  let settings: any = { user_name: "", city: "", provider: "chatgpt", models: { openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: false, mic_enabled: false, wake_word: false, hotkey: "Alt+J", autostart: false };
+  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "martin", speech_rate: 1, mic_enabled: false, wake_word: false, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
   let secrets: Record<string, boolean> = {};
+  let researchStatus: ResearchStatus = {
+    state: "idle", started: null, deadline: null, checked: null, hits: [], legacy_report: "", issue: "", demo: true,
+  };
+  const research = async (action: ResearchAction, duration?: number): Promise<ResearchStatus> => {
+    const now = Math.floor(Date.now() / 1000);
+    if (settings.tool_permissions?.business === false) throw new Error("Aktiviere Business in den Einstellungen.");
+    if (researchStatus.state === "running" && researchStatus.deadline! <= now) researchStatus.state = "finished";
+    if (action === "start") {
+      if (settings.tool_permissions?.web === false) throw new Error("Aktiviere die Websuche in den Einstellungen.");
+      if (!duration || !Number.isSafeInteger(duration) || duration < 1) throw new Error("Bitte eine positive Laufzeit angeben.");
+      if (researchStatus.state !== "running") researchStatus = { ...researchStatus, state: "running", started: now, deadline: now + duration };
+    }
+    if (action === "stop" && researchStatus.state === "running") researchStatus.state = "stopped";
+    return { ...researchStatus, state: researchStatus.state === "running" && settings.tool_permissions?.web === false ? "paused" : researchStatus.state };
+  };
   let memory: MemoryEntry[] = [{ id: 1, fact: "Wohnt in Wien.", created: "2026-11-10 09:00" }];
   let memoryId = 1;
   // Gespeicherte Gespräche der Demo; nur im Speicher dieses Fensters.
-  const stamp = () => new Date().toISOString().slice(0, 16).replace("T", " ");
+  const stamp = () => {
+    const date = new Date();
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
   let conversations: (ConversationInfo & { lines: StoredLine[] })[] = [{
     id: 1, title: "Wie wird das Wetter in Wien?", updated: "2026-11-14 18:30",
     lines: [{ role: "user", text: "Wie wird das Wetter in Wien?" }, { role: "assistant", text: "In Wien sind es **7 Grad**, teils bewölkt." }],
@@ -103,17 +156,19 @@ function mockBackend(): Backend {
     if (settings.save_history === false) return;
     let entry = conversations.find((c) => c.id === currentConversation);
     if (!entry) {
-      entry = { id: ++conversationId, title: question.length > 60 ? `${question.slice(0, 59)}…` : question, updated: stamp(), lines: [] };
-      conversations = [entry, ...conversations];
+      const title = [...question.trim().replace(/\s+/g, " ")];
+      entry = { id: ++conversationId, title: title.length > 60 ? `${title.slice(0, 59).join("")}…` : title.join(""), updated: "", lines: [] };
       currentConversation = entry.id;
     }
     entry.lines.push({ role: "user", text: question }, { role: "assistant", text: reply });
     entry.updated = stamp();
+    conversations = [entry, ...conversations.filter((row) => row !== entry)].slice(0, 200);
   };
   let asked = "";
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
     while (Date.now() < end && !cancelled) await new Promise((r) => setTimeout(r, 50));
+    return !cancelled;
   };
   // Wie ein echtes Modell: die Antwort kommt Wort für Wort.
   const answer = async (id: number, text: string) => {
@@ -132,14 +187,33 @@ function mockBackend(): Backend {
     asked = text;
     emit({ type: "user_text", text, source: "chat" });
     emit({ type: "state", state: "thinking" });
-    await pause(400);
-    if (/wetter/i.test(text)) {
+    if (!await pause(400)) return;
+    const intent = earningIntent(text);
+    if (intent === "payout") {
+      if (settings.tool_permissions?.business === false || settings.tool_permissions?.web === false) {
+        await answer(id, "Aktiviere Business und Web & Wetter für die Auszahlungswege.");
+      } else {
+        emit({ type: "panel", id: "p" + id, kind: "payout_options", title: "Geld auszahlen", data: {} });
+        await answer(id, "Wähle den Anbieter, bei dem die Zahlung eingegangen ist.");
+      }
+    } else if (intent === "research") {
+      const seconds = previewBudget(text);
+      const action = /stopp|beende|abbrechen/i.test(text) ? "stop" : /status|stand|zeig/i.test(text) || !seconds ? "status" : "start";
+      try {
+        const status = await research(action, seconds ?? undefined);
+        emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: status });
+        if (!cancelled) await answer(id, "Die Browservorschau zeigt dein Zeitbudget im Auftragsfenster. Die Desktop-App führt die Live-Suche aus.");
+      } catch (e) { if (!cancelled) await answer(id, e instanceof Error ? e.message : String(e)); }
+    } else if (/wetter/i.test(text)) {
       const activity = "a" + id;
       emit({ type: "activity", id: activity, tool: "get_weather", label: "Wetter: Wien", status: "running", detail: null });
-      await pause(500);
+      if (!await pause(500)) {
+        emit({ type: "activity", id: activity, tool: "get_weather", label: "Wetter: Wien", status: "denied", detail: "Abgebrochen" });
+        return;
+      }
       emit({
         type: "panel", id: "p" + id, kind: "weather", title: "Wetter — Wien",
-        data: { city: "Wien", temp: 7, feels: 4, wind: 12, humidity: 72, desc: "teils bewölkt", icon: "⛅" },
+        data: { city: "Wien", lat: 48.2082, lon: 16.3738, temp: 7, feels: 4, wind: 12, humidity: 72, desc: "teils bewölkt", icon: "⛅" },
       });
       emit({ type: "activity", id: activity, tool: "get_weather", label: "Wetter: Wien", status: "done", detail: "7 °C" });
       if (!cancelled) await answer(id, "In Wien sind es **7 Grad**, teils bewölkt.");
@@ -180,7 +254,10 @@ function mockBackend(): Backend {
     } else if (/recherchier|im internet|im web|google.*such|such.*google/i.test(text)) {
       const query = text.replace(/^.*?(recherchiere|suche)( im (internet|web))?( nach)?/i, "").trim() || "Hermes Agent";
       emit({ type: "activity", id: "a" + id, tool: "web_search", label: `Websuche: ${query}`, status: "running", detail: null });
-      await pause(700);
+      if (!await pause(700)) {
+        emit({ type: "activity", id: "a" + id, tool: "web_search", label: `Websuche: ${query}`, status: "denied", detail: "Abgebrochen" });
+        return;
+      }
       const hits = [
         { title: "Hermes Agent – offizielle Seite", url: "https://hermes-agent.nousresearch.com/", snippet: "Ein freier, selbstlernender KI-Agent mit Gedächtnis und Skills." },
         { title: "NousResearch/hermes-agent auf GitHub", url: "https://github.com/NousResearch/hermes-agent", snippet: "Quelltext, Dokumentation und Releases." },
@@ -236,10 +313,10 @@ function mockBackend(): Backend {
     } else if (!cancelled) {
       await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
-    if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
-    emit({ type: "state", state: "idle" });
   };
   return {
+    research,
+    planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,
       secrets,
@@ -250,19 +327,30 @@ function mockBackend(): Backend {
       if (busy) throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
       busy = true;
       cancelled = false;
-      turn++;
-      void run(turn, text).finally(() => { busy = false; });
+      const id = ++turn;
+      void run(id, text).finally(() => {
+        if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
+        busy = false;
+        emit({ type: "state", state: "idle" });
+      });
     },
     cancel: async () => {
       cancelled = true;
       confirms.forEach((resolve) => resolve(false));
     },
     resolveConfirm: async (id, approved) => { confirms.get(id)?.(approved); },
-    saveSettings: async (value) => { settings = value; },
+    saveSettings: async (value) => {
+      if (contextChanged(settings, value)) currentConversation = null;
+      settings = value;
+    },
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
+    localModels: async () => { throw new Error("Lokale Modellserver lassen sich in der Desktop-App prüfen."); },
+    localDownload: async () => { throw new Error("Modelle lassen sich in der Desktop-App laden."); },
+    refreshConnectors: async () => (settings.connectors ?? []).filter((c: Connector) => c.enabled).map((c: Connector) => ({ id: c.id, name: c.name, ok: false, tools: [], error: "Verbindungen laufen in der Desktop-App.", has_token: !!secrets[`connector_${c.id}_token`] })),
+    checkConnector: async () => { throw new Error("Verbindungen lassen sich in der Desktop-App prüfen."); },
     checkApiKey: async () => { throw new Error("Die Schlüsselprüfung ist nur in der Desktop-App verfügbar."); },
     clearHistory: async () => { currentConversation = null; },
-    listConversations: async () => [...conversations].sort((a, b) => b.updated.localeCompare(a.updated) || b.id - a.id).map(({ id, title, updated }) => ({ id, title, updated })),
+    listConversations: async () => conversations.map(({ id, title, updated }) => ({ id, title, updated })),
     openConversation: async (id) => {
       const entry = conversations.find((c) => c.id === id);
       if (!entry) throw new Error("Dieses Gespräch gibt es nicht mehr.");
@@ -272,12 +360,21 @@ function mockBackend(): Backend {
     deleteConversation: async (id) => {
       const before = conversations.length;
       conversations = conversations.filter((c) => c.id !== id);
-      if (currentConversation === id) currentConversation = null;
+      if (currentConversation === id) {
+        currentConversation = null;
+        emit({ type: "conversation_cleared" });
+      }
       return conversations.length < before;
     },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
+    previewVoice: async () => { throw new Error("Die OpenAI-Vorschau benötigt die Desktop-App."); },
     synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },
+    voiceServerStatus: async () => ({ installed: false, running: false, ready: false, device: "", error: "" }),
+    voiceServerInstall: async () => { throw new Error("Die Qwen-Stimme lässt sich in der Desktop-App einrichten."); },
+    voiceServerStart: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },
+    voiceServerSpeak: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },
+    startLive: async () => { throw new Error("James Live ist in der Windows-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     screenshotText: async () => { throw new Error("Die lokale Texterkennung ist in der Windows-App verfügbar."); },
@@ -298,7 +395,7 @@ function mockBackend(): Backend {
 
 let singleton: Promise<Backend> | null = null;
 export function getBackend(): Promise<Backend> {
-  if (!singleton) singleton = (hasTauri ? realBackend() : Promise.resolve(mockBackend()))
+  if (!singleton) singleton = (isDesktop ? realBackend() : Promise.resolve(mockBackend()))
     .catch(error => { singleton = null; throw error; });
   return singleton;
 }

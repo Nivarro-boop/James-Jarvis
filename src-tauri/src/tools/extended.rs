@@ -237,6 +237,33 @@ impl Tool for AddTask {
     }
 }
 
+pub struct AddTaskList;
+#[async_trait]
+impl Tool for AddTaskList {
+    fn risk(&self) -> Risk {
+        Risk::Confirm
+    }
+    fn name(&self) -> &'static str {
+        "add_task_list"
+    }
+    fn description(&self) -> &'static str {
+        "Speichert mehrere lokale Aufgaben nach einer gemeinsamen Bestätigung. Für einen Projektplan oder Aufgaben aus einem Dokument. Eine Aufgabe pro Zeile, maximal 20."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","properties":{"lines":{"type":"string","description":"Eine Aufgabe pro Zeile, ohne Nummerierung"}},"required":["lines"]})
+    }
+    fn label(&self, _: &Value) -> String {
+        "Aufgabenliste speichern".into()
+    }
+    async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
+        let lines = args["lines"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Aufgaben fehlen."))?;
+        let count = ctx.db.add_task_list(lines)?;
+        tasks_outcome(format!("{count} Aufgaben gespeichert."), ctx)
+    }
+}
+
 pub struct ListTasks;
 #[async_trait]
 impl Tool for ListTasks {
@@ -415,7 +442,7 @@ impl Tool for OpenWebSearch {
         "open_web_search"
     }
     fn description(&self) -> &'static str {
-        "Öffnet nach Bestätigung eine allgemeine Websuche im Browser. Jarvis erhält die Suchergebnisse dadurch nicht automatisch."
+        "Öffnet nach Bestätigung eine allgemeine Websuche im Browser. James erhält die Suchergebnisse dadurch nicht automatisch."
     }
     fn parameters(&self) -> Value {
         json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})

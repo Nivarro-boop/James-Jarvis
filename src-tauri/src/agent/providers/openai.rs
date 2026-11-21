@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 
 pub struct OpenAiProvider {
     pub client: reqwest::Client,
+    pub local: Option<(&'static str, u16)>,
     pub key: Option<String>,
     pub model: String,
 }
@@ -12,11 +13,7 @@ pub struct OpenAiProvider {
 #[async_trait]
 impl Provider for OpenAiProvider {
     fn id(&self) -> &'static str {
-        if self.key.is_some() {
-            "openai"
-        } else {
-            "ollama"
-        }
+        self.local.map_or("openai", |(name, _)| name)
     }
     async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()> {
         let mut messages = vec![json!({"role":"system", "content":turn.system})];
@@ -33,26 +30,46 @@ impl Provider for OpenAiProvider {
         let tools: Vec<Value> = turn.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
         let mut request = json!({"model":self.model,"messages":messages});
         // GPT-6 Luna/Sol accept function calls in Chat Completions with reasoning disabled.
-        if self.model == "gpt-6-luna" || self.model == "gpt-6-sol" {
+        // Local Qwen models in LM Studio otherwise think for about a minute before each answer.
+        if self.model == "gpt-6-luna"
+            || self.model == "gpt-6-sol"
+            || self.local.is_some_and(|(name, _)| name == "lmstudio")
+        {
             request["reasoning_effort"] = json!("none");
         }
         // The API rejects an empty tool list.
         if !tools.is_empty() {
             request["tools"] = Value::Array(tools);
         }
-        let request = match &self.key {
-            Some(key) => self
+        let build = || match (self.local, &self.key) {
+            (None, Some(key)) => Ok(self
                 .client
                 .post("https://api.openai.com/v1/chat/completions")
-                .bearer_auth(key),
-            None => self
+                .bearer_auth(key)
+                .json(&request)),
+            (Some((_, port)), None) => Ok(self
                 .client
-                .post("http://127.0.0.1:11434/v1/chat/completions"),
+                .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+                .json(&request)),
+            _ => Err(anyhow::anyhow!("Ungültige Anbieter-Konfiguration.")),
+        };
+        let mut sent = build()?.send().await;
+        // LM Studio may have been closed since setup: start its server once and retry.
+        let lost_lmstudio = match (&sent, self.local) {
+            (Err(err), Some(("lmstudio", port))) if err.is_connect() => Some(port),
+            _ => None,
+        };
+        if let Some(port) = lost_lmstudio {
+            if crate::local_llm::wake_lmstudio(port).await {
+                sent = build()?.send().await;
+            }
         }
-        .json(&request);
-        let response = request.send().await.map_err(|err| {
+        let response = sent.map_err(|err| {
             if self.key.is_none() && err.is_connect() {
-                anyhow::anyhow!("Ollama ist lokal nicht erreichbar. Bitte Ollama starten.")
+                anyhow::anyhow!(
+                    "{} ist lokal nicht erreichbar. Bitte das Programm öffnen und in den Einstellungen die Modelle neu laden.",
+                    if self.id() == "lmstudio" { "LM Studio" } else { "Ollama" }
+                )
             } else {
                 err.into()
             }
@@ -80,6 +97,11 @@ impl Provider for OpenAiProvider {
             sink(Chunk::Text(refusal.to_owned()));
         }
         if let Some(text) = message.get("content").and_then(Value::as_str) {
+            let text = if self.local.is_some() {
+                strip_thinking(text)
+            } else {
+                text
+            };
             if !text.is_empty() {
                 sink(Chunk::Text(text.to_owned()));
             }
@@ -110,5 +132,31 @@ impl Provider for OpenAiProvider {
         }
         sink(Chunk::Done);
         Ok(())
+    }
+}
+
+/// Removes the `<think>` part some local models put before their answer.
+fn strip_thinking(text: &str) -> &str {
+    let answer = match (text.rfind("</think>"), text.find("<think>")) {
+        (Some(end), _) => &text[end + "</think>".len()..],
+        (None, Some(start)) => &text[..start],
+        (None, None) => text,
+    };
+    answer.trim()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_thinking;
+
+    #[test]
+    fn hides_local_model_thinking() {
+        assert_eq!(
+            strip_thinking("<think>Hmm, rechnen.</think>\n\nEs sind 4."),
+            "Es sind 4."
+        );
+        assert_eq!(strip_thinking("Plan…</think>Hallo!"), "Hallo!");
+        assert_eq!(strip_thinking("Antwort <think>abgeschnitten"), "Antwort");
+        assert_eq!(strip_thinking("Nur Text"), "Nur Text");
     }
 }

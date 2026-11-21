@@ -1,10 +1,19 @@
 // Chromium can drop an utterance that nothing references before its end event fires.
-const active = new Set<object>();
+const active = new Map<SpeechSynthesisUtterance, () => void>();
+
+export function cancelSystemSpeech(): void {
+  if (typeof speechSynthesis === "undefined") return;
+  speechSynthesis.cancel();
+  for (const finish of active.values()) finish();
+}
 
 /** Removes Markdown marks and links that a voice would otherwise read aloud. */
 export function speechText(text: string): string {
   return text
-    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1(?=\s|$)|$)/g, " ")
+    .replace(/```[^\n]*?(?:```|$)/g, " ")
+    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/gm, "")
+    .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row: string) => row.split("|").map(cell => cell.trim()).filter(Boolean).join(", "))
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/https?:\/\/\S+/g, "")
     .replace(/^\s*(?:[-*+]|#{1,6}|>)\s+/gm, "")
@@ -59,7 +68,16 @@ const SPOKEN: [RegExp, string][] = [
   [/\bggf\./g, "gegebenenfalls"],
   [/\bevtl\./g, "eventuell"],
   [/\binkl\./g, "inklusive"],
+  [/\bMo\.(?=\s|$)/g, "Montag"],
+  [/\bDi\.(?=\s|$)/g, "Dienstag"],
+  [/\bMi\.(?=\s|$)/g, "Mittwoch"],
+  [/\bDo\.(?=\s|$)/g, "Donnerstag"],
+  [/\bFr\.(?=\s|$)/g, "Freitag"],
+  [/\bSa\.(?=\s|$)/g, "Samstag"],
+  [/\bSo\.(?=\s+\d)/g, "Sonntag"],
   [/\bNr\./g, "Nummer"],
+  [/(\d)\s*Std\.(?=\s|$)/g, "$1 Stunden"],
+  [/(\d)\s*Min\.(?=\s|$)/g, "$1 Minuten"],
   [/(\d)\s?°\s?C\b/g, "$1 Grad Celsius"],
   [/(\d)\s?°/g, "$1 Grad"],
   [/(\d)\s?km\/h\b/g, "$1 Kilometer pro Stunde"],
@@ -69,6 +87,13 @@ const SPOKEN: [RegExp, string][] = [
   [/(\d)\s?%/g, "$1 Prozent"],
   [/(\d)\s?€/g, "$1 Euro"],
   [/€\s?(\d[\d.,]*)/g, "$1 Euro"],
+  [/(\d)\s?(?:USD\b|\$)/g, "$1 US-Dollar"],
+  [/\$\s?(\d[\d.,]*)/g, "$1 US-Dollar"],
+  [/(\d)\s?(?:GBP\b|£)/g, "$1 britische Pfund"],
+  [/£\s?(\d[\d.,]*)/g, "$1 britische Pfund"],
+  [/(\d)\s?CHF\b/g, "$1 Schweizer Franken"],
+  [/(\d)\s?EUR\b/g, "$1 Euro"],
+  [/\b(\d{1,2}):(\d{2}):\d{2}(?=\s?Uhr\b)/g, "$1:$2"],
   // 10:05 Uhr → 10 Uhr 5; 10:00 Uhr → 10 Uhr
   [/\b(\d{1,2}):00(?:\s?Uhr)?/g, "$1 Uhr"],
   [/\b(\d{1,2}):0?(\d{1,2})(?:\s?Uhr)?/g, "$1 Uhr $2"],
@@ -81,9 +106,50 @@ const SPOKEN: [RegExp, string][] = [
 
 /** Schreibt Abkürzungen, Einheiten und Uhrzeiten so aus, wie man sie spricht. */
 export function spokenForm(text: string): string {
-  let out = text;
+  // Ein ausgeschriebener Monat verhindert, dass Piper Datumsangaben als Dezimalzahlen liest.
+  const months = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+  let out = text.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.((?:19|20)\d{2})\b/g,
+    (_, day, month, year) => Number(day) + ". " + months[Number(month) - 1] + " " + year);
   for (const [pattern, replacement] of SPOKEN) out = out.replace(pattern, replacement);
+  out = out.replace(/\b(\d+),(\d{2}) (Euro|US-Dollar|Schweizer Franken)\b/g,
+    (_, units: string, fraction: string, currency: string) => {
+      const cents = Number(fraction);
+      return cents ? `${units} ${currency} und ${cents} ${currency === "Schweizer Franken" ? "Rappen" : "Cent"}` : `${units} ${currency}`;
+    });
   return out.replace(/[ \t]{2,}/g, " ").replace(/\s+,/g, ",").trim();
+}
+
+const sentences = new Intl.Segmenter("de", { granularity: "sentence" });
+
+/**
+ * Strip markup before splitting so code or half a long URL never reaches a voice.
+ * `firstLimit` keeps the first passage short, so a local voice starts quickly.
+ */
+export function speechPassages(text: string, limit = 280, firstLimit = limit): string[] {
+  const prose = spokenForm(speechText(text)).split(/\n+/).map(line => line.trim()).filter(Boolean)
+    .map((line, i, lines) => i + 1 < lines.length && !/[.!?…:;,]$/.test(line) ? line + "." : line).join(" ");
+  const passages: string[] = [];
+  const cap = () => passages.length ? limit : firstLimit;
+  let current = "";
+  for (const { segment } of sentences.segment(prose)) {
+    let rest = segment.trim();
+    if (current && current.length + rest.length + 1 > cap()) {
+      passages.push(current);
+      current = "";
+    }
+    while (rest.length > cap()) {
+      const size = cap();
+      const head = rest.slice(0, size);
+      const pause = Math.max(head.lastIndexOf(", "), head.lastIndexOf("; "));
+      let cut = pause > size / 2 ? pause + 1 : head.lastIndexOf(" ");
+      if (cut < 1) cut = /[\uD800-\uDBFF]$/.test(head) ? size - 1 : size;
+      passages.push(rest.slice(0, cut));
+      rest = rest.slice(cut).trimStart();
+    }
+    current = current ? current + " " + rest : rest;
+  }
+  if (current) passages.push(current);
+  return passages;
 }
 
 /** Voices for the settings list, best first. */
@@ -92,9 +158,9 @@ export function sortVoices<T extends { name: string; lang: string }>(voices: T[]
 }
 
 /** Speaks a text. `onActivity` runs whenever speaking starts, ends or fails. */
-export function speakText(text: string, voiceURI = "", interrupt = true, onActivity?: () => void, gender: VoiceGender = "", onFinished?: () => void): void {
+export function speakText(text: string, voiceURI = "", interrupt = true, onActivity?: () => void, gender: VoiceGender = "", onFinished?: () => void, rate = 1): void {
   if (typeof speechSynthesis === "undefined") { onFinished?.(); return; }
-  if (interrupt) speechSynthesis.cancel();
+  if (interrupt) cancelSystemSpeech();
   const spoken = spokenForm(speechText(text));
   if (!spoken) { onFinished?.(); return; }
   const utterance = new SpeechSynthesisUtterance(spoken);
@@ -102,17 +168,16 @@ export function speakText(text: string, voiceURI = "", interrupt = true, onActiv
   const voice = pickVoice(voices, voiceURI, gender);
   utterance.lang = voice?.lang ?? "de-DE";
   if (voice) utterance.voice = voice;
-  // Natural voices sound best at their own pace; old voices a touch faster and less flat.
-  if (!voice || !NATURAL.test(voice.name)) {
-    utterance.rate = 1.06;
-    // Ohne passende Stimme wenigstens die Tonlage in die gewünschte Richtung schieben.
-    const actual = voice ? voiceGender(voice.name) : "";
-    utterance.pitch = gender && actual && actual !== gender ? (gender === "male" ? 0.7 : 1.35) : 1;
-  }
-  const finished = () => { active.delete(utterance); onActivity?.(); onFinished?.(); };
+  utterance.rate = rate;
+  const finished = () => {
+    if (!active.delete(utterance)) return;
+    onActivity?.();
+    onFinished?.();
+  };
   utterance.onstart = () => onActivity?.();
   utterance.onend = finished;
   utterance.onerror = finished;
-  active.add(utterance);
-  speechSynthesis.speak(utterance);
+  active.set(utterance, finished);
+  try { speechSynthesis.speak(utterance); }
+  catch { finished(); }
 }

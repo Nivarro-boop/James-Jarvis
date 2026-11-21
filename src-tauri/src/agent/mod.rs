@@ -1,5 +1,6 @@
 //! Die Gesprächs-Schleife: fragt den Provider, führt Tools aus, meldet alles ans UI.
 
+mod direct;
 pub mod providers;
 
 use crate::events::{Emitter, UiEvent};
@@ -11,49 +12,6 @@ use providers::{Chunk, Msg, Provider, Turn};
 #[async_trait]
 pub trait Confirmer: Send + Sync {
     async fn ask(&self, id: &str, title: &str, detail: &str) -> bool;
-}
-
-/// Teilt Text in Sätze (fürs satzweise Vorlesen).
-pub fn split_sentences(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        cur.push(c);
-        let ends = matches!(c, '.' | '!' | '?' | '…' | '\n');
-        let next_space = chars.peek().map(|n| n.is_whitespace()).unwrap_or(true);
-        let abbreviation = c == '.'
-            && cur.split_whitespace().next_back().is_some_and(|word| {
-                matches!(
-                    word,
-                    "z." | "B."
-                        | "z.B."
-                        | "d."
-                        | "h."
-                        | "d.h."
-                        | "u."
-                        | "a."
-                        | "u.a."
-                        | "ca."
-                        | "Nr."
-                        | "bzw."
-                        | "Dr."
-                        | "inkl."
-                )
-            });
-        if (c == '\n' || (ends && next_space)) && !abbreviation {
-            let s = cur.trim().to_string();
-            if !s.is_empty() {
-                out.push(s);
-            }
-            cur.clear();
-        }
-    }
-    let s = cur.trim().to_string();
-    if !s.is_empty() {
-        out.push(s);
-    }
-    out
 }
 
 const MAX_STEPS: usize = 6;
@@ -211,6 +169,13 @@ pub async fn run_turn(
     history: &mut Vec<Msg>,
     turn: u64,
 ) -> anyhow::Result<()> {
+    let direct = history
+        .last()
+        .filter(|m| m.role == "user")
+        .and_then(|m| direct::DirectCommand::recognize(&m.content));
+    let provider = direct
+        .as_ref()
+        .map_or(provider, |command| command as &dyn Provider);
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
     let mut denied_tools = std::collections::HashSet::new();
     for _ in 0..MAX_STEPS {
@@ -271,12 +236,13 @@ pub async fn run_turn(
                 data: serde_json::json!({ "code": code, "message": message }),
             });
             history.push(Msg::assistant(message.clone()));
+            emit(UiEvent::Speak {
+                turn,
+                text: "Das ChatGPT-Limit ist erreicht. Die Details stehen im Fenster.".into(),
+            });
             emit(UiEvent::AssistantDone {
                 turn,
                 text: message,
-            });
-            emit(UiEvent::State {
-                state: "idle".into(),
             });
             return Ok(());
         }
@@ -309,16 +275,11 @@ pub async fn run_turn(
         history.push(assistant);
 
         if calls.is_empty() {
-            for sentence in split_sentences(&buffer) {
-                emit(UiEvent::Speak {
-                    turn,
-                    text: sentence,
-                });
-            }
-            emit(UiEvent::AssistantDone { turn, text: buffer });
-            emit(UiEvent::State {
-                state: "idle".into(),
+            emit(UiEvent::Speak {
+                turn,
+                text: buffer.clone(),
             });
+            emit(UiEvent::AssistantDone { turn, text: buffer });
             return Ok(());
         }
 
@@ -338,6 +299,8 @@ pub async fn run_turn(
                 Err(anyhow::anyhow!(
                     "Werkzeug ist in den Sicherheitseinstellungen gesperrt."
                 ))
+            } else if call.name.starts_with("mcp_") {
+                crate::security::validate_connector_arguments(&call.arguments)
             } else {
                 crate::security::validate_arguments(&call.arguments, &tool.parameters())
             };
@@ -376,7 +339,18 @@ pub async fn run_turn(
                     ));
                     continue;
                 }
-                let detail = format!("Werkzeug: {}\nKI-Anbieter dieser Unterhaltung: {}\nErgebnisse fließen in diese Unterhaltung ein. Freigabe gilt einmalig und läuft nach 2 Minuten ab.\n\n{}", call.name, ctx.provider_name, serde_json::to_string_pretty(&call.arguments).unwrap_or_default());
+                let arguments = if call.name == "add_task_list" {
+                    call.arguments["lines"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    serde_json::to_string_pretty(&call.arguments).unwrap_or_default()
+                };
+                let detail = format!(
+                    "Werkzeug: {}\nKI-Anbieter dieser Unterhaltung: {}\nErgebnisse fließen in diese Unterhaltung ein.\n\n{}",
+                    call.name, ctx.provider_name, arguments
+                );
                 let ok = confirm.ask(&call.id, &label, &detail).await;
                 if !ok {
                     denied_tools.insert(call.name.clone());
@@ -434,9 +408,6 @@ pub async fn run_turn(
     emit(UiEvent::AssistantDone {
         turn,
         text: message.into(),
-    });
-    emit(UiEvent::State {
-        state: "idle".into(),
     });
     Ok(())
 }
@@ -696,16 +667,6 @@ mod tests {
         assert!(!is_transient(&anyhow::anyhow!(CANCELLED)));
     }
 
-    #[test]
-    fn sentences_split_on_punctuation() {
-        let s = split_sentences("Hallo Welt. Wie geht es dir? Gut!");
-        assert_eq!(s, vec!["Hallo Welt.", "Wie geht es dir?", "Gut!"]);
-        assert_eq!(
-            split_sentences("Heute z. B. Regen.\nMorgen Sonne."),
-            vec!["Heute z. B. Regen.", "Morgen Sonne."]
-        );
-    }
-
     // Test-Provider: ruft zuerst `clock`, nach dem Ergebnis antwortet er mit Text.
     struct ClockThenText;
     #[async_trait]
@@ -726,6 +687,48 @@ mod tests {
             }
             sink(Chunk::Done);
             Ok(())
+        }
+    }
+
+    #[test]
+    fn direct_voice_command_obeys_business_permissions() {
+        let registry = Registry::standard();
+        for allowed in [true, false] {
+            let (emit, log) = emitter();
+            let mut context = ctx();
+            context.permissions.business = allowed;
+            let mut history = vec![Msg::user(
+                "Hol in zwei Stunden so viel Geld wie möglich ran.",
+            )];
+            block(run_turn(
+                &ClockThenText,
+                &registry,
+                &context,
+                &emit,
+                &AllowAll,
+                "",
+                &mut history,
+                1,
+            ))
+            .unwrap();
+            let events = log.lock().unwrap();
+            let research_panel = events.iter().find_map(|event| match event {
+                UiEvent::Panel { kind, data, .. } if kind == "earning_research" => Some(data),
+                _ => None,
+            });
+            assert_eq!(research_panel.is_some(), allowed);
+            if let Some(panel) = research_panel {
+                assert_eq!(
+                    panel["deadline"].as_i64().unwrap() - panel["started"].as_i64().unwrap(),
+                    7200
+                );
+            }
+            assert!(!events
+                .iter()
+                .any(|event| matches!(event, UiEvent::Panel { kind, .. } if kind == "clock")));
+            assert!(events
+                .iter()
+                .any(|event| matches!(event, UiEvent::Speak { .. })));
         }
     }
 

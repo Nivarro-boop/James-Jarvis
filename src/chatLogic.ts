@@ -58,7 +58,7 @@ export function simpleCalc(text: string): { expr: string; result: string } | nul
 export function conversationText(messages: ChatMessage[]): string {
   return messages
     .filter((m) => m.text.trim())
-    .map((m) => `${m.role === "user" ? "Du" : "Jarvis"}: ${m.text.trim()}`)
+    .map((m) => `${m.role === "user" ? "Du" : "James"}: ${m.text.trim()}`)
     .join("\n\n");
 }
 

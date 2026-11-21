@@ -138,7 +138,7 @@ pub async fn connect(
             .append_pair("code_challenge_method", "S256")
             .append_pair("code_challenge", &challenge);
         if new_registration {
-            q.append_pair("agent_name_hint", "Jarvis");
+            q.append_pair("agent_name_hint", "James");
         }
         if let Some(session) = &existing {
             if session.client_id == client {

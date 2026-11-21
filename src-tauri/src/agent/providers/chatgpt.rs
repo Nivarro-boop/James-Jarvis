@@ -52,7 +52,7 @@ impl Provider for ChatGptProvider {
             crate::chatgpt::access_token(&self.client, &self.secrets).await?
         };
         let defs: Vec<Value> = turn.tools.iter().map(|t|json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false})).collect();
-        let response=self.client.post("https://api.openai.com/v1/responses").bearer_auth(token).json(&json!({"model":self.model,"instructions":turn.system,"input":input(turn.messages),"tools":[{"type":"namespace","name":"jarvis","description":"Lokale Jarvis-Werkzeuge","tools":defs}],"store":false,"stream":true,"include":["reasoning.encrypted_content"]})).send().await?;
+        let response=self.client.post("https://api.openai.com/v1/responses").bearer_auth(token).json(&json!({"model":self.model,"instructions":turn.system,"input":input(turn.messages),"tools":[{"type":"namespace","name":"jarvis","description":"Lokale James-Werkzeuge","tools":defs}],"store":false,"stream":true,"include":["reasoning.encrypted_content"]})).send().await?;
         let status = response.status();
         if !status.is_success() {
             anyhow::bail!(

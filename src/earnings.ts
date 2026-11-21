@@ -1,0 +1,77 @@
+export type ResearchAction = "start" | "status" | "stop";
+export interface PaidJob {
+  title: string;
+  seconds: number;
+  payout_cents: number;
+  cost_cents: number;
+}
+export interface PlanRequest {
+  budget_seconds: number;
+  currency: string;
+  jobs: PaidJob[];
+}
+export interface PaidPlan {
+  currency: string;
+  net_cents: number;
+  used_seconds: number;
+  remaining_seconds: number;
+  chosen: { title: string; seconds: number; net_cents: number }[];
+}
+/** Exact minor units. Ambiguous thousands separators must be removed by the user. */
+export function moneyCents(text: string): number | null {
+  const parts = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(text.trim());
+  if (!parts) return null;
+  const cents = Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0"));
+  return Number.isSafeInteger(cents) && cents <= 1_000_000_000_000 ? cents : null;
+}
+
+export function earningIntent(text: string): "research" | "payout" | null {
+  if (/auszahl|\bzahl\w*\b.*\bgeld\b.*\baus\b/i.test(text)) return "payout";
+  if (/auftragssuche|auftragsrecherche|bezahlte[nr]? aufträge|geld.{0,40}(?:verdien|ran\s*hol)|verdien.{0,60}geld|so viel geld wie möglich/i.test(text)) return "research";
+  return null;
+}
+export interface ResearchStatus {
+  state: "idle" | "running" | "paused" | "stopped" | "finished";
+  generation?: number | null;
+  started: number | null;
+  deadline: number | null;
+  checked: number | null;
+  hits: { title: string; url: string; reward: string }[];
+  legacy_report: string;
+  issue: string;
+  demo?: boolean;
+}
+
+export function budgetSeconds(value: string, unitSeconds: number): number | null {
+  if (!/^\d+(?:[.,]\d+)?$/.test(value.trim())) return null;
+  const seconds = Math.round(Number(value.trim().replace(",", ".")) * unitSeconds);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
+/** The browser preview accepts numeric durations. The desktop model also interprets spoken wording. */
+export function previewBudget(text: string): number | null {
+  const units = /(-?\d+(?:[.,]\d+)?)\s*(sekunden?|sek|minuten?|min|stunden?|std|tagen?|tag|wochen?|[smhw])(?!\p{L})/giu;
+  let total = 0;
+  let end = 0;
+  for (const part of text.matchAll(units)) {
+    if (end && !/^\s*(und|,)?\s*$/i.test(text.slice(end, part.index))) return null;
+    const unit = part[2].toLowerCase();
+    const factor = unit.startsWith("w") ? 604800 : unit.startsWith("t") ? 86400 :
+      unit.startsWith("st") || unit === "h" ? 3600 : unit.startsWith("m") ? 60 : 1;
+    const seconds = budgetSeconds(part[1], factor);
+    if (seconds === null) return null;
+    total += seconds;
+    end = part.index + part[0].length;
+  }
+  return total > 0 && Number.isSafeInteger(total) ? total : null;
+}
+
+export function durationText(seconds: number): string {
+  const parts: string[] = [];
+  for (const [unit, label] of [[86400, "T"], [3600, "Std."], [60, "Min."], [1, "Sek."]] as const) {
+    const count = Math.floor(seconds / unit);
+    if (count > 0) parts.push(`${count} ${label}`);
+    seconds %= unit;
+  }
+  return parts.join(" ") || "0 Sek.";
+}

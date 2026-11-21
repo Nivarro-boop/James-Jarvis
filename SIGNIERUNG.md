@@ -1,6 +1,6 @@
 # Windows-Installer signieren
 
-Der Release-Workflow kann sowohl die Jarvis-Anwendung als auch ihren Installer signieren. Ohne eingerichtete Zugangsdaten erstellt er einen **unsignierten Test-Installer**. Smart App Control kann unbekannte, unsignierte Programme blockieren.
+Der Release-Workflow kann sowohl die James-Anwendung als auch ihren Installer signieren. Ohne eingerichtete Zugangsdaten erstellt er einen **unsignierten Test-Installer**. Smart App Control kann unbekannte, unsignierte Programme blockieren.
 
 Eine gÃ¼ltige Signatur bestÃ¤tigt Herausgeber und unverÃ¤nderten Inhalt. Sie garantiert nicht, dass SmartScreen bei einer neuen Datei keine Warnung zeigt: DafÃ¼r berÃ¼cksichtigt Windows auch den Ruf der Datei und des Herausgebers. Laut Microsoft erhalten auch EV-Zertifikate keinen automatischen Vertrauensvorschuss mehr. [Microsoft: SmartScreen-Reputation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
 
@@ -25,6 +25,6 @@ Der Workflow baut zuerst `jarvis.exe`, signiert die App, packt sie ohne nachtrÃ
 
 ## Build ausfÃ¼hren
 
-Unter **Actions â†’ Release â†’ Run workflow** den gewÃ¼nschten Zweig auswÃ¤hlen. Der Installer erscheint nach einem erfolgreichen Lauf als Workflow-Artefakt `Jarvis-Setup`. Ein `vâ€¦`-Tag erstellt zusÃ¤tzlich ein GitHub-Release; ein manuell gestarteter Lauf verÃ¶ffentlicht kein Release.
+Unter **Actions â†’ Release â†’ Run workflow** den gewÃ¼nschten Zweig auswÃ¤hlen. Der Installer erscheint nach einem erfolgreichen Lauf als Workflow-Artefakt `James-Setup`. Ein `vâ€¦`-Tag erstellt zusÃ¤tzlich ein GitHub-Release; ein manuell gestarteter Lauf verÃ¶ffentlicht kein Release.
 
 Vor der Weitergabe sollten Installation und Start auf einem passenden Windows-Rechner geprÃ¼ft werden. Ein Cloud-Build allein bestÃ¤tigt weder die Anmeldung bei einem KI-Anbieter noch die FunktionsfÃ¤higkeit auf jedem ZielgerÃ¤t.

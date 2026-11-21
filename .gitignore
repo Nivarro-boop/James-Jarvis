@@ -1,6 +1,7 @@
 node_modules/
 dist/
 public/voice/
+public/whisper/
 src-tauri/target/
 src-tauri/google-client.local.json
 src-tauri/gen/schemas/

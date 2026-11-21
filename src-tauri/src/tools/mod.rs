@@ -2,10 +2,12 @@
 //! Jedes Tool hat Name, Beschreibung, JSON-Schema, Risikostufe und eine run-Funktion.
 
 pub mod basic;
+pub mod earnings;
 pub mod extended;
 pub mod google_more;
 pub mod google_tools;
 pub mod memory;
+pub mod paid_work;
 pub mod weather;
 pub mod web;
 
@@ -75,6 +77,8 @@ pub trait Tool: Send + Sync {
 
 pub struct Registry {
     tools: Vec<Arc<dyn Tool>>,
+    /// Werkzeuge verbundener Apps; sie ändern sich, wenn der Nutzer Verbindungen anpasst.
+    connectors: Option<Arc<crate::connectors::Hub>>,
 }
 
 impl Registry {
@@ -82,6 +86,9 @@ impl Registry {
     pub fn standard() -> Self {
         let tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(basic::Clock),
+            Arc::new(earnings::Research),
+            Arc::new(paid_work::Plan),
+            Arc::new(paid_work::PayoutOptions),
             Arc::new(basic::AddNote),
             Arc::new(basic::ListNotes),
             Arc::new(basic::Calc),
@@ -95,6 +102,7 @@ impl Registry {
             Arc::new(extended::MusicSearch),
             Arc::new(extended::MediaControl),
             Arc::new(extended::AddTask),
+            Arc::new(extended::AddTaskList),
             Arc::new(extended::ListTasks),
             Arc::new(extended::CompleteTask),
             Arc::new(extended::AddIncome),
@@ -113,11 +121,23 @@ impl Registry {
             Arc::new(google_tools::SendMail),
             Arc::new(google_tools::CreateEvent),
         ];
-        Self { tools }
+        Self {
+            tools,
+            connectors: None,
+        }
+    }
+
+    pub fn with_connectors(mut self, hub: Arc<crate::connectors::Hub>) -> Self {
+        self.connectors = Some(hub);
+        self
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools.iter().find(|t| t.name() == name).cloned()
+        self.tools
+            .iter()
+            .find(|t| t.name() == name)
+            .cloned()
+            .or_else(|| self.connectors.as_ref().and_then(|hub| hub.get(name)))
     }
 
     /// Schemas zum Anbieten an das Modell.
@@ -126,7 +146,8 @@ impl Registry {
     }
 
     pub fn specs_for(&self, permissions: &crate::security::ToolPermissions) -> Vec<ToolSpec> {
-        self.tools
+        let mut specs: Vec<ToolSpec> = self
+            .tools
             .iter()
             .filter(|t| permissions.allows(t.name()))
             .map(|t| ToolSpec {
@@ -134,7 +155,11 @@ impl Registry {
                 description: t.description().to_string(),
                 parameters: t.parameters(),
             })
-            .collect()
+            .collect();
+        if let Some(hub) = self.connectors.as_ref().filter(|_| permissions.connectors) {
+            specs.extend(hub.specs());
+        }
+        specs
     }
 }
 

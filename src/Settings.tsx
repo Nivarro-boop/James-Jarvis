@@ -1,29 +1,173 @@
+import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
-import { getBackend, type MemoryEntry } from "./backend";
+import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
 import { setupProblems, verifyAndSaveKey } from "./setupLogic";
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
-import { piperDownload, piperRemove, piperStored, piperSynthesize, piperVoice } from "./piperVoice";
+import { localVoiceLabel, localVoiceRemove, localVoiceStored, localVoiceSynthesize } from "./localTts";
 import { permissionGroups, permissionsFrom } from "./security";
-import { useStore } from "./store";
+import { prepareLocalVoice, useStore } from "./store";
+import { VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
+import { loadLocalStt } from "./localStt";
+import { AudioLines, Check, Plug, Trash2, X } from "lucide-react";
+import { BrandMark } from "./Navigation";
 
-type Props = { settings: any; onSaved: (settings: any) => void; onClose: () => void };
-type Section = "account" | "voice" | "desktop" | "services" | "security" | "review";
+export type SettingsSection = "general" | "voice" | "connections" | "privacy" | "desktop";
+type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
-const defaults = { ollama: "qwen2.5:7b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
+/** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
+const DEFAULT_LOCAL_MODEL = { lmstudio: "qwen/qwen3.5-4b", ollama: "qwen3.5:4b" };
+const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
+const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
   openai: "https://platform.openai.com/api-keys",
   anthropic: "https://platform.claude.com/settings/keys",
   gemini: "https://aistudio.google.com/app/apikey",
 };
+const SECTIONS: [SettingsSection, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["connections", "Verbindungen"], ["privacy", "Datenschutz"], ["desktop", "Desktop"]];
+const TEST_TEXT = "Hallo, ich bin James. Wie kann ich dir heute helfen?";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function Settings({ settings, onSaved, onClose }: Props) {
-  const dialog = useRef<HTMLElement>(null);
+/** Vorlagen für häufige Verbindungen. Alles bleibt danach änderbar. */
+const PRESETS = [
+  { id: "custom_http", label: "Eigener Server (Adresse)", kind: "http", name: "", url: "https://", command: "", args: "", hint: "Adresse eines MCP-Servers mit Streamable HTTP, zum Beispiel aus Zapier, Make oder deinem eigenen Dienst." },
+  { id: "custom_stdio", label: "Programm auf diesem PC", kind: "stdio", name: "", url: "", command: "npx", args: "-y\n", hint: "Startet einen MCP-Server auf diesem PC. Ein Argument pro Zeile." },
+  { id: "files", label: "Dateien in einem Ordner", kind: "stdio", name: "Dateien", url: "", command: "npx", args: "-y\n@modelcontextprotocol/server-filesystem\nC:\\Users\\Name\\Documents", hint: "Lesen und Schreiben nur im angegebenen Ordner. Benötigt Node.js. Passe den Ordner in der letzten Zeile an." },
+  { id: "github", label: "GitHub", kind: "http", name: "GitHub", url: "https://api.githubcopilot.com/mcp/", command: "", args: "", hint: "Trage ein persönliches GitHub-Token als Zugangsschlüssel ein." },
+] as const;
+
+/** Kennung aus dem Namen: Kleinbuchstaben und Ziffern, eindeutig. */
+function connectorId(name: string, taken: string[]): string {
+  const base = name.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss").replace(/[^a-z0-9]/g, "").slice(0, 16) || "app";
+  let id = base;
+  for (let i = 2; taken.includes(id); i++) id = `${base}${i}`;
+  return id;
+}
+
+function Connections({ connected, act, working }: { connected: Record<string, boolean>; act: (action: () => Promise<void>, success: string) => Promise<void>; working: boolean }) {
+  const saved: Connector[] = useStore(s => s.settings.connectors ?? []);
+  const [status, setStatus] = useState<ConnectorStatus[] | null>(null);
+  const [preset, setPreset] = useState<string>("");
+  const [form, setForm] = useState({ name: "", kind: "http" as "http" | "stdio", url: "", command: "", args: "", token: "" });
+  const [found, setFound] = useState<string[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [tokens, setTokens] = useState<Record<string, string>>({});
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    dialog.current?.focus();
-    return () => previous?.focus();
+    let current = true;
+    void getBackend().then(b => b.refreshConnectors()).then(list => { if (current) setStatus(list); }).catch(() => {});
+    return () => { current = false; };
+  }, []);
+  const choose = (id: string) => {
+    const template = PRESETS.find(p => p.id === id);
+    setPreset(id);
+    setFound(null);
+    setError("");
+    if (template) setForm({ name: template.name, kind: template.kind, url: template.url, command: template.command, args: template.args, token: "" });
+  };
+  const draft = (): Connector => ({
+    id: connectorId(form.name, saved.map(c => c.id)), name: form.name.trim(), kind: form.kind,
+    command: form.kind === "stdio" ? form.command.trim() : "", args: form.kind === "stdio" ? form.args.split("\n").map(a => a.trim()).filter(Boolean) : [],
+    url: form.kind === "http" ? form.url.trim() : "", enabled: true,
+  });
+  // Speichert sofort, ohne die anderen offenen Einstellungen zu übernehmen.
+  const store = async (connectors: Connector[]) => {
+    const backend = await getBackend();
+    const current = useStore.getState().settings;
+    await backend.saveSettings({ ...current, connectors });
+    const boot = await backend.bootstrap();
+    useStore.getState().updateSettings(boot.settings ?? { ...current, connectors });
+  };
+  const refresh = async () => setStatus(await (await getBackend()).refreshConnectors());
+  const run = async (task: () => Promise<void>) => {
+    setBusy(true); setError("");
+    try { await task(); } catch (e) { setError(messageOf(e)); } finally { setBusy(false); }
+  };
+  const check = () => run(async () => {
+    setFound(null);
+    if (!form.name.trim()) throw new Error("Bitte gib der Verbindung einen Namen.");
+    setFound(await (await getBackend()).checkConnector(draft(), form.token));
+  });
+  const add = () => run(async () => {
+    if (!form.name.trim()) throw new Error("Bitte gib der Verbindung einen Namen.");
+    const connector = draft();
+    await store([...saved, connector]);
+    if (form.token.trim()) await (await getBackend()).setSecret(`connector_${connector.id}_token`, form.token.trim());
+    setPreset(""); setFound(null);
+    await refresh();
+  });
+  const toggle = (id: string, enabled: boolean) => run(async () => { await store(saved.map(c => c.id === id ? { ...c, enabled } : c)); await refresh(); });
+  const remove = (id: string) => run(async () => {
+    await store(saved.filter(c => c.id !== id));
+    await (await getBackend()).setSecret(`connector_${id}_token`, "").catch(() => {});
+    await refresh();
+  });
+  const saveToken = (id: string) => run(async () => {
+    await (await getBackend()).setSecret(`connector_${id}_token`, (tokens[id] ?? "").trim());
+    setTokens(old => ({ ...old, [id]: "" }));
+    await refresh();
+  });
+  const template = PRESETS.find(p => p.id === preset);
+  return <>
+    <h3>Verbindungen</h3>
+    <p>Verbinde James mit anderen Apps, ähnlich wie Apps in ChatGPT. James nutzt dafür das offene Model Context Protocol (MCP). Jeder Aufruf einer verbundenen App braucht deine Freigabe.</p>
+    <div className="setting-card"><h4>Google <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4>
+      <p>Gmail, Kalender, Drive, Google-Aufgaben und Kontakte. Lesen braucht eine Rückfrage; Senden und Erstellen musst du zusätzlich unter Datenschutz freischalten.</p>
+      {!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button>
+        : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}
+    </div>
+    {saved.length > 0 && <ul className="connector-list" aria-label="Verbundene Apps">
+      {saved.map(c => {
+        const state = status?.find(s => s.id === c.id);
+        return <li key={c.id} className="setting-card">
+          <h4><Plug /> {c.name} <span className={`connection${state && !state.ok && c.enabled ? " bad" : ""}`}>
+            {!c.enabled ? "Aus" : !state ? "Wird geprüft …" : state.ok ? `${state.tools.length} Werkzeuge` : "Fehler"}</span></h4>
+          <p className="muted">{c.kind === "http" ? c.url : [c.command, ...c.args].join(" ")}</p>
+          {state && !state.ok && c.enabled && <p className="settings-error">{state.error}</p>}
+          {state?.ok && state.tools.length > 0 && <details><summary>Werkzeuge anzeigen</summary><p>{state.tools.join(", ")}</p></details>}
+          {c.kind === "http" && <label>Zugangsschlüssel {state?.has_token ? "(gespeichert)" : "(optional)"}<input type="password" autoComplete="off" value={tokens[c.id] ?? ""}
+            onChange={e => setTokens(old => ({ ...old, [c.id]: e.target.value }))} placeholder={state?.has_token ? "Zum Ersetzen eingeben" : "Token oder API-Schlüssel"} /></label>}
+          <div className="setting-actions">
+            {c.kind === "http" && <button type="button" disabled={busy || !(tokens[c.id] ?? "").trim()} onClick={() => void saveToken(c.id)}>Schlüssel speichern</button>}
+            <button type="button" disabled={busy} onClick={() => void toggle(c.id, !c.enabled)}>{c.enabled ? "Ausschalten" : "Einschalten"}</button>
+            <button type="button" disabled={busy} onClick={() => void remove(c.id)}><Trash2 /> Entfernen</button>
+          </div>
+        </li>;
+      })}
+    </ul>}
+    <div className="setting-card"><h4>App hinzufügen</h4>
+      <label>Vorlage<select value={preset} onChange={e => choose(e.target.value)}>
+        <option value="">Vorlage auswählen …</option>
+        {PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+      </select></label>
+      {template && <>
+        <p>{template.hint}</p>
+        <label>Name<input value={form.name} maxLength={60} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="z. B. Notizen-App" /></label>
+        {form.kind === "http" ? <>
+          <label>Adresse<input value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} placeholder="https://…/mcp" /></label>
+          <label>Zugangsschlüssel (optional)<input type="password" autoComplete="off" value={form.token} onChange={e => setForm({ ...form, token: e.target.value })} /></label>
+        </> : <>
+          <label>Befehl<input value={form.command} onChange={e => setForm({ ...form, command: e.target.value })} placeholder="npx" /></label>
+          <label>Argumente (eines pro Zeile)<textarea rows={4} value={form.args} onChange={e => setForm({ ...form, args: e.target.value })} /></label>
+          <p className="muted">Das Programm läuft mit deinen Windows-Rechten. Füge nur Server hinzu, denen du vertraust.</p>
+        </>}
+        <div className="setting-actions">
+          <button type="button" disabled={busy || !isDesktop} onClick={() => void check()}>{busy ? "Bitte warten …" : "Verbindung testen"}</button>
+          <button type="button" className="primary" disabled={busy || !form.name.trim()} onClick={() => void add()}>Hinzufügen</button>
+        </div>
+        {found && <p className="settings-notice">Verbunden · {found.length} Werkzeuge{found.length ? `: ${found.slice(0, 12).join(", ")}${found.length > 12 ? " …" : ""}` : ""}</p>}
+      </>}
+      {error && <p className="settings-error" role="alert">{error}</p>}
+    </div>
+  </>;
+}
+
+export function Settings({ initialSection = "general", settings, onSaved, onClose }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
   }, []);
   const onboarding = !settings.setup_done;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -34,18 +178,23 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     speechSynthesis.addEventListener("voiceschanged", refreshVoices);
     return () => { speechSynthesis.removeEventListener("voiceschanged", refreshVoices); speechSynthesis.cancel(); };
   }, []);
-  const [draft, setDraft] = useState({ ...settings, tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
-  const [section, setSection] = useState<Section>("account");
-  const [showProviders, setShowProviders] = useState(!onboarding || settings.provider !== "chatgpt");
+  // Bei der Einrichtung gilt die neue Standardstimme, auch wenn noch die frühere Voreinstellung gespeichert ist.
+  const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "martin" } : {}), tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
+  const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
+  const [showProviders, setShowProviders] = useState(!onboarding || !["chatgpt", "lmstudio"].includes(settings.provider));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [connected, setConnected] = useState<Record<string, boolean>>(useStore.getState().secrets);
+  // Lokaler Modellserver: wird beim Auswählen selbst gesucht, ohne Port-Eingabe.
+  const [localScan, setLocalScan] = useState<{ provider: string; status: "loading" | "downloading" | "ready" | "error"; models: string[]; message: string } | null>(null);
+  const autoDownloaded = useRef(new Set<string>());
+  const scanGeneration = useRef(0);
   const [models, setModels] = useState<Model[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
   // Lokale Stimme: null = wird geprüft, sonst ob das Modell auf dem Rechner liegt.
   const [piperReady, setPiperReady] = useState<boolean | null>(null);
-  const [piperProgress, setPiperProgress] = useState<number | null>(null);
+  const download = useStore(s => s.voiceDownload);
   const testAudio = useRef<HTMLAudioElement | null>(null);
   const previewGeneration = useRef(0);
   // Gedächtnis: null = noch nicht geladen.
@@ -66,15 +215,8 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     try { await action(); await refresh(); setNotice(success); } catch (e) { await refresh().catch(() => {}); setError(messageOf(e)); } finally { setWorking(false); }
   };
   const finishChatgptLogin = async () => {
-    const list = await loadModels();
-    if (!onboarding) return;
-    const model = list.find(m => m.slug === draft.models.chatgpt) ?? list[0];
-    const next = { ...draft, provider: "chatgpt", models: { ...draft.models, chatgpt: model.slug }, setup_done: true };
-    if (Object.values(keys).some(key => key.trim()) || setupProblems(next, { ...connected, chatgpt: true }, keys).length) return;
-    const backend = await getBackend();
-    await backend.saveSettings(next);
-    const boot = await refresh();
-    onSaved(boot.settings ?? next);
+    await loadModels();
+    if (onboarding) setSection("voice");
   };
   const setKey = async (provider: string, remove = false) => act(async () => {
     const value = remove ? "" : (keys[provider] ?? "").trim();
@@ -82,21 +224,28 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     if (remove) await b.setSecret(`${provider}_api_key`, "");
     else await verifyAndSaveKey(b, provider, value);
     setKeys(old => ({ ...old, [provider]: "" }));
-  }, remove ? "Schlüssel entfernt." : "Schlüssel vom Anbieter akzeptiert und gespeichert. Guthaben und Modellzugriff werden beim Chatten geprüft.");
-  const checkStoredKey = (provider: string) => act(async () => {
-    const b = await getBackend();
-    await b.checkApiKey(provider, "");
-  }, "Der Anbieter hat den gespeicherten Schlüssel akzeptiert. Guthaben und Modellzugriff werden beim Chatten geprüft.");
+  }, remove ? "Schlüssel entfernt." : "Schlüssel vom Anbieter akzeptiert und gespeichert.");
   const openKeyPage = async (provider: string) => {
     try { const b = await getBackend(); await b.openUrl(keyPages[provider]); }
     catch { setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."); }
   };
   const problems = setupProblems(draft, connected, keys);
   const save = async () => {
-    if (problems.length) { setError(problems.join(" ")); setSection(onboarding ? "account" : "review"); return; }
+    const accountProblems = setupProblems(draft, connected, keys, false);
+    if (accountProblems.length) {
+      setError(accountProblems.join(" "));
+      setSection("general");
+      return;
+    }
     if (onboarding && draft.provider === "chatgpt" && !models.some(m => m.slug === draft.models.chatgpt)) {
       setError("Bitte lade zuerst die verfügbaren ChatGPT-Modelle erneut.");
-      setSection("account");
+      setSection("general");
+      return;
+    }
+    if (onboarding && section === "general") { setSection("voice"); return; }
+    if (problems.length) {
+      setError(problems.join(" "));
+      setSection("voice");
       return;
     }
     setWorking(true); setError(""); setNotice("");
@@ -109,7 +258,8 @@ export function Settings({ settings, onSaved, onClose }: Props) {
           catch (e) { throw new Error(`${names[provider] ?? provider}: ${messageOf(e)}`); }
         }
       }
-      const next = { ...draft, setup_done: true };
+      // Verbindungen werden im eigenen Bereich sofort gespeichert.
+      const next = { ...draft, connectors: useStore.getState().settings.connectors ?? [], setup_done: true };
       await backend.saveSettings(next);
       const boot = await backend.bootstrap();
       useStore.setState({ secrets: boot.secrets ?? {} });
@@ -131,19 +281,57 @@ export function Settings({ settings, onSaved, onClose }: Props) {
       onSaved(boot.settings ?? next);
     } catch (e) { setError(messageOf(e)); } finally { setWorking(false); }
   };
-  const gender = (draft.voice_gender ?? "") as "" | "female" | "male";
+
+  const choice = voiceChoice(draft);
+  const local = localVoice(draft);
+  const chooseVoice = (id: string) => {
+    const option = VOICE_CHOICES.find(v => v.id === id);
+    if (!option) return;
+    setError(""); setNotice("");
+    setDraft((s: any) => ({ ...s, tts_engine: option.engine, voice_gender: option.gender || s.voice_gender }));
+  };
   useEffect(() => {
-    if (draft.tts_engine !== "piper") return;
+    if (local === null) { setPiperReady(null); return; }
     let current = true;
     setPiperReady(null);
-    void piperStored(gender).then((stored) => { if (current) setPiperReady(stored); });
+    void localVoiceStored(local).then((stored) => { if (current) setPiperReady(stored); });
     return () => { current = false; };
-  }, [draft.tts_engine, gender]);
-  const downloadPiper = async () => {
-    setError(""); setNotice(""); setPiperProgress(0);
-    try { await piperDownload(gender, setPiperProgress); setPiperReady(true); setNotice("Stimme geladen."); }
-    catch (e) { setError(`Download der Stimme: ${String(e)}`); }
-    finally { setPiperProgress(null); }
+  }, [local, download === null]);
+  const sttEngine = draft.transcription_model || "local";
+  // Lokale Erkennung: null = nicht geladen, Zahl = Fortschritt, "done" = bereit.
+  const [sttDownload, setSttDownload] = useState<number | "done" | null>(null);
+  const loadStt = async () => {
+    setError("");
+    setSttDownload(0);
+    try { await loadLocalStt(part => setSttDownload(old => old === "done" ? old : part)); setSttDownload("done"); }
+    catch (e) { setSttDownload(null); setError(`Lokale Erkennung: ${messageOf(e)}`); }
+  };
+  // Bei der Einrichtung lädt die gewählte Stimme sofort, damit nie die alte Windows-Stimme vorliest.
+  const autoLoaded = useRef(new Set<string>());
+  useEffect(() => {
+    if (!onboarding || section !== "voice" || local === null || piperReady !== false || download !== null || autoLoaded.current.has(local)) return;
+    autoLoaded.current.add(local);
+    void downloadVoice();
+  }, [onboarding, section, local, piperReady, download]);
+  // Qwen-Stimme: null = wird geprüft; qwenBusy = laufender Schritt als Text.
+  const [qwen, setQwen] = useState<VoiceServerStatus | null>(null);
+  const [qwenBusy, setQwenBusy] = useState("");
+  useEffect(() => {
+    if (draft.tts_engine !== "qwen") return;
+    let current = true;
+    void getBackend().then(b => b.voiceServerStatus()).then(s => { if (current) setQwen(s); }).catch(() => {});
+    return () => { current = false; };
+  }, [draft.tts_engine]);
+  const qwenAction = async (label: string, step: (b: Awaited<ReturnType<typeof getBackend>>) => Promise<void>) => {
+    setError(""); setQwenBusy(label);
+    try { const b = await getBackend(); await step(b); setQwen(await b.voiceServerStatus()); setNotice("Qwen-Stimme bereit."); }
+    catch (e) { setError(messageOf(e)); setQwen(await (await getBackend()).voiceServerStatus().catch(() => null)); }
+    finally { setQwenBusy(""); }
+  };
+  const downloadVoice = async () => {
+    setError(""); setNotice("");
+    await prepareLocalVoice(draft, true);
+    if (local !== null && await localVoiceStored(local)) { setPiperReady(true); setNotice("Stimme geladen."); }
   };
   const stopTest = () => {
     previewGeneration.current++;
@@ -156,16 +344,19 @@ export function Settings({ settings, onSaved, onClose }: Props) {
       URL.revokeObjectURL(audio.src);
     }
   };
-  const TEST_TEXT = "Hallo, ich bin Jarvis. So klingt meine Stimme. Heute sind es 7 °C, z. B. um 10:05 Uhr.";
   const testVoice = async () => {
-    stopTest(); setError("");
-    if (draft.tts_engine !== "piper") { speakText(TEST_TEXT, draft.system_voice, true, undefined, gender); return; }
+    stopTest(); stopVoice(); setError("");
+    const gender = (draft.voice_gender ?? "") as "" | "female" | "male";
+    if (local === null && draft.tts_engine !== "openai" && draft.tts_engine !== "qwen") { speakText(TEST_TEXT, draft.system_voice, true, undefined, gender, undefined, draft.speech_rate ?? 1); return; }
     setWorking(true);
     const generation = previewGeneration.current;
     try {
-      const blob = await piperSynthesize(spokenForm(speechText(TEST_TEXT)), gender);
+      const blob = draft.tts_engine === "qwen" ? base64ToBlob(await (await getBackend()).voiceServerSpeak(spokenForm(speechText(TEST_TEXT)), gender), "audio/wav")
+        : local !== null ? await localVoiceSynthesize(spokenForm(speechText(TEST_TEXT)), local)
+        : base64ToBlob(await (await getBackend()).previewVoice(draft.openai_voice ?? "", gender), "audio/mpeg");
       if (generation !== previewGeneration.current) return;
       const audio = new Audio(URL.createObjectURL(blob));
+      audio.playbackRate = draft.speech_rate ?? 1;
       testAudio.current = audio;
       audio.onended = () => {
         if (testAudio.current === audio) {
@@ -177,13 +368,13 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     } catch (e) {
       if (generation === previewGeneration.current) {
         stopTest();
-        setError(`Lokale Stimme: ${String(e)}`);
+        setError(`Stimmprobe: ${messageOf(e)}`);
       }
     } finally { setWorking(false); }
   };
-  useEffect(() => stopTest, []);
+  useEffect(() => stopTest, [section, draft.tts_engine, draft.voice_gender, draft.openai_voice, draft.system_voice, draft.speech_rate]);
   useEffect(() => {
-    if (section !== "security") return;
+    if (section !== "privacy") return;
     let current = true;
     void getBackend().then((b) => b.listMemory()).then((list) => { if (current) setMemory(list); }).catch((e) => { if (current) setError(String(e)); });
     return () => { current = false; };
@@ -197,53 +388,164 @@ export function Settings({ settings, onSaved, onClose }: Props) {
     } catch (e) { setError(String(e)); }
   };
   const selected = draft.provider as string;
-  return <div className="settings-backdrop"><section ref={dialog} tabIndex={-1} className="settings" onKeyDown={e => {
-    if (e.key === "Escape" && !onboarding && !working) { e.stopPropagation(); onClose(); }
-    if (e.key !== "Tab") return;
-    const items = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]') ?? []).filter(el => el.getClientRects().length);
-    const first = items[0], last = items[items.length - 1];
-    if (!first) { e.preventDefault(); return; }
-    if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog.current)) { e.preventDefault(); first.focus(); }
-  }} role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div className="settings-heading"><div><span className="eyebrow">JARVIS · KONFIGURATION</span><h2 id="settings-title">{settings.setup_done ? "Einstellungen" : "Willkommen bei Jarvis"}</h2></div>{settings.setup_done && <button disabled={working} onClick={onClose} aria-label="Schließen">×</button>}</div>
-    {onboarding && <p className="settings-intro">Melde dich mit deinem ChatGPT-Konto an und leg los. Weitere Einstellungen kannst du später ändern.</p>}
-    {!onboarding && <nav className="settings-nav" aria-label="Einstellungsbereiche">
-      {([ ["account", "Anbieter"], ["voice", "Sprache"], ["desktop", "Desktop"], ["services", "Dienste"], ["security", "Sicherheit"], ["review", "Prüfen"] ] as [Section, string][]).map(([id, label]) => <button key={id} type="button" disabled={working} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
+  const isLocal = selected === "ollama" || selected === "lmstudio";
+  const scanLocal = async (provider: string, download = false) => {
+    const generation = ++scanGeneration.current;
+    const standard = DEFAULT_LOCAL_MODEL[provider as keyof typeof DEFAULT_LOCAL_MODEL];
+    setLocalScan({ provider, status: "loading", models: [], message: "" });
+    try {
+      const backend = await getBackend();
+      let { port, models: found } = await backend.localModels(provider);
+      // Fehlt das Standardmodell, lädt James es selbst: bei der Einrichtung sofort, sonst auf Knopfdruck.
+      if (!found.includes(standard) && (download || (onboarding && !autoDownloaded.current.has(provider)))) {
+        autoDownloaded.current.add(provider);
+        if (generation !== scanGeneration.current) return;
+        setLocalScan({ provider, status: "downloading", models: [], message: "" });
+        await backend.localDownload(provider, standard);
+        ({ port, models: found } = await backend.localModels(provider));
+      }
+      if (generation !== scanGeneration.current) return;
+      setLocalScan({ provider, status: "ready", models: found, message: "" });
+      setDraft((s: any) => ({
+        ...s,
+        ...(provider === "lmstudio" ? { lmstudio_port: port } : {}),
+        models: { ...s.models, [provider]: found.includes(s.models[provider]) ? s.models[provider] : found.includes(standard) ? standard : found[0] ?? "" },
+      }));
+    } catch (e) {
+      if (generation === scanGeneration.current) setLocalScan({ provider, status: "error", models: [], message: messageOf(e) });
+    }
+  };
+  useEffect(() => {
+    if (section === "general" && isLocal) void scanLocal(selected);
+    else scanGeneration.current++;
+  }, [selected, section]);
+  const scan = localScan?.provider === selected ? localScan : null;
+  const voiceCanTest = draft.tts_engine === "qwen" ? !!qwen?.installed : local !== null ? !!piperReady : draft.tts_engine === "openai" ? !!connected.openai : voices.length > 0;
+  return <dialog ref={dialog} className={onboarding ? "settings setup-dialog" : "settings preferences"}
+    aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
+    <div className="settings-heading"><div className="dialog-title">{onboarding && <BrandMark />}
+      <h2 id="settings-title">{onboarding ? "Willkommen bei James" : "Einstellungen"}</h2></div>
+      {!onboarding && <button type="button" className="icon-btn" disabled={working} onClick={onClose} aria-label="Schließen"><X /></button>}
+    </div>
+    {onboarding ? <ol className="setup-steps" aria-label="Einrichtung">
+      <li aria-current={section === "general" ? "step" : undefined}>{section === "voice" ? <Check /> : <span>1</span>} KI-Anbieter</li>
+      <li aria-current={section === "voice" ? "step" : undefined}><span>2</span> Stimme</li>
+    </ol> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
+      {SECTIONS.map(([id, label]) => <button key={id} type="button" disabled={working} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
     </nav>}
-    <fieldset className="settings-content" disabled={working}>
-    {section === "account" && <>
-      {!onboarding && <><h3>Dein Assistent</h3><div className="settings-grid"><label>Dein Name<input value={draft.user_name ?? ""} onChange={e => update("user_name", e.target.value)} placeholder="Wie soll Jarvis dich nennen?" /></label><label>Heimatstadt<input value={draft.city ?? ""} onChange={e => update("city", e.target.value)} placeholder="Für das Wetter" /></label></div></>}
+    <div key={section} className="settings-scroll"><fieldset className="settings-content" disabled={working}>
+    {section === "general" && <>
+      {!onboarding && <div className="settings-grid"><label>Dein Name<input value={draft.user_name ?? ""} onChange={e => update("user_name", e.target.value)} placeholder="Wie soll James dich nennen?" /></label><label>Heimatstadt<input value={draft.city ?? ""} onChange={e => update("city", e.target.value)} placeholder="Für das Wetter" /></label></div>}
       {onboarding && <button type="button" className="link-btn provider-toggle" disabled={working} aria-expanded={showProviders} onClick={() => setShowProviders(!showProviders)}>{showProviders ? "Anbieterauswahl ausblenden" : "Anderen Anbieter auswählen"}</button>}
-      {showProviders && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
-      {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Ein berechtigter ChatGPT-Plan ist erforderlich; das Modell wählt Jarvis automatisch.</p><div className="setting-actions">
-        {!connected.chatgpt && <button className="primary" disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectChatgpt(); await finishChatgptLogin(); }, "ChatGPT verbunden. Du kannst Jarvis jetzt starten.")}>{working ? "Warte auf Anmeldung …" : "Mit ChatGPT verbinden"}</button>}
-        {connected.chatgpt && <><button disabled={working} onClick={() => void act(finishChatgptLogin, "ChatGPT-Modelle aktualisiert.")}>Verbindung erneut prüfen</button><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectChatgpt(); setModels([]); }, "Abgemeldet.")}>Abmelden</button></>}
+      {showProviders && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
+      {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Ein berechtigter ChatGPT-Plan ist erforderlich.</p><div className="setting-actions">
+        {!connected.chatgpt && <button className="primary" disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectChatgpt(); await finishChatgptLogin(); }, "ChatGPT verbunden.")}>{working ? "Warte auf Anmeldung …" : "Mit ChatGPT verbinden"}</button>}
+        {connected.chatgpt && <><button disabled={working} onClick={() => void act(finishChatgptLogin, "ChatGPT-Modelle aktualisiert.")}>Verbindung prüfen</button><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectChatgpt(); setModels([]); }, "Abgemeldet.")}>Abmelden</button></>}
       </div>
-      {connected.chatgpt && models.length > 0 && <p className="settings-notice">Verbunden. Das Modell {models.find(m => m.slug === draft.models.chatgpt)?.display_name || draft.models.chatgpt} ist ausgewählt.</p>}
-      {connected.chatgpt && !onboarding && models.length > 0 && <label>ChatGPT-Modell<select value={draft.models.chatgpt ?? ""} onChange={e => update("models", { ...draft.models, chatgpt: e.target.value })}>{models.map(m => <option key={m.slug} value={m.slug}>{m.display_name || m.slug}</option>)}</select></label>}</div>}
+      {connected.chatgpt && models.length > 0 && <label>ChatGPT-Modell<select value={draft.models.chatgpt ?? ""} onChange={e => update("models", { ...draft.models, chatgpt: e.target.value })}>{models.map(m => <option key={m.slug} value={m.slug}>{m.display_name || m.slug}</option>)}</select></label>}</div>}
       {selected in names && <div className="setting-card"><h4>{names[selected]} verbinden <span className="connection">{connected[selected] ? "Schlüssel gespeichert" : "Schlüssel benötigt"}</span></h4>
-        <p>1. Öffne die Seite des Anbieters, melde dich an und erstelle einen API-Schlüssel.</p><p>2. Kopiere den Schlüssel, füge ihn unten ein und klicke auf „Prüfen und speichern“.</p>
-        <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage(selected)}>Schlüsselseite öffnen ↗</button></div>
-        <label>API-Schlüssel<input type="password" autoComplete="off" value={keys[selected] ?? ""} onChange={e => setKeys({ ...keys, [selected]: e.target.value })} placeholder={connected[selected] ? "Gespeichert – hier nur zum Ersetzen eingeben" : "Schlüssel hier einfügen"} /></label>
-        <div className="setting-actions"><button disabled={working} onClick={() => void setKey(selected)}>Prüfen und speichern</button>{connected[selected] && <><button disabled={working} onClick={() => void checkStoredKey(selected)}>Gespeicherten Schlüssel prüfen</button><button disabled={working} onClick={() => void setKey(selected, true)}>Entfernen</button></>}</div>
-        <p>Der Test prüft den Zugang zur Modellliste. API-Kosten, Guthaben und Modellzugriff hängen vom Anbieter und deinem Konto ab.</p>
+        <p>Erstelle auf der Seite des Anbieters einen API-Schlüssel und füge ihn hier ein.</p>
+        <label>API-Schlüssel<input type="password" autoComplete="off" value={keys[selected] ?? ""} onChange={e => setKeys({ ...keys, [selected]: e.target.value })} placeholder={connected[selected] ? "Gespeichert – nur zum Ersetzen eingeben" : "Schlüssel hier einfügen"} /></label>
+        <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage(selected)}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys[selected] ?? "").trim()} onClick={() => void setKey(selected)}>Prüfen und speichern</button>{connected[selected] && <button disabled={working} onClick={() => void setKey(selected, true)}>Entfernen</button>}</div>
         <details><summary>Modell ändern</summary><label>Modellname<input value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })} /></label></details>
       </div>}
-      {selected === "ollama" && <div className="setting-card"><h4>Lokales Modell</h4><label>Installiertes Ollama-Modell<input value={draft.models.ollama} onChange={e => update("models", { ...draft.models, ollama: e.target.value })} /></label><p>Jarvis verbindet sich auf diesem PC mit Ollama (Port 11434). Wähle ein installiertes Modell mit Werkzeugunterstützung. Web- und Google-Werkzeuge benötigen weiterhin Internet.</p></div>}
-      {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren der Oberfläche. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
-      {onboarding && <div className="setup-demo"><p>Du möchtest dich noch nicht anmelden? Die Demo funktioniert sofort ohne Konto.</p><button type="button" disabled={working} onClick={() => void quickStart()}>Demo ausprobieren</button></div>}
+      {isLocal && <div className="setting-card local-model">
+        <h4>{onboarding ? "KI auf diesem PC" : selected === "lmstudio" ? "LM Studio" : "Ollama"}{scan?.status === "ready" && <span className="connection">Verbunden</span>}{scan?.status === "error" && <span className="connection bad">Nicht erreichbar</span>}</h4>
+        {onboarding && <p>Kostenlos und privat: James nutzt {selected === "lmstudio" ? "LM Studio" : "Ollama"} und lädt {DEFAULT_LOCAL_LABEL} selbst, falls es fehlt.</p>}
+        {(!scan || scan.status === "loading") && <p className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Suche Modelle …</p>}
+        {scan?.status === "downloading" && <p className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</p>}
+        {scan?.status === "error" && <><p className="local-error" role="alert">{scan.message}</p>
+          <div className="setting-actions"><button type="button" className="primary" disabled={working} onClick={() => void scanLocal(selected)}>Erneut versuchen</button></div></>}
+        {scan?.status === "ready" && <>
+          {scan.models.length > 0 && <label>Modell<select value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })}>{scan.models.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
+          <div className="setting-actions">
+            {!scan.models.includes(DEFAULT_LOCAL_MODEL[selected as keyof typeof DEFAULT_LOCAL_MODEL]) && <button type="button" className={scan.models.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(selected, true)}>{DEFAULT_LOCAL_LABEL} herunterladen</button>}
+            <button type="button" className="link-btn" disabled={working} onClick={() => void scanLocal(selected)}>Liste aktualisieren</button>
+          </div>
+        </>}
+      </div>}
+      {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
+      {onboarding && <div className="setup-demo"><p>Erst einmal ausprobieren? Die Demo braucht kein Konto.</p><button type="button" disabled={working} onClick={() => void quickStart()}>Demo starten</button></div>}
     </>}
-    {section === "voice" && <><h3>Sprache</h3><label className="check"><input type="checkbox" checked={!!draft.speak} onChange={e => update("speak", e.target.checked)} /> Antworten mit der verfügbaren Systemstimme vorlesen</label><label className="check"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mikrofonaufnahme anbieten</label><label className="check"><input type="checkbox" disabled={!draft.mic_enabled} checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> Wake-Word-Modus anbieten</label>
-      <div className="setting-card"><h4>Vorlesestimme</h4><label>Stimme<select value={draft.voice_gender ?? ""} onChange={e => update("voice_gender", e.target.value)}><option value="">Automatisch</option><option value="female">Frau</option><option value="male">Mann</option></select></label><label>Sprachausgabe<select value={draft.tts_engine === "openai" || draft.tts_engine === "piper" ? draft.tts_engine : "system"} onChange={e => update("tts_engine", e.target.value)}><option value="system">Systemstimme (kostenlos, einfach)</option><option value="piper">Neural-Stimme Piper (kostenlos, offline, natürlicher)</option><option value="openai">OpenAI-Stimme (natürlich, kostenpflichtig)</option></select></label>{draft.tts_engine === "openai" && <><label>OpenAI-Stimme<select value={draft.openai_voice ?? ""} onChange={e => update("openai_voice", e.target.value)}><option value="">{draft.voice_gender === "male" ? "Cedar (Standard, Mann)" : "Marin (Standard, Frau)"}</option>{["cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}</select></label><p>Antworttexte werden zum Vorlesen an OpenAI gesendet. Nutzt den OpenAI-Schlüssel unten; ohne Schlüssel liest die Systemstimme. Diese OpenAI-Stimme wird am 06.01.2027 eingestellt. Auswahl nach dem Speichern aktiv.</p></>}{draft.tts_engine === "piper" && <><p>Stimme: <strong>{piperVoice(gender).label}</strong>. Läuft komplett auf deinem Rechner, kein Text wird übertragen. Das Stimmmodell (rund 60 MB) wird einmal von Hugging Face geladen.{gender === "female" && " Für Frauenstimmen gibt es bei Piper nur einfache Qualität; die Männerstimme klingt natürlicher."}</p><div className="setting-actions">{piperReady === false && <button disabled={piperProgress !== null} onClick={() => void downloadPiper()}>{piperProgress !== null ? `Lädt … ${Math.round(piperProgress * 100)} %` : "Stimme herunterladen"}</button>}{piperReady && <><span className="connection">Stimme geladen</span><button disabled={working} onClick={() => void piperRemove(gender).then(() => setPiperReady(false))}>Stimme löschen</button></>}</div>{piperProgress !== null && <progress className="voice-progress" max={1} value={piperProgress} />}</>}<label>Systemstimme<select value={draft.system_voice ?? ""} onChange={e => update("system_voice", e.target.value)}><option value="">Automatisch (beste deutsche Stimme)</option>{voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{/natural|neural|online/i.test(v.name) ? "★ " : ""}{v.name} · {v.lang}{voiceGender(v.name) === "female" ? " · Frau" : voiceGender(v.name) === "male" ? " · Mann" : ""}</option>)}</select></label><div className="setting-actions"><button disabled={working || (draft.tts_engine === "piper" ? !piperReady : !voices.length)} onClick={() => void testVoice()}>Stimme testen</button><button onClick={stopTest}>Vorlesen stoppen</button></div>{!voices.length && <p>Derzeit sind keine Systemstimmen verfügbar.</p>}</div>
-      <div className="setting-card"><h4>Spracherkennung über OpenAI</h4><p>Audio wird zur Transkription an OpenAI gesendet. Wake-Word muss zusätzlich im Hauptfenster gestartet werden und überträgt währenddessen jede Aufnahme, in der etwas zu hören ist; stille Abschnitte bleiben auf dem Gerät. API-Nutzung kann Kosten verursachen.</p><label>Modell<select value={draft.transcription_model ?? "gpt-transcribe"} onChange={e => update("transcription_model", e.target.value)}><option value="gpt-transcribe">GPT Transcribe</option><option value="whisper-1">Whisper API (bis 26.02.2027)</option></select></label><p>Ein ChatGPT-Login ersetzt diesen Schlüssel nicht. Auf der OpenAI-Seite einen API-Schlüssel erstellen und hier einfügen.</p><div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage("openai")}>OpenAI-Schlüsselseite öffnen ↗</button></div><label>OpenAI API-Schlüssel<input type="password" autoComplete="off" value={keys.openai ?? ""} onChange={e => setKeys({ ...keys, openai: e.target.value })} placeholder={connected.openai ? "Schlüssel bereits gespeichert" : "API-Schlüssel eingeben"} /></label><div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai")}>Prüfen und speichern</button>{connected.openai && <><button disabled={working} onClick={() => void checkStoredKey("openai")}>Gespeicherten Schlüssel prüfen</button><button disabled={working} onClick={() => void setKey("openai", true)}>Entfernen</button></>}</div><p>Eine lokale Offline-Whisper-Erkennung ist noch nicht verfügbar.</p></div>
+    {section === "voice" && <>
+      <div className="setting-card"><h4>Vorlesen</h4>
+        <label className="check"><input type="checkbox" checked={draft.speak !== false} onChange={e => update("speak", e.target.checked)} /> Antworten automatisch vorlesen</label>
+        <label>Stimme<select value={choice} disabled={download !== null} onChange={e => chooseVoice(e.target.value)}>
+          {VOICE_CHOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+        </select></label>
+        {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen.</p>}
+        {local !== null && <div className="setting-actions">
+          {download !== null ? <><span className="muted">Lädt … {Math.round(download * 100)} %</span><progress className="voice-progress" max={1} value={download} /></>
+            : piperReady === false ? <button type="button" onClick={() => void downloadVoice()}>Stimme jetzt laden</button>
+            : piperReady ? <><span className="connection">Bereit</span><button type="button" disabled={working} onClick={() => void localVoiceRemove(local).then(() => setPiperReady(false)).catch(e => setError(String(e)))}>Stimme löschen</button></>
+            : <span className="muted">Wird geprüft …</span>}
+        </div>}
+        {draft.tts_engine === "qwen" && <>
+          <p>Qwen3-TTS spricht auf diesem PC mit deiner Grafikkarte; deine Texte verlassen den Rechner nicht. Klingt sehr natürlich, braucht aber pro Satz mehrere Sekunden. Für sofortige Antworten ist Martin besser. Die Einrichtung lädt einmalig rund 8 GB (Python, PyTorch und Modell).</p>
+          <div className="setting-actions">
+            {qwen === null ? <span className="muted">Wird geprüft …</span>
+              : qwenBusy ? <><span className="spinner" aria-hidden="true" /><span className="muted">{qwenBusy}</span></>
+              : !qwen.installed ? <button type="button" className="primary" disabled={working} onClick={() => void qwenAction("Richte ein … das dauert einige Minuten", b => b.voiceServerInstall().then(() => b.voiceServerStart()))}>Qwen-Stimme einrichten</button>
+              : qwen.ready ? <span className="connection">Bereit{qwen.device ? ` · ${qwen.device}` : ""}</span>
+              : <button type="button" disabled={working} onClick={() => void qwenAction("Lädt das Modell …", b => b.voiceServerStart())}>Stimme starten</button>}
+          </div>
+          {qwen?.error && <p className="local-error">{qwen.error}</p>}
+        </>}
+        {draft.tts_engine === "openai" && <p>Die Antworttexte gehen zur Vertonung an OpenAI. Ohne gespeicherten API-Schlüssel spricht die Windows-Stimme.</p>}
+        <label>Sprechtempo · {(draft.speech_rate ?? 1).toLocaleString("de-AT")}×<input type="range" min="0.75" max="1.5" step="0.05" value={draft.speech_rate ?? 1} onChange={e => update("speech_rate", Number(e.target.value))} /></label>
+        <div className="setting-actions"><button disabled={working || !voiceCanTest} onClick={() => void testVoice()}><AudioLines /> Stimme testen</button>
+          <button onClick={stopTest}>Stopp</button></div>
+        {(draft.tts_engine === "system" || draft.tts_engine === "openai") && <details><summary>Weitere Stimmoptionen</summary>
+          {draft.tts_engine === "openai" && <label>OpenAI-Stimme<select value={draft.openai_voice ?? ""} onChange={e => update("openai_voice", e.target.value)}>
+            <option value="">Standard</option>
+            {["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}
+          </select></label>}
+          <label>Windows-Stimme<select value={draft.system_voice ?? ""} onChange={e => update("system_voice", e.target.value)}>
+            <option value="">Automatisch (beste deutsche Stimme)</option>
+            {voices.map(v => <option key={v.voiceURI} value={v.voiceURI}>{/natural|neural|online/i.test(v.name) ? "★ " : ""}{v.name} · {v.lang}{voiceGender(v.name) === "female" ? " · Frau" : voiceGender(v.name) === "male" ? " · Mann" : ""}</option>)}
+          </select></label>
+        </details>}
+      </div>
+      <div className="setting-card"><h4>Spracheingabe</h4>
+        <label className="check"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mikrofon verwenden</label>
+        {draft.mic_enabled && <>
+          <label>Erkennung<select value={sttEngine} onChange={e => update("transcription_model", e.target.value)}>
+            <option value="local">Auf diesem PC · kostenlos (Standard)</option>
+            <option value="gpt-transcribe">OpenAI GPT Transcribe · kostenpflichtig</option>
+            <option value="whisper-1">OpenAI Whisper API · kostenpflichtig</option></select></label>
+          {sttEngine === "local" ? <>
+            <p>Deine Aufnahme bleibt auf diesem PC. Das Erkennungsmodell wird einmalig von Hugging Face geladen.</p>
+            <div className="setting-actions">{sttDownload === "done" ? <span className="connection">Bereit</span>
+              : sttDownload !== null ? <><span className="muted">Lädt … {Math.round(sttDownload * 100)} %</span><progress className="voice-progress" max={1} value={sttDownload} /></>
+              : <button type="button" disabled={working} onClick={() => void loadStt()}>Erkennung jetzt laden</button>}</div>
+          </> : <>
+            <p>Deine Aufnahme wird von OpenAI in Text umgewandelt. Dafür brauchst du einen OpenAI-API-Schlüssel mit Guthaben; ein ChatGPT-Login genügt nicht.</p>
+            {!connected.openai ? <><label>OpenAI API-Schlüssel<input type="password" autoComplete="off" value={keys.openai ?? ""} onChange={e => setKeys({ ...keys, openai: e.target.value })} placeholder="sk-…" /></label>
+              <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage("openai")}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys.openai ?? "").trim()} onClick={() => void setKey("openai")}>Prüfen und speichern</button></div></>
+              : <p className="settings-notice">OpenAI-Schlüssel gespeichert.</p>}
+          </>}
+          <label>Sprechpause bis zum Senden<select value={draft.speech_pause_ms ?? 1300} onChange={e => update("speech_pause_ms", Number(e.target.value))}>
+            <option value={800}>Kurz · 0,8 Sekunden</option><option value={1300}>Normal · 1,3 Sekunden</option><option value={2000}>Lang · 2 Sekunden</option></select></label>
+          <details><summary>Freihändig und Erkennung</summary>
+            <label className="check"><input type="checkbox" checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> „Hey James“ anbieten</label>
+            {sttEngine !== "local" && <p>Im gestarteten Modus gehen hörbare Aufnahmen zur Erkennung an OpenAI.</p>}
+            <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> Doppelklatschen anbieten</label>
+            <p>James erkennt die Klatscher lokal{sttEngine !== "local" && "; nur die anschließende Aufnahme wird übertragen"}. Beide Modi startest du über „…“ neben dem Eingabefeld.</p>
+            {connected.openai && <div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai", true)}>OpenAI-Schlüssel entfernen</button></div>}
+          </details>
+        </>}
+      </div>
     </>}
-    {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du Jarvis wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> Jarvis bei Windows-Anmeldung starten</label></>}
-    {section === "services" && <><h3>Google-Dienste</h3><div className="setting-card"><h4>Gmail & Kalender <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4><p>Jarvis kann E-Mails suchen und senden, Termine lesen und erstellen, Drive und Docs lesen, Google-Aufgaben verwalten und Kontakte suchen. Abgerufene Inhalte werden an den gewählten KI-Anbieter übermittelt. Abrufen, Senden und Erstellen erfordern deine Bestätigung. Senden und Erstellen müssen zusätzlich unter Sicherheit freigeschaltet sein.</p><p>Wähle dein Google-Konto im Browser und bestätige die gewünschten Berechtigungen.</p>{!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button> : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}</div><p className="muted">Weitere Werkzeuge: Uhr, Wetter, Notizen, Aufgaben, Einnahmen, PC-Status, Wikipedia und Musiksuche. Browseröffnungen und Einnahmen erfordern eine Bestätigung.</p></>}
-    {section === "security" && <><h3>Sicherheit & Daten</h3><p>Du entscheidest, welche Werkzeuge Jarvis verwenden darf. Gesperrte Bereiche werden im Rust-Kern blockiert. Uhr und Rechner bleiben verfügbar.</p><div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div><label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche lokal speichern (Verlauf, Strg+H)</label><p className="muted">Gespeichert werden deine Fragen und die fertigen Antworten, unverschlüsselt in der lokalen Datenbank. Öffnest du ein altes Gespräch, gehen seine Zeilen an den dann gewählten KI-Anbieter.</p><div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß Jarvis dauerhaft über dich. Die Einträge stehen in jeder Anfrage an den KI-Anbieter. Sag „Merk dir, dass …“, um etwas hinzuzufügen; hier kannst du Einträge löschen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div><div className="setting-card"><h4>Was bleibt wo?</h4><p>API-Schlüssel und Login-Tokens werden unter Windows mit DPAPI verschlüsselt. Lokale Notizen, Aufgaben, Einnahmen und das Gedächtnis liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Der Gesprächsverlauf wird für Antworten an den gewählten Anbieter gesendet; Fragen und Antworten liegen zusätzlich in der SQLite-Datei, solange das Speichern eingeschaltet ist.</p><p>Eine Änderung der Tool-Freigaben oder des KI-Anbieters startet ein neues Gespräch, damit alte Werkzeugdaten nicht erneut mitgesendet werden. Bereits an Anbieter übermittelte Daten werden dadurch nicht gelöscht.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Tool-Ergebnis verlangt. Solche Inhalte können irreführende Anweisungen enthalten.</p></div></>}
-    {section === "review" && <><h3>Deine Einrichtung</h3><dl className="setup-summary"><div><dt>Anbieter</dt><dd>{selected === "mock" ? "Demo ohne KI" : selected === "chatgpt" ? "ChatGPT-Plan" : selected === "ollama" ? "Ollama (lokal)" : names[selected]}</dd></div><div><dt>Modell</dt><dd>{selected === "mock" ? "Demo" : draft.models[selected] || "Noch nicht gewählt"}</dd></div><div><dt>Sprache</dt><dd>{draft.mic_enabled ? "Mikrofon aktivierbar" : "Mikrofon aus"} · {draft.speak ? "Vorlesen an" : "Vorlesen aus"}</dd></div><div><dt>Desktop</dt><dd>{draft.hotkey || "Kein Hotkey"} · {draft.autostart ? "Mit Windows starten" : "Manuell starten"}</dd></div><div><dt>Werkzeuge</dt><dd>{permissionGroups.filter(g => draft.tool_permissions[g.key]).map(g => g.label).join(", ") || "Nur Uhr & Rechner"}</dd></div><div><dt>Google</dt><dd>{connected.google ? "Verbunden" : "Optional, nicht verbunden"}</dd></div></dl>{problems.length ? <ul className="setup-problems">{problems.map(p => <li key={p}>{p}</li>)}</ul> : <p className="settings-notice">Alle benötigten Angaben sind vorhanden.</p>}<p className="muted">Die Prüfung kontrolliert die Einrichtung. Neue Schlüssel werden beim Speichern beim Anbieter geprüft. Guthaben und Modellzugriff zeigen sich erst bei einer Anfrage.</p></>}
-    </fieldset>
+    {section === "connections" && <Connections connected={connected} act={act} working={working} />}
+    {section === "privacy" && <><h3>Datenschutz</h3><p>Du entscheidest, welche Werkzeuge James verwenden darf. Gesperrte Bereiche blockiert der Rust-Kern. Uhr und Rechner bleiben verfügbar.</p>
+      <div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div>
+      <label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche lokal speichern (Verlauf, Strg+H)</label>
+      <div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß James dauerhaft über dich. Sag „Merk dir, dass …“, um etwas hinzuzufügen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div>
+      <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
+    </>}
+    {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du James wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label></>}
+    </fieldset></div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
-    <div className="settings-footer"><span className="muted">Anmeldungen und Schlüssel werden auf diesem Windows-Konto geschützt gespeichert.</span><div className="setting-actions"><button className="primary" disabled={working} onClick={() => void save()}>{working ? "Bitte warten …" : onboarding ? "Jarvis starten" : "Einstellungen speichern"}</button></div></div>
-  </section></div>;
+    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}<button className="primary" disabled={working} onClick={() => void save()}>{working ? "Bitte warten …" : onboarding ? (section === "general" ? "Weiter" : "James starten") : "Speichern"}</button></div></div>
+  </dialog>;
 }

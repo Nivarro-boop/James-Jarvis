@@ -13,16 +13,19 @@ pub struct Settings {
     /// chatgpt | anthropic | openai | gemini | mock
     pub provider: String,
     /// Gewähltes Modell je Provider.
+    pub lmstudio_port: u16,
     pub models: HashMap<String, String>,
     /// Denk-Aufwand für Anthropic: low | medium | high
     pub effort: String,
     pub mic_enabled: bool,
+    pub clap_activation: bool,
     pub wake_word: bool,
     /// base | small-q5 | small
     pub stt_model: String,
     /// OpenAI model used for microphone recordings.
     pub transcription_model: String,
-    /// auto | elevenlabs | openai | piper | system
+    pub speech_pause_ms: u16,
+    pub speech_rate: f64,
     pub tts_engine: String,
     pub speak: bool,
     /// Gespräche lokal speichern, damit sie nach einem Neustart weitergehen können.
@@ -40,6 +43,8 @@ pub struct Settings {
     pub chatgpt_client_id: String,
     /// Zufällige Installations-ID für Sign in with ChatGPT (kein Geheimnis).
     pub host_id: String,
+    /// Verbindungen zu anderen Apps (MCP). Zugangsschlüssel liegen im geschützten Speicher.
+    pub connectors: Vec<crate::connectors::Connector>,
 }
 
 impl Default for Settings {
@@ -47,20 +52,26 @@ impl Default for Settings {
         let mut models = HashMap::new();
         models.insert("anthropic".to_string(), "claude-sonnet-5-5".to_string());
         models.insert("openai".to_string(), "gpt-6-luna".to_string());
-        models.insert("ollama".into(), "qwen2.5:7b".into());
+        models.insert("ollama".into(), "qwen3.5:4b".into());
+        models.insert("lmstudio".into(), "qwen/qwen3.5-4b".into());
         models.insert("gemini".to_string(), "gemini-2.5-flash".to_string());
         Self {
             tool_permissions: crate::security::ToolPermissions::default(),
             user_name: String::new(),
             city: String::new(),
-            provider: "chatgpt".into(),
+            provider: "lmstudio".into(),
+            lmstudio_port: 1235,
             models,
             effort: "low".into(),
             mic_enabled: false,
+            clap_activation: true,
             wake_word: false,
             stt_model: "small-q5".into(),
-            transcription_model: "gpt-transcribe".into(),
-            tts_engine: "auto".into(),
+            transcription_model: "local".into(),
+            speech_pause_ms: 1300,
+            speech_rate: 1.0,
+            // Lokale Piper-Stimme: klingt natürlich und sendet keinen Text ins Netz.
+            tts_engine: "martin".into(),
             speak: true,
             save_history: true,
             system_voice: String::new(),
@@ -73,14 +84,23 @@ impl Default for Settings {
             google_client_id: String::new(),
             chatgpt_client_id: String::new(),
             host_id: String::new(),
+            connectors: Vec::new(),
         }
     }
 }
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !["mock", "ollama", "openai", "anthropic", "gemini", "chatgpt"]
-            .contains(&self.provider.as_str())
+        if ![
+            "mock",
+            "ollama",
+            "lmstudio",
+            "openai",
+            "anthropic",
+            "gemini",
+            "chatgpt",
+        ]
+        .contains(&self.provider.as_str())
         {
             anyhow::bail!("Unbekannter KI-Anbieter.");
         }
@@ -94,19 +114,47 @@ impl Settings {
                 anyhow::bail!("{label} ist ungültig oder zu lang.");
             }
         }
-        if self.models.len() > 5
+        if self.lmstudio_port == 0 {
+            anyhow::bail!("Ungültiger Port für den lokalen Modellserver.");
+        }
+        if self.models.len() > 6
             || self.models.iter().any(|(name, model)| {
-                !["ollama", "openai", "anthropic", "gemini", "chatgpt"].contains(&name.as_str())
+                ![
+                    "ollama",
+                    "lmstudio",
+                    "openai",
+                    "anthropic",
+                    "gemini",
+                    "chatgpt",
+                ]
+                .contains(&name.as_str())
                     || model.len() > 200
                     || model.chars().any(char::is_control)
             })
         {
             anyhow::bail!("Ungültige Modellkonfiguration.");
         }
-        if !["gpt-transcribe", "whisper-1"].contains(&self.transcription_model.as_str()) {
+        if !["local", "gpt-transcribe", "whisper-1"].contains(&self.transcription_model.as_str()) {
             anyhow::bail!("Unbekanntes Sprachmodell.");
         }
-        if !["auto", "elevenlabs", "openai", "piper", "system"].contains(&self.tts_engine.as_str())
+        if !(0.75..=1.5).contains(&self.speech_rate) {
+            anyhow::bail!("Ungültiges Sprechtempo.");
+        }
+        if !matches!(self.speech_pause_ms, 800 | 1300 | 2000) {
+            anyhow::bail!("Ungültige Länge der Sprechpause.");
+        }
+        if ![
+            "qwen",
+            "canora",
+            "martin",
+            "piper_hd",
+            "auto",
+            "elevenlabs",
+            "openai",
+            "piper",
+            "system",
+        ]
+        .contains(&self.tts_engine.as_str())
         {
             anyhow::bail!("Unbekannte Sprachausgabe.");
         }
@@ -116,7 +164,8 @@ impl Settings {
         if !crate::tts::valid_voice(&self.openai_voice) {
             anyhow::bail!("Unbekannte OpenAI-Stimme.");
         }
-        if serde_json::to_vec(self)?.len() > 16_000 {
+        crate::connectors::validate(&self.connectors)?;
+        if serde_json::to_vec(self)?.len() > 64_000 {
             anyhow::bail!("Einstellungen sind zu groß.");
         }
         Ok(())
@@ -162,7 +211,9 @@ mod tests {
     fn unknown_or_missing_fields_fall_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"city":"Wien","gibt_es_nicht":1}"#).unwrap();
         assert_eq!(s.city, "Wien");
-        assert_eq!(s.provider, "chatgpt");
+        assert_eq!(s.provider, "lmstudio");
+        assert_eq!(s.model_for("lmstudio"), "qwen/qwen3.5-4b");
+        assert_eq!(s.speech_pause_ms, 1300);
         assert_eq!(s.model_for("anthropic"), "claude-sonnet-5-5");
         assert_eq!(s.model_for("openai"), "gpt-6-luna");
     }
@@ -190,6 +241,7 @@ mod tests {
         let path = dir.join("settings.json");
         let mut s = Settings::default();
         s.user_name = "Test".into();
+        s.speech_pause_ms = 2000;
         save(&path, &s).unwrap();
         assert_eq!(load(&path).unwrap(), s);
         let _ = std::fs::remove_dir_all(dir);

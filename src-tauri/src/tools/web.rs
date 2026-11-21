@@ -1,4 +1,4 @@
-//! Websuche und Webseiten im Hintergrund: Jarvis recherchiert, ohne den Browser zu öffnen.
+//! Websuche und Webseiten im Hintergrund: James recherchiert, ohne den Browser zu öffnen.
 //! Suchen ist frei, das Lesen einer Seite braucht eine Freigabe (die Adresse kann Daten tragen).
 
 use super::{Outcome, Risk, Tool, ToolCtx};
@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 /// Manche Server liefern an unbekannte Clients nichts; die Kennung bleibt trotzdem ehrlich.
-const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Jarvis/0.1";
+const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) James/0.1";
 const MAX_REDIRECTS: usize = 3;
 
 pub struct WebSearch;

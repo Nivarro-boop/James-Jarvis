@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { budgetSeconds, durationText, earningIntent, moneyCents, previewBudget } from "../src/earnings.ts";
+import { readPlannerDrafts, researchKey, writePlannerDraft } from "../src/plannerDrafts.ts";
+
+test("drafts keep partial inputs and original sources across runs and reloads", () => {
+  const entries = new Map();
+  const storage = {
+    get length() { return entries.size; },
+    key: i => [...entries.keys()][i],
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => entries.set(key, value),
+  };
+  const first = researchKey({ started: 12000, generation: 1 });
+  const second = researchKey({ started: 12000, generation: 2 });
+  const manual = researchKey({ started: null });
+  const draft = { minutes: "45,5", currency: "CHF", jobs: [{
+    id: 1, title: "Mein Titel", minutes: "12,", payout: "", cost: "0",
+    hit: { title: "Original", reward: "50 CHF", url: "https://github.com/example/project/issues/1" },
+  }] };
+  const empty = { minutes: "30", currency: "EUR", jobs: [] };
+  writePlannerDraft(storage, first, draft);
+  writePlannerDraft(storage, second, empty);
+  writePlannerDraft(storage, manual, empty);
+  assert.equal(entries.size, 3);
+  assert.deepEqual(readPlannerDrafts(storage), {
+    drafts: { [first]: draft, [second]: empty, [manual]: empty }, unreadable: false,
+  });
+  entries.set([...entries.keys()][1], "broken JSON");
+  writePlannerDraft(storage, manual, { ...empty, jobs: [null] });
+  assert.deepEqual(readPlannerDrafts(storage), { drafts: { [first]: draft }, unreadable: true });
+});
+
+test("custom time budgets accept fractional local units and reject invalid values", () => {
+  assert.equal(budgetSeconds("1,5", 3600), 5400);
+  assert.equal(budgetSeconds("0.5", 604800), 302400);
+  assert.equal(budgetSeconds("1", 1), 1);
+  for (const value of ["", "0", "-5", "1e9", "∞", "1:00", "1,5,0", "9999999999999999999"]) {
+    assert.equal(budgetSeconds(value, 60), null);
+  }
+});
+
+test("the countdown keeps seconds and crosses day boundaries", () => {
+  assert.equal(durationText(0), "0 Sek.");
+  assert.equal(durationText(90061), "1 T 1 Std. 1 Min. 1 Sek.");
+  assert.equal(durationText(5400), "1 Std. 30 Min.");
+});
+
+test("browser preview accepts a budget in the chat command", () => {
+  assert.equal(previewBudget("Verdiene in 1 Stunde und 45 Minuten so viel Geld wie möglich"), 6300);
+  assert.equal(previewBudget("Verdiene 2,5 Tage lang Geld"), 216000);
+  assert.equal(previewBudget("Verdiene Geld"), null);
+  assert.equal(previewBudget("Verdiene Geld für -5 Minuten"), null);
+});
+
+test("two-hour search and withdrawal requests open their respective workflows", () => {
+  const request = "Hol in 2h so viel Geld wie möglich ran";
+  assert.equal(earningIntent(request), "research");
+  assert.equal(previewBudget(request), 7200);
+  assert.equal(earningIntent("Geld ran holen für 90 min"), "research");
+  for (const text of ["Zahl mein Geld aus", "Wie kann ich Geld auszahlen?", "Mein verdientes Geld auszahlen"]) {
+    assert.equal(earningIntent(text), "payout");
+  }
+  assert.equal(earningIntent("Wieviel Geld kostet das?"), null);
+});
+
+test("planner converts entered decimal amounts to exact minor units", () => {
+  assert.equal(moneyCents("0,29"), 29);
+  assert.equal(moneyCents(" 34.5 "), 3450);
+  assert.equal(moneyCents("0"), 0);
+  for (const invalid of ["", "1.234", "-2", "1e6", "1 000", "10000000000.01"]) {
+    assert.equal(moneyCents(invalid), null);
+  }
+});

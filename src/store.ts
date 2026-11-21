@@ -4,19 +4,17 @@ import { create } from "zustand";
 import { getBackend } from "./backend";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
-import { isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { piperSynthesize, piperWarmUp } from "./piperVoice";
-import { speechText, spokenForm } from "./speech";
+import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
+import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp } from "./localTts";
+import { localVoice, speakableEnd, type LocalVoice } from "./voiceChoice";
+import { speechPassages } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
-import type { VoicePhase } from "./voiceLogic";
+import type { CaptureMode, VoicePhase } from "./voiceLogic";
 
 let initPromise: Promise<void> | null = null;
 
-function savedVoiceMode(): boolean {
-  try { return localStorage.getItem("jarvis.voiceMode") === "1"; } catch { return false; }
-}
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options"]);
 
 interface Store {
   ready: boolean;
@@ -24,20 +22,24 @@ interface Store {
   state: string;
   /** Phase der Mikrofonaufnahme; bestimmt mit, was Orb und Statuszeile zeigen. */
   voice: VoicePhase;
+  captureMode: CaptureMode;
   /** Wahr, solange die Systemstimme vorliest. */
   speaking: boolean;
   /** Sichtbares Gespräch, älteste Zeile zuerst. */
   messages: ChatMessage[];
+  /** Wechselt mit dem Gespräch und beendet die aktuelle Aufnahme. */
+  conversationVersion: number;
   activities: Activity[];
   panels: Panel[];
+  focusedPanel: string | null;
+  focusPanel: (id: string | null) => void;
   confirms: Confirm[];
   error: string | null;
   micLevel: number;
-  /** Sprachmodus: kein Textfeld, Orb antippen zum Sprechen, Antworten werden immer vorgelesen. */
-  voiceMode: boolean;
+  /** Fortschritt des Stimm-Downloads (0 bis 1), null ohne Download. */
+  voiceDownload: number | null;
   /** Zähler; jede Änderung startet oder beendet eine Aufnahme (siehe VoiceControl). */
   micToggle: number;
-  setVoiceMode: (on: boolean) => void;
   toggleMic: () => void;
   settings: any;
   secrets: Record<string, boolean>;
@@ -49,18 +51,94 @@ interface Store {
   /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
   openConversation: (id: number) => Promise<void>;
   closePanel: (id: string) => void;
+  showResearch: () => Promise<void>;
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
 }
 
-function stopSpeaking() {
-  stopVoice();
-}
 let voiceErrorShown = false;
 
-/** Lokale Stimme vorladen, sobald feststeht, dass vorgelesen wird. */
-function warmVoice(settings: any, voiceMode: boolean) {
-  if (settings.tts_engine === "piper" && (settings.speak || voiceMode)) piperWarmUp(settings.voice_gender ?? "");
+/** Vorlesen einer wachsenden Antwort: bis zu welchem Zeichen der Runde schon gesprochen wurde. */
+let streamed = { turn: -1, spoken: 0 };
+
+function stopSpeaking() {
+  streamed = { turn: -1, spoken: 0 };
+  stopVoice();
+}
+
+/** Zustand des lokalen Stimmmodells: true = bereit, false = fehlt, null = unbekannt. */
+const localReady = new Map<LocalVoice, boolean>();
+const downloading = new Set<LocalVoice>();
+
+/**
+ * Prüft die lokale Stimme und lädt sie beim ersten Start im Hintergrund herunter.
+ * Bis dahin spricht die Windows-Stimme, ohne Fehlermeldung.
+ */
+export async function prepareLocalVoice(settings: any, force = false): Promise<void> {
+  // Die Qwen-Stimme lädt ihr Modell im Stimm-Server; der startet hier schon im Hintergrund.
+  if (settings.tts_engine === "qwen") {
+    if (settings.speak !== false || force) void getBackend().then(b => b.voiceServerStart()).catch(() => {});
+    return;
+  }
+  const voice = localVoice(settings);
+  if (voice === null || (settings.speak === false && !force) || downloading.has(voice)) return;
+  const stored = await localVoiceStored(voice);
+  localReady.set(voice, stored);
+  if (stored) { localVoiceWarmUp(voice); return; }
+  downloading.add(voice);
+  useStore.setState({ voiceDownload: 0 });
+  try {
+    await localVoiceDownload(voice, part => useStore.setState({ voiceDownload: part }));
+    localReady.set(voice, true);
+    localVoiceWarmUp(voice);
+  } catch (error) {
+    localReady.set(voice, false);
+    useStore.setState({ error: `Die lokale Stimme konnte nicht geladen werden: ${error instanceof Error ? error.message : String(error)} Bis dahin liest die Windows-Stimme vor.` });
+  } finally {
+    downloading.delete(voice);
+    useStore.setState({ voiceDownload: null });
+  }
+}
+
+/** Liest einen Text mit der gewählten Stimme, gleicher Aussprache und gleichem Tempo vor. */
+export function readAnswer(text: string, firstPassage = 280) {
+  const { settings, secrets } = useStore.getState();
+  const voice = localVoice(settings);
+  const local = voice !== null && localReady.get(voice) === true;
+  const cloud = settings.tts_engine === "openai" && secrets.openai;
+  const qwen = settings.tts_engine === "qwen";
+  for (const passage of speechPassages(text, 280, firstPassage)) {
+    queueSpeech(passage, {
+      rate: settings.speech_rate ?? 1,
+      voiceURI: settings.system_voice,
+      gender: settings.voice_gender,
+      // Fällt die Qwen-Stimme aus, spricht Martin weiter statt der Windows-Stimme.
+      synthesize: qwen ? chunk => getBackend().then(b => b.voiceServerSpeak(chunk)).then(data => base64ToBlob(data, "audio/wav"))
+        .catch(async error => { if (await localVoiceStored("martin")) return localVoiceSynthesize(chunk, "martin"); throw error; })
+        : local ? chunk => localVoiceSynthesize(chunk, voice)
+        : cloud ? chunk => getBackend().then(b => b.synthesizeSpeech(chunk)) : undefined,
+      onActivity: syncSpeaking,
+      onError: error => {
+        if (!voiceErrorShown) {
+          voiceErrorShown = true;
+          useStore.setState({ error: `${qwen ? "Qwen-Stimme" : local ? "Lokale Stimme" : "OpenAI-Stimme"}: ${error instanceof Error ? error.message : String(error)} Die Windows-Stimme übernimmt.` });
+        }
+      },
+    });
+  }
+}
+
+/** Liest fertige Sätze schon, während die Antwort noch geschrieben wird. */
+function speakGrowing(turn: number, text: string, final: boolean) {
+  if (streamed.turn !== turn) streamed = { turn, spoken: 0 };
+  const end = final ? text.length : speakableEnd(text, streamed.spoken);
+  // Ganz kurze Stücke warten auf mehr Text, damit die Stimme nicht stockt.
+  if (!final && end - streamed.spoken < 24) return;
+  const part = text.slice(streamed.spoken, end);
+  const first = streamed.spoken === 0;
+  streamed.spoken = end;
+  // Der erste Satz kommt kurz, damit die lokale Stimme schnell anfängt.
+  if (part.trim()) readAnswer(part, first ? 140 : 280);
 }
 
 export const useStore = create<Store>((set, get) => ({
@@ -68,21 +146,19 @@ export const useStore = create<Store>((set, get) => ({
   submitting: false,
   state: "idle",
   voice: "idle",
+  captureMode: "off",
   speaking: false,
   messages: [],
+  conversationVersion: 0,
   activities: [],
   panels: [],
+  focusedPanel: null,
+  focusPanel: (id) => set({ focusedPanel: id }),
   confirms: [],
   error: null,
   micLevel: 0,
-  voiceMode: savedVoiceMode(),
+  voiceDownload: null,
   micToggle: 0,
-  setVoiceMode: (on) => {
-    try { localStorage.setItem("jarvis.voiceMode", on ? "1" : "0"); } catch { /* ohne Speicher bleibt es bei dieser Sitzung */ }
-    if (!on) stopSpeaking();
-    set({ voiceMode: on });
-    warmVoice(get().settings, on);
-  },
   toggleMic: () => {
     const { settings, secrets } = get();
     if (!settings.mic_enabled) { set({ error: "Mikrofon zuerst unter Einstellungen → Sprache aktivieren." }); return; }
@@ -93,13 +169,13 @@ export const useStore = create<Store>((set, get) => ({
   secrets: {},
 
   updateSettings: (settings) => {
-    if (!settings.speak) stopSpeaking();
+    if (settings.speak === false) stopSpeaking();
     if (contextChanged(get().settings, settings)) {
       stopSpeaking();
-      set({ messages: [], activities: [], panels: [], confirms: [] });
+      set({ messages: [], activities: [], panels: [], focusedPanel: null, confirms: [], conversationVersion: get().conversationVersion + 1 });
     }
     set({ settings });
-    warmVoice(settings, get().voiceMode);
+    void prepareLocalVoice(settings);
   },
 
   init: async () => {
@@ -112,7 +188,7 @@ export const useStore = create<Store>((set, get) => ({
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, error: warnings.length ? warnings.join(" ") : null });
-        warmVoice(boot.settings ?? {}, get().voiceMode);
+        void prepareLocalVoice(boot.settings ?? {});
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();
     await initPromise;
@@ -122,7 +198,7 @@ export const useStore = create<Store>((set, get) => ({
     text = text.trim();
     if (!text) return;
     if (!get().ready || get().submitting || get().state === "thinking") {
-      throw new Error("Bitte warte, bis Jarvis bereit ist.");
+      throw new Error("Bitte warte, bis James bereit ist.");
     }
     set({ submitting: true, error: null });
     stopSpeaking();
@@ -138,22 +214,51 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   clearHistory: async () => {
+    if (get().submitting || get().state === "thinking") return;
+    set({ submitting: true });
     try {
       const backend = await getBackend(); await backend.clearHistory();
       stopSpeaking();
-      set({ messages: [], activities: [], panels: [], error: null });
+      set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
     } catch (e) { set({ error: String(e) }); }
+    finally { set({ submitting: false }); }
   },
 
   openConversation: async (id) => {
     if (get().submitting || get().state === "thinking") throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
-    const backend = await getBackend();
-    const lines = await backend.openConversation(id);
-    stopSpeaking();
-    set({ messages: messagesFrom(lines), activities: [], panels: [], error: null });
+    set({ submitting: true });
+    try {
+      const backend = await getBackend();
+      const lines = await backend.openConversation(id);
+      stopSpeaking();
+      set({ messages: messagesFrom(lines), activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
+    } finally { set({ submitting: false }); }
   },
 
-  closePanel: (id) => set({ panels: get().panels.filter((p) => p.id !== id) }),
+  closePanel: (id) => set({
+    panels: get().panels.filter((p) => p.id !== id),
+    focusedPanel: get().focusedPanel === id ? null : get().focusedPanel,
+  }),
+
+  showResearch: async () => {
+    const existing = get().panels.find(p => p.kind === "earning_research");
+    if (existing) {
+      set({
+        panels: [existing, ...get().panels.filter(p => p.id !== existing.id)],
+        focusedPanel: existing.id,
+      });
+      return;
+    }
+    const version = get().conversationVersion;
+    try {
+      const data = await (await getBackend()).research("status");
+      if (version !== get().conversationVersion) return;
+      if (!get().panels.some(p => p.kind === "earning_research")) {
+        apply({ type: "panel", id: "earning_research", kind: "earning_research", title: "Bezahlte Aufträge", data }, set, get);
+      }
+      set({ focusedPanel: "earning_research" });
+    } catch (e) { set({ error: String(e) }); }
+  },
 
   answerConfirm: async (id, approved) => {
     try {
@@ -182,33 +287,32 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       syncSpeaking();
       break;
     case "user_text":
-      set({ messages: appendMessage(get().messages, { role: "user", text: ev.text }) });
+      set({ messages: appendMessage(get().messages, { role: "user", text: ev.text }), focusedPanel: null });
       break;
-    case "assistant_delta":
-      set({ messages: assistantMessage(get().messages, ev.turn, (old) => old + ev.text) });
+    case "assistant_delta": {
+      const messages = assistantMessage(get().messages, ev.turn, (old) => old + ev.text);
+      set({ messages });
+      if (get().settings.speak !== false) speakGrowing(ev.turn, messages[messages.length - 1].text, false);
       break;
+    }
     case "assistant_done":
       set({ messages: assistantMessage(get().messages, ev.turn, () => ev.text) });
       break;
-    case "speak":
-      if (get().settings.speak || get().voiceMode) {
-        const { settings, secrets } = get();
-        const cloud = settings.tts_engine === "openai" && secrets.openai;
-        const local = settings.tts_engine === "piper";
-        const spoken = spokenForm(speechText(ev.text));
-        if (!spoken) break;
-        queueSpeech(ev.text, {
-          voiceURI: settings.system_voice,
-          gender: settings.voice_gender,
-          synthesize: local ? () => piperSynthesize(spoken, settings.voice_gender ?? "")
-            : cloud ? (text) => getBackend().then((b) => b.synthesizeSpeech(text)) : undefined,
-          onActivity: syncSpeaking,
-          onError: (error) => { if (!voiceErrorShown) { voiceErrorShown = true; set({ error: `${local ? "Lokale Stimme" : "OpenAI-Stimme"}: ${String(error)} Systemstimme springt ein.` }); } },
-        });
-      }
+    case "speak": {
+      if (get().settings.speak === false) break;
+      const last = get().messages[get().messages.length - 1];
+      // Die fertige Antwort: nur den noch nicht gesprochenen Rest vorlesen.
+      if (streamed.turn === ev.turn && last?.role === "assistant" && last.turn === ev.turn
+        && last.text.trimEnd().endsWith(ev.text.trim())) speakGrowing(ev.turn, last.text, true);
+      else readAnswer(ev.text);
       break;
+    }
     case "stop_speaking":
       stopSpeaking();
+      break;
+    case "conversation_cleared":
+      stopSpeaking();
+      set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
       break;
     case "activity": {
       const rest = get().activities.filter((a) => a.id !== ev.id);
@@ -218,12 +322,17 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     }
     case "panel": {
       const rest = get().panels.filter((p) => p.id !== ev.id && !(SINGLETON.has(ev.kind) && p.kind === ev.kind));
-      set({ panels: [{ id: ev.id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8) });
+      const id = ev.kind === "earning_research" ? "earning_research" : ev.id;
+      const panels = [{ id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8);
+      // Ein neues Werkzeugergebnis soll auch aus der Großansicht sichtbar sein.
+      set({ panels, focusedPanel: get().focusedPanel === id ? id : null });
       break;
     }
-    case "close_panels":
-      set({ panels: ev.kind ? get().panels.filter((p) => p.kind !== ev.kind) : [] });
+    case "close_panels": {
+      const panels = ev.kind ? get().panels.filter((p) => p.kind !== ev.kind) : [];
+      set({ panels, focusedPanel: panels.some(p => p.id === get().focusedPanel) ? get().focusedPanel : null });
       break;
+    }
     case "confirm":
       set({ confirms: [...get().confirms, { id: ev.id, title: ev.title, detail: ev.detail }] });
       break;

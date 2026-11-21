@@ -1,22 +1,32 @@
 // Zeigt die Panels, die Tools öffnen. Unbekannte Arten fallen auf eine generische Ansicht zurück.
 
-import { useEffect, useState } from "react";
-import { getBackend } from "../backend";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Maximize2, Minimize2, X } from "lucide-react";
+import { PanelLink as Link } from "./PanelLink";
+import { ResearchPanel } from "./ResearchPanel";
+import { WorkPlan } from "./WorkPlanner";
+import { PayoutPanel } from "./PayoutPanel";
 import { useStore } from "../store";
 import type { Panel } from "../types";
+
+const WeatherGlobe = lazy(() => import("./WeatherGlobe").then(module => ({ default: module.WeatherGlobe })));
 
 export function PanelHost() {
   const panels = useStore((s) => s.panels);
   const close = useStore((s) => s.closePanel);
+  const focusId = useStore(s => s.focusedPanel);
+  const setFocusId = useStore(s => s.focusPanel);
+  const focused = panels.find(p => p.id === focusId);
   if (panels.length === 0) return null;
   return (
-    <div className="panels">
+    <div className={focused ? "panels panel-focus" : "panels"}>
       {panels.map((p) => (
-        <section key={p.id} className={`panel panel-${p.kind}`}>
+        <section key={p.id} hidden={!!focused && p.id !== focusId} className={`panel panel-${p.kind}`}>
           <header>
             <h2>{p.title}</h2>
+            <button className="icon-btn panel-expand" aria-pressed={!!focused} aria-label={focused ? "Zur Übersicht" : "Großansicht"} title={focused ? "Zur Übersicht" : "Großansicht"} onClick={() => setFocusId(focused ? null : p.id)}>{focused ? <Minimize2 /> : <Maximize2 />}</button>
             <button className="icon-btn" onClick={() => close(p.id)} aria-label="Panel schließen">
-              ×
+              <X />
             </button>
           </header>
           <div className="panel-body">
@@ -25,21 +35,6 @@ export function PanelHost() {
         </section>
       ))}
     </div>
-  );
-}
-
-/** Links in Panels öffnen im Systembrowser; der Rust-Kern prüft die Adresse erneut. */
-function Link({ href, children }: { href: string; children: React.ReactNode }) {
-  if (!/^https?:\/\//i.test(href)) return <>{children}</>;
-  return (
-    <a
-      href={href}
-      title={href}
-      className="panel-link"
-      onClick={(e) => { e.preventDefault(); void getBackend().then((b) => b.openUrl(href)).catch(() => {}); }}
-    >
-      {children}
-    </a>
   );
 }
 
@@ -76,9 +71,16 @@ function LiveClock() {
 function Body({ panel }: { panel: Panel }) {
   const d = panel.data ?? {};
   switch (panel.kind) {
+    case "earning_research":
+      return <ResearchPanel initial={d} />;
+    case "paid_work_plan":
+      return <WorkPlan plan={d} />;
+    case "payout_options":
+      return <PayoutPanel />;
     case "weather":
       return (
         <div className="weather">
+          {Number.isFinite(d.lat) && Number.isFinite(d.lon) && <Suspense fallback={null}><WeatherGlobe lat={d.lat} lon={d.lon} city={d.city} /></Suspense>}
           <div className="weather-main">
             <span className="weather-icon">{d.icon}</span>
             <span className="weather-temp">{num(d.temp)}°</span>
@@ -153,7 +155,7 @@ function Body({ panel }: { panel: Panel }) {
       const entries: any[] = d.entries ?? [];
       return (
         <>
-          {entries.length > 0 && <p className="panel-note">{entries.length} {entries.length === 1 ? "Eintrag" : "Einträge"} · steht Jarvis in jedem Gespräch zur Verfügung</p>}
+          {entries.length > 0 && <p className="panel-note">{entries.length} {entries.length === 1 ? "Eintrag" : "Einträge"} · steht James in jedem Gespräch zur Verfügung</p>}
           <ul className="list">
             {entries.map((e) => (
               <li key={e.id}>

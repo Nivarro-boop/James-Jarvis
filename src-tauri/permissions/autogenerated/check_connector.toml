@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-check-connector"
+description = "Enables the check_connector command without any pre-configured scope."
+commands.allow = ["check_connector"]
+
+[[permission]]
+identifier = "deny-check-connector"
+description = "Denies the check_connector command without any pre-configured scope."
+commands.deny = ["check_connector"]

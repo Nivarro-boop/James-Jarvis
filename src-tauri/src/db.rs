@@ -1,12 +1,15 @@
 //! Lokale Daten (Notizen, Aufgaben, Gedächtnis, Einnahmen) in SQLite.
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Mutex};
 
+pub mod research;
+
 pub struct Db {
     conn: Mutex<Connection>,
+    pub research_changed: tokio::sync::Notify,
 }
 
 const SCHEMA: &str = "
@@ -16,11 +19,15 @@ CREATE TABLE IF NOT EXISTS memory (id INTEGER PRIMARY KEY, fact TEXT NOT NULL, c
 CREATE TABLE IF NOT EXISTS conversations (id INTEGER PRIMARY KEY, title TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
+CREATE TABLE IF NOT EXISTS earning_run (id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL, deadline INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 ";
 
 /// So viele Gespräche bleiben gespeichert; ältere entfallen beim Anlegen eines neuen.
 pub const MAX_CONVERSATIONS: i64 = 200;
+// Nachrichten-IDs ordnen auch Gespräche innerhalb derselben angezeigten Minute.
+const CONVERSATION_ORDER: &str =
+    "(SELECT MAX(id) FROM messages WHERE conversation_id = conversations.id) DESC, id DESC";
 
 /// Titel eines Gesprächs: der Anfang der ersten Frage, einzeilig und kurz.
 pub fn conversation_title(text: &str) -> String {
@@ -51,8 +58,20 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        let has_generation: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('earning_run') WHERE name='generation')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_generation {
+            conn.execute(
+                "ALTER TABLE earning_run ADD COLUMN generation INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
+            research_changed: tokio::sync::Notify::new(),
         })
     }
 
@@ -87,6 +106,31 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Ein bestätigter Aufgabenplan wird vollständig oder gar nicht angelegt.
+    pub fn add_task_list(&self, lines: &str) -> Result<usize> {
+        let tasks: Vec<&str> = lines
+            .lines()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        anyhow::ensure!(
+            (1..=20).contains(&tasks.len()) && tasks.iter().all(|t| t.chars().count() <= 500),
+            "Bitte 1 bis 20 Aufgaben mit höchstens 500 Zeichen je Aufgabe angeben."
+        );
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let created = now();
+        // Die Aufgabenansicht sortiert neue Einträge nach absteigender ID.
+        for task in tasks.iter().rev() {
+            tx.execute(
+                "INSERT INTO tasks(text,created) VALUES (?1,?2)",
+                params![task, created],
+            )?;
+        }
+        tx.commit()?;
+        Ok(tasks.len())
+    }
+
     pub fn list_tasks(&self) -> Result<Vec<Value>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -113,48 +157,55 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Legt ein Gespräch an und entfernt die ältesten über der Obergrenze.
-    pub fn create_conversation(&self, title: &str) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
+    /// Speichert Frage und Antwort gemeinsam, auch beim ersten Wechsel eines Gesprächs.
+    pub fn save_exchange(
+        &self,
+        conversation: Option<i64>,
+        question: &str,
+        answer: &str,
+    ) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
         let stamp = now();
-        conn.execute(
-            "INSERT INTO conversations (title, created, updated) VALUES (?1, ?2, ?2)",
-            params![title, stamp],
+        let id = if let Some(id) = conversation {
+            let changed = tx.execute(
+                "UPDATE conversations SET updated = ?1 WHERE id = ?2",
+                params![stamp, id],
+            )?;
+            anyhow::ensure!(changed == 1, "Dieses Gespräch gibt es nicht mehr.");
+            id
+        } else {
+            tx.execute(
+                "INSERT INTO conversations (title, created, updated) VALUES (?1, ?2, ?2)",
+                params![conversation_title(question), stamp],
+            )?;
+            tx.last_insert_rowid()
+        };
+        tx.execute(
+            "INSERT INTO messages (conversation_id, role, text, created)
+             VALUES (?1, 'user', ?2, ?4), (?1, 'assistant', ?3, ?4)",
+            params![id, question, answer, stamp],
         )?;
-        let id = conn.last_insert_rowid();
-        conn.execute(
-            "DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations ORDER BY id DESC LIMIT -1 OFFSET ?1)",
-            params![MAX_CONVERSATIONS],
-        )?;
-        conn.execute(
-            "DELETE FROM conversations WHERE id IN (SELECT id FROM conversations ORDER BY id DESC LIMIT -1 OFFSET ?1)",
-            params![MAX_CONVERSATIONS],
-        )?;
+        if conversation.is_none() {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT id FROM conversations ORDER BY {CONVERSATION_ORDER} LIMIT -1 OFFSET ?1"
+            ))?;
+            let obsolete = stmt.query_map([MAX_CONVERSATIONS], |r| r.get::<_, i64>(0))?;
+            for old_id in obsolete.collect::<rusqlite::Result<Vec<_>>>()? {
+                Self::delete_conversation_rows(&tx, old_id)?;
+            }
+        }
+        tx.commit()?;
         Ok(id)
-    }
-
-    /// Hängt eine Zeile (user | assistant) an ein Gespräch an.
-    pub fn add_message(&self, conversation: i64, role: &str, text: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let stamp = now();
-        conn.execute(
-            "INSERT INTO messages (conversation_id, role, text, created) VALUES (?1, ?2, ?3, ?4)",
-            params![conversation, role, text, stamp],
-        )?;
-        conn.execute(
-            "UPDATE conversations SET updated = ?1 WHERE id = ?2",
-            params![stamp, conversation],
-        )?;
-        Ok(())
     }
 
     /// Gespeicherte Gespräche, zuletzt benutzte zuerst.
     pub fn list_conversations(&self) -> Result<Vec<Value>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, title, updated FROM conversations ORDER BY updated DESC, id DESC LIMIT 200",
-        )?;
-        let rows = stmt.query_map([], |r| {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, title, updated FROM conversations ORDER BY {CONVERSATION_ORDER} LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([MAX_CONVERSATIONS], |r| {
             Ok(json!({"id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "updated": r.get::<_, String>(2)?}))
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -173,12 +224,19 @@ impl Db {
     }
 
     pub fn delete_conversation(&self, conversation: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let deleted = Self::delete_conversation_rows(&tx, conversation)?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    fn delete_conversation_rows(tx: &Transaction<'_>, conversation: i64) -> Result<bool> {
+        tx.execute(
             "DELETE FROM messages WHERE conversation_id = ?1",
             params![conversation],
         )?;
-        Ok(conn.execute(
+        Ok(tx.execute(
             "DELETE FROM conversations WHERE id = ?1",
             params![conversation],
         )? > 0)
@@ -244,6 +302,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn task_plan_keeps_order_and_rejects_invalid_batches() {
+        let db = Db::memory().unwrap();
+        assert_eq!(
+            db.add_task_list("Raum buchen\nEinladung schreiben")
+                .unwrap(),
+            2
+        );
+        assert!(db
+            .add_task_list(&format!("Neue Aufgabe\n{}", "x".repeat(501)))
+            .is_err());
+        let rows = db.list_tasks().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["text"], "Raum buchen");
+    }
+
+    #[test]
     fn notes_tasks_memory_income() {
         let db = Db::memory().unwrap();
         let n = db.add_text(Table::Notes, "Milch kaufen").unwrap();
@@ -262,9 +336,7 @@ mod tests {
             "Trinkt Kaffee schwarz"
         );
 
-        let c = db.create_conversation("Wetter in Wien").unwrap();
-        db.add_message(c, "user", "Wie wird das Wetter?").unwrap();
-        db.add_message(c, "assistant", "Sonnig.").unwrap();
+        let c = db.save_exchange(None, "Wetter in Wien", "Sonnig.").unwrap();
         assert_eq!(
             db.list_conversations().unwrap()[0]["title"],
             "Wetter in Wien"
@@ -282,5 +354,55 @@ mod tests {
         db.add_income(100.0, "Kunde B", "2026-10-01", "").unwrap();
         assert_eq!(db.list_income("2026-11-01").unwrap().len(), 1);
         assert_eq!(db.list_income("2026-01-01").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn failed_history_write_preserves_the_previous_conversation() {
+        let db = Db::memory().unwrap();
+        let id = db
+            .save_exchange(None, "Erste Frage", "Erste Antwort")
+            .unwrap();
+        let original = db.conversation_messages(id).unwrap();
+        db.conn.lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER reject_answer BEFORE INSERT ON messages WHEN NEW.role='assistant'
+             BEGIN SELECT RAISE(ABORT, 'Schreibfehler'); END;
+             CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON conversations
+             BEGIN SELECT RAISE(ABORT, 'Schreibfehler'); END;",
+        ).unwrap();
+
+        assert!(db
+            .save_exchange(Some(id), "Zweite Frage", "Antwort")
+            .is_err());
+        assert!(db.save_exchange(None, "Neues Gespräch", "Antwort").is_err());
+        assert!(db.delete_conversation(id).is_err());
+        assert_eq!(db.list_conversations().unwrap().len(), 1);
+        assert_eq!(db.conversation_messages(id).unwrap(), original);
+    }
+
+    #[test]
+    fn recently_continued_conversation_survives_the_history_limit() {
+        let db = Db::memory().unwrap();
+        let first = db
+            .save_exchange(None, "Erstes Gespräch", "Antwort")
+            .unwrap();
+        let second = db
+            .save_exchange(None, "Zweites Gespräch", "Antwort")
+            .unwrap();
+        for _ in 2..MAX_CONVERSATIONS {
+            db.save_exchange(None, "Weiteres Gespräch", "Antwort")
+                .unwrap();
+        }
+        db.save_exchange(Some(first), "Rückfrage", "Ergänzung")
+            .unwrap();
+        let latest = db.save_exchange(None, "Neues Gespräch", "Antwort").unwrap();
+        let entries = db.list_conversations().unwrap();
+        assert_eq!(entries.len(), MAX_CONVERSATIONS as usize);
+        assert_eq!(entries[0]["id"], latest);
+        assert_eq!(entries[1]["id"], first);
+        assert_eq!(db.conversation_messages(first).unwrap().len(), 4);
+        assert!(db.conversation_messages(second).unwrap().is_empty());
+        assert!(db
+            .save_exchange(Some(second), "Rückfrage", "Antwort")
+            .is_err());
     }
 }

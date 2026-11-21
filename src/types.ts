@@ -7,6 +7,7 @@ export type UiEvent =
   | { type: "assistant_done"; turn: number; text: string }
   | { type: "speak"; turn: number; text: string }
   | { type: "stop_speaking" }
+  | { type: "conversation_cleared" }
   | { type: "activity"; id: string; tool: string; label: string; status: string; detail: string | null }
   | { type: "panel"; id: string; kind: string; title: string; data: any }
   | { type: "close_panels"; kind: string | null }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refresh-connectors"
+description = "Enables the refresh_connectors command without any pre-configured scope."
+commands.allow = ["refresh_connectors"]
+
+[[permission]]
+identifier = "deny-refresh-connectors"
+description = "Denies the refresh_connectors command without any pre-configured scope."
+commands.deny = ["refresh_connectors"]

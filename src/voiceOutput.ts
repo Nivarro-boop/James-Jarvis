@@ -1,15 +1,16 @@
 // Vorlesen: Systemstimme, lokale Neural-Stimme (Piper) oder OpenAI-Stimme. Sätze kommen
 // einzeln; sie werden sofort erzeugt und in der richtigen Reihenfolge abgespielt.
 
-import { speakText, type VoiceGender } from "./speech";
+import { cancelSystemSpeech, speakText, type VoiceGender } from "./speech";
 
 /** Liefert Audio: Base64-MP3 (OpenAI) oder fertige Audiodaten (lokale Stimme). */
 export type Synthesize = (text: string) => Promise<string | Blob>;
 
 let epoch = 0;
 let chain: Promise<void> = Promise.resolve();
+let synthesisQueue: Promise<void> = Promise.resolve();
 let pending = 0;
-let current: HTMLAudioElement | null = null;
+let stopCurrentAudio: (() => void) | null = null;
 
 /** Wahr, solange irgendeine Stimme spricht oder noch Sätze warten. */
 export function isSpeaking(): boolean {
@@ -22,26 +23,41 @@ export function stopVoice(): void {
   epoch++;
   pending = 0;
   chain = Promise.resolve();
-  if (current) { current.pause(); current.src = ""; current = null; }
-  if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+  synthesisQueue = Promise.resolve();
+  stopCurrentAudio?.();
+  cancelSystemSpeech();
 }
 
-function base64ToBlob(data: string, type: string): Blob {
+export function base64ToBlob(data: string, type: string): Blob {
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   return new Blob([bytes], { type });
 }
 
-function play(blob: Blob, mine: number): Promise<void> {
-  return new Promise((resolve) => {
+function play(blob: Blob, mine: number, rate: number): Promise<void> {
+  return new Promise((resolve, reject) => {
     if (mine !== epoch) { resolve(); return; }
+    const audio = new Audio();
     const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    current = audio;
-    const done = () => { URL.revokeObjectURL(url); if (current === audio) current = null; resolve(); };
-    audio.onended = done;
-    audio.onerror = done;
-    audio.onpause = () => { if (audio.ended || mine !== epoch) done(); };
-    void audio.play().catch(done);
+    const dispose = () => {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+      if (stopCurrentAudio === stop) stopCurrentAudio = null;
+    };
+    const stop = () => { dispose(); resolve(); };
+    const fail = (error: unknown) => {
+      if (stopCurrentAudio !== stop) return;
+      dispose();
+      reject(error);
+    };
+    stopCurrentAudio = stop;
+    audio.onended = stop;
+    audio.onerror = () => fail(new Error("Audio konnte nicht abgespielt werden."));
+    audio.playbackRate = rate;
+    audio.src = url;
+    void audio.play().catch(fail);
   });
 }
 
@@ -50,20 +66,28 @@ function play(blob: Blob, mine: number): Promise<void> {
  * vorherigen Sätzen abgespielt. Scheitert das Laden, liest die Systemstimme ihn vor
  * und `onError` erhält den Grund.
  */
-export function queueSpeech(text: string, options: { voiceURI?: string; gender?: VoiceGender; synthesize?: Synthesize; onActivity?: () => void; onError?: (error: unknown) => void }): void {
-  const { voiceURI = "", gender = "", synthesize, onActivity, onError } = options;
-  if (!synthesize) { speakText(text, voiceURI, false, onActivity, gender); return; }
+export function queueSpeech(text: string, options: { rate?: number; voiceURI?: string; gender?: VoiceGender; synthesize?: Synthesize; onActivity?: () => void; onError?: (error: unknown) => void }): void {
+  const { rate = 1, voiceURI = "", gender = "", synthesize, onActivity, onError } = options;
+  if (!synthesize) { speakText(text, voiceURI, false, onActivity, gender, undefined, rate); return; }
   const mine = epoch;
   pending++;
   onActivity?.();
-  const loaded = Promise.resolve().then(() => synthesize(text)).then((data) => typeof data === "string" ? base64ToBlob(data, "audio/mpeg") : data).catch((error: unknown) => error);
+  const loaded = synthesisQueue
+    .then(() => mine === epoch ? synthesize(text) : undefined)
+    .then(data => typeof data === "string" ? base64ToBlob(data, "audio/mpeg") : data)
+    .then(blob => ({ blob }), (error: unknown) => ({ error }));
+  synthesisQueue = loaded.then(() => {});
   chain = chain.then(async () => {
     const result = await loaded;
     if (mine !== epoch) return;
-    if (result instanceof Blob) await play(result, mine);
-    else {
-      onError?.(result);
-      await new Promise<void>((resolve) => speakText(text, voiceURI, false, onActivity, gender, resolve));
+    try {
+      if ("error" in result) throw result.error;
+      if (!result.blob?.size) throw new Error("Die Stimme hat keine Audiodaten geliefert.");
+      await play(result.blob, mine, rate);
+    } catch (error) {
+      if (mine !== epoch) return;
+      onError?.(error);
+      await new Promise<void>(resolve => speakText(text, voiceURI, false, onActivity, gender, resolve, rate));
     }
   }).finally(() => {
     if (mine === epoch) pending = Math.max(0, pending - 1);

@@ -30,6 +30,7 @@ pub enum UiEvent {
         text: String,
     },
     StopSpeaking,
+    ConversationCleared,
     /// status: running | done | error | denied
     Activity {
         id: String,

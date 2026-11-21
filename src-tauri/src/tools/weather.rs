@@ -98,7 +98,7 @@ impl Tool for GetWeather {
             "weather",
             &format!("Wetter — {name}"),
             json!({
-                "city": name, "country": country,
+                "city": name, "country": country, "lat": lat, "lon": lon,
                 "temp": temp, "feels": feels, "wind": wind, "humidity": humidity,
                 "code": code, "desc": desc, "icon": weather_icon(code)
             }),

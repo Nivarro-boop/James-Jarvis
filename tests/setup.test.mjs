@@ -2,6 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setupProblems, verifyAndSaveKey } from "../src/setupLogic.ts";
 import { speakText } from "../src/speech.ts";
+import { contextChanged } from "../src/security.ts";
+
+test("chat context survives reordered settings but follows a changed model server", () => {
+  const first = { provider: "lmstudio", models: { lmstudio: "local", openai: "cloud" } };
+  const reordered = { ...first, models: { openai: "cloud", lmstudio: "local" }, lmstudio_port: 1235 };
+  assert.equal(contextChanged(first, reordered), false);
+  assert.equal(contextChanged(first, { ...reordered, lmstudio_port: 8080 }), true);
+  assert.equal(contextChanged(first, { ...reordered, models: { ...first.models, lmstudio: "other" } }), true);
+  assert.equal(contextChanged(first, { ...reordered, tool_permissions: { memory: false } }), true);
+});
 
 test("local Ollama requires a model but no cloud credentials", () => {
   const draft = { provider: "ollama", models: { ollama: "qwen2.5:7b" } };
@@ -24,6 +34,7 @@ test("pending keys count, whitespace keys and missing models do not", () => {
 test("ChatGPT login alone does not authorize microphone transcription", () => {
   const draft = { provider: "chatgpt", models: { chatgpt: "model" }, mic_enabled: true };
   assert.equal(setupProblems(draft, { chatgpt: true }, {}).length, 1);
+  assert.deepEqual(setupProblems(draft, { chatgpt: true }, {}, false), []);
   assert.deepEqual(setupProblems(draft, { chatgpt: true, openai: true }, {}), []);
   assert.equal(setupProblems({ provider: "unknown" }, {}, {}).length, 1);
 });
@@ -151,7 +162,7 @@ test("conversation text labels both sides and skips empty lines", async () => {
     { id: 2, role: "assistant", text: "  ", turn: 1 },
     { id: 3, role: "assistant", text: "Guten Tag", turn: 2 },
   ];
-  assert.equal(conversationText(messages), "Du: Hallo\n\nJarvis: Guten Tag");
+  assert.equal(conversationText(messages), "Du: Hallo\n\nJames: Guten Tag");
   assert.equal(conversationText([]), "");
 });
 
@@ -190,9 +201,10 @@ test("spoken form writes out abbreviations, units and times", async () => {
   assert.equal(spokenForm("In Wien sind es 7 °C, z. B. morgens."), "In Wien sind es 7 Grad Celsius, zum Beispiel morgens.");
   assert.equal(spokenForm("Es ist 10:05 Uhr."), "Es ist 10 Uhr 5.");
   assert.equal(spokenForm("Um 9:00 Uhr"), "Um 9 Uhr");
+  assert.equal(spokenForm("Um 11:40:15 Uhr gibt es $50 oder 44 EUR."), "Um 11 Uhr 40 gibt es 50 US-Dollar oder 44 Euro.");
   assert.equal(spokenForm("Wind 12 km/h, Feuchte 72 %"), "Wind 12 Kilometer pro Stunde, Feuchte 72 Prozent");
-  assert.equal(spokenForm("Bisher 1.730,50 €"), "Bisher 1730,50 Euro");
-  assert.equal(spokenForm("Bisher 12.345.678,90 €"), "Bisher 12345678,90 Euro");
+  assert.equal(spokenForm("Bisher 1.730,50 €"), "Bisher 1730 Euro und 50 Cent");
+  assert.equal(spokenForm("Bisher 12.345.678,90 €"), "Bisher 12345678 Euro und 90 Cent");
   assert.equal(spokenForm("3 km, 2,5 kg und 30 cm"), "3 Kilometer, 2,5 Kilogramm und 30 Zentimeter");
   assert.equal(spokenForm("Fertig 🎉 – super"), "Fertig, super");
 });
@@ -219,4 +231,24 @@ test("only very long links trigger a warning that names the target host", async 
   const warning = linkWarning("https://evil.example/c?d=" + "a".repeat(300));
   assert.match(warning, /evil\.example/);
   assert.match(warning, /Trotzdem öffnen/);
+});
+
+test("canceling system speech settles queued fallback without duplicate callbacks", async () => {
+  const { cancelSystemSpeech, speakText } = await import("../src/speech.ts");
+  const oldSpeech = globalThis.speechSynthesis;
+  const oldUtterance = globalThis.SpeechSynthesisUtterance;
+  let utterance;
+  let finished = 0;
+  globalThis.SpeechSynthesisUtterance = class {};
+  globalThis.speechSynthesis = { cancel: () => {}, getVoices: () => [], speak: value => { utterance = value; } };
+  try {
+    speakText("Hallo", "", false, undefined, "", () => finished++);
+    cancelSystemSpeech();
+    assert.equal(finished, 1);
+    utterance.onend();
+    assert.equal(finished, 1);
+  } finally {
+    globalThis.speechSynthesis = oldSpeech;
+    globalThis.SpeechSynthesisUtterance = oldUtterance;
+  }
 });

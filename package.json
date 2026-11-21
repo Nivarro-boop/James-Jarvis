@@ -13,19 +13,28 @@
   },
   "dependencies": {
     "@diffusionstudio/piper-wasm": "^1.0.0",
+    "@fontsource-variable/dm-sans": "^5.3.0",
+    "@fontsource/instrument-serif": "^5.3.0",
+    "@huggingface/transformers": "^4.3.2",
     "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@tauri-apps/api": "^2.12.4",
+    "d3-geo": "^3.1.2",
     "dompurify": "^3.4.17",
+    "lucide-react": "^1.77.0",
     "marked": "^18.2.0",
     "onnxruntime-web": "^1.31.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",
+    "@types/d3-geo": "^3.1.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/topojson-client": "^3.1.5",
     "@vitejs/plugin-react": "^6.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

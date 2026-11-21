@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CaptureEpoch, interpretWake } from "../src/voiceLogic.ts";
+import { CaptureEpoch, SpeechActivity, interpretWake } from "../src/voiceLogic.ts";
+import { speechPassages } from "../src/speech.ts";
 
 test("stale captures remain invalid after a restart", () => {
   const epoch = new CaptureEpoch();
@@ -15,8 +16,8 @@ test("stale captures remain invalid after a restart", () => {
 });
 
 test("wake word accepts same-utterance or timely follow-up commands", () => {
-  assert.deepEqual(interpretWake("Hey Jarvis, wie spät?", 0, 100), { command: "wie spät?", armedUntil: 0 });
-  const armed = interpretWake("Jarvis", 0, 100);
+  assert.deepEqual(interpretWake("Hey James, wie spät?", 0, 100), { command: "wie spät?", armedUntil: 0 });
+  const armed = interpretWake("James", 0, 100);
   assert.deepEqual(armed, { command: "", armedUntil: 12_100 });
   assert.deepEqual(interpretWake("Wetter in Wien", armed.armedUntil, 200), { command: "Wetter in Wien", armedUntil: 0 });
 });
@@ -28,12 +29,47 @@ test("unrelated and late speech does not trigger a command", () => {
   assert.deepEqual(interpretWake("jarvisartig", 0, 100), { command: "", armedUntil: 0 });
 });
 
-test("silent wake-word recordings stay local, but only with a working meter", async () => {
-  const { isSilent, SILENCE_RMS } = await import("../src/voiceLogic.ts");
-  assert.equal(isSilent(0.002, true), true);
-  assert.equal(isSilent(SILENCE_RMS, true), false);
-  assert.equal(isSilent(0.2, true), false);
-  assert.equal(isSilent(0, false), false);
+test("a missing meter is distinct from silence or a single impulse", () => {
+  const capture = new SpeechActivity();
+  assert.equal(capture.detected, null);
+  [0, 0.002, 0.2, 0.001, 0.002].forEach((rms, i) => capture.observe(rms, i * 90));
+  assert.equal(capture.detected, false);
+  assert.equal(capture.finished(8000, 800), false);
+});
+
+test("quiet speech and a resumed phrase honor the chosen pause length", () => {
+  const capture = new SpeechActivity();
+  for (let i = 0; i <= 5; i++) capture.observe(0.002, i * 90);
+  capture.observe(0.014, 600);
+  capture.observe(0.013, 690);
+  assert.equal(capture.detected, true);
+  capture.observe(0.002, 1490);
+  assert.equal(capture.finished(1490, 800), true);
+  assert.equal(capture.finished(1490, 2000), false);
+  capture.observe(0.011, 1800);
+  assert.equal(capture.finished(3799, 2000), false);
+  assert.equal(capture.finished(3800, 2000), true);
+});
+
+test("narration groups short German sentences and removes code before splitting", () => {
+  assert.deepEqual(speechPassages("Guten Morgen. Alles klar?\n```rust\nfn main() {}\n```\nBis bald!"), ["Guten Morgen. Alles klar? Bis bald!"]);
+  assert.deepEqual(speechPassages("Heute z. B. Regen.\nMorgen Sonne."), ["Heute zum Beispiel Regen. Morgen Sonne."]);
+  assert.deepEqual(speechPassages("Vorher.\n~~~js\n" + "nicht vorlesen ".repeat(80)), ["Vorher."]);
+  assert.deepEqual(speechPassages("[Quelle](https://example.com/" + "x".repeat(900) + ")."), ["Quelle."]);
+  assert.deepEqual(speechPassages("- Milch\n- Brot"), ["Milch. Brot"]);
+  assert.deepEqual(speechPassages("| Titel | Betrag |\n| --- | ---: |\n| Auftrag | 19,05 € |"), ["Titel, Betrag. Auftrag, 19 Euro und 5 Cent"]);
+});
+
+test("long speech passages preserve words and Unicode characters", () => {
+  const text = "Aufträge ".repeat(105) + "fertig.";
+  const passages = speechPassages(text);
+  assert.ok(passages.length > 1);
+  assert.ok(passages.every(chunk => chunk.length <= 280));
+  assert.equal(passages.join(" "), text);
+  const long = "ö𝄞".repeat(360);
+  const chunks = speechPassages(long);
+  assert.equal(chunks.join(""), long);
+  assert.ok(chunks.every(chunk => chunk.length <= 280 && chunk.isWellFormed()));
 });
 
 test("orb and status follow the turn first, then microphone, then voice", async () => {
@@ -44,4 +80,63 @@ test("orb and status follow the turn first, then microphone, then voice", async 
   assert.equal(displayState("idle", "transcribing", false), "transcribing");
   assert.equal(displayState("idle", "idle", true), "speaking");
   assert.equal(displayState("thinking", "recording", true), "thinking");
+});
+
+test("double clap needs two separated short impulses", async () => {
+  const { DoubleClap } = await import("../src/voiceLogic.ts");
+  const detect = samples => {
+    const detector = new DoubleClap();
+    return samples.some(([time, amplitude]) => detector.sample(amplitude, time));
+  };
+  assert.ok(detect([[0,.4],[32,.01],[300,.5],[335,.02]]));
+  assert.equal(detect([[0,.4],[32,.01]]),false);
+  assert.equal(detect([[0,.4],[250,.01],[450,.5],[480,.02]]),false);
+  assert.equal(detect([[0,.4],[32,.01],[1200,.5],[1232,.02]]),false);
+});
+
+test("wake follow-up survives transcription latency", () => {
+  assert.equal(interpretWake("Wie spät ist es?", 12000, 20000, 10000).command, "Wie spät ist es?");
+  assert.equal(interpretWake("Hey, James, lies vor.", 0, 1).command, "lies vor.");
+});
+
+test("dates sound like dates in German speech", async () => {
+  const { spokenForm } = await import("../src/speech.ts");
+  assert.equal(spokenForm("Do. 19.11.2026 um 10:05 Uhr"), "Donnerstag 19. November 2026 um 10 Uhr 5");
+});
+
+test("local speech recognition needs no OpenAI key and drops Whisper silence phrases", async () => {
+  const { canListen, cleanTranscript } = await import("../src/localStt.ts");
+  const { setupProblems } = await import("../src/setupLogic.ts");
+  assert.equal(canListen({ mic_enabled: true, transcription_model: "local" }, {}), true);
+  assert.equal(canListen({ mic_enabled: true, transcription_model: "gpt-transcribe" }, {}), false);
+  assert.equal(canListen({ mic_enabled: true, transcription_model: "gpt-transcribe" }, { openai: true }), true);
+  assert.equal(canListen({ mic_enabled: false, transcription_model: "local" }, {}), false);
+  const draft = { provider: "mock", mic_enabled: true };
+  assert.deepEqual(setupProblems({ ...draft, transcription_model: "local" }, {}, {}), []);
+  assert.equal(setupProblems({ ...draft, transcription_model: "whisper-1" }, {}, {}).length, 1);
+  assert.equal(cleanTranscript(" Untertitel im Auftrag des ZDF, 2021 "), "");
+  assert.equal(cleanTranscript("Vielen Dank fürs Zuschauen!"), "");
+  assert.equal(cleanTranscript(" ... "), "");
+  assert.equal(cleanTranscript("  Wie wird das Wetter   morgen? "), "Wie wird das Wetter morgen?");
+  assert.equal(cleanTranscript("Was läuft heute im ZDF?"), "Was läuft heute im ZDF?");
+});
+
+test("Kokoro voices get clean phonemes in short chunks and Martin is the default", async () => {
+  const { kokoroPhonemes, phonemeChunks } = await import("../src/kokoroText.ts");
+  const { localVoice, voiceChoice } = await import("../src/voiceChoice.ts");
+  const vocab = Object.fromEntries([..."ʦʧɡyɐəlnmɔʊuaːˈ .,!?dɛɾk"].map((ch, i) => [ch, i + 1]));
+  assert.equal(kokoroPhonemes("tsˈuːk!dɛɾ ɡʏ", vocab), "ʦˈuːk! dɛɾ ɡy");
+  assert.equal(kokoroPhonemes("ɡˈuːtən", { ...vocab, t: 99, u: 98 }), "ɡˈuːtən");
+  assert.equal(kokoroPhonemes("ʀaʊ", vocab), "aʊ");
+  assert.equal(kokoroPhonemes("bˈ??k ja?nein", { ...vocab, b: 50, j: 51, e: 52, i: 53 }), "bˈʊɐk ja? nein");
+  const chunks = phonemeChunks("aaaa, bbbb. cccc! dddd", 12);
+  assert.deepEqual(chunks, ["aaaa, bbbb.", "cccc! dddd"]);
+  assert.ok(phonemeChunks("x".repeat(30), 12).every(c => c.length <= 12));
+  assert.equal(localVoice({}), "martin");
+  assert.equal(localVoice({ tts_engine: "canora" }), "jonas");
+  assert.equal(localVoice({ tts_engine: "canora", voice_gender: "female" }), "lena");
+  assert.equal(voiceChoice({ tts_engine: "piper_hd" }), "piper_hd");
+  assert.equal(voiceChoice({}), "martin");
+  assert.equal(voiceChoice({ tts_engine: "qwen", voice_gender: "female" }), "qwen_female");
+  assert.equal(localVoice({ tts_engine: "qwen" }), null);
 });

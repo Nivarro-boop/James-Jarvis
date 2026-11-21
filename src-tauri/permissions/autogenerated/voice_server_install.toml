@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-server-install"
+description = "Enables the voice_server_install command without any pre-configured scope."
+commands.allow = ["voice_server_install"]
+
+[[permission]]
+identifier = "deny-voice-server-install"
+description = "Denies the voice_server_install command without any pre-configured scope."
+commands.deny = ["voice_server_install"]

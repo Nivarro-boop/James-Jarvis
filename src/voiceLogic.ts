@@ -8,30 +8,54 @@ export class CaptureEpoch {
 
 const WAKE_WINDOW_MS = 12_000;
 
+// Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich.
+const WAKE = /(?<![\p{L}\p{N}])(?:(?:hey|hei|hi|hej|he|ey)[\s,!.]+)?(?:james|jems|jäms|jeims|jaims|jaimes|jaymes|dschejms|tschejms)(?![\p{L}\p{N}])[\s,.:!?-]*/iu;
+
 /** Accept a command after the wake word, or during the short follow-up window. */
-export function interpretWake(text: string, armedUntil: number, now: number): { command: string; armedUntil: number } {
+export function interpretWake(text: string, armedUntil: number, now: number, captureStart = now): { command: string; armedUntil: number } {
   const cleaned = text.trim();
-  const match = /\b(?:hey\s+)?jarvis\b[\s,.:!?-]*/i.exec(cleaned);
+  const match = WAKE.exec(cleaned);
   if (match) {
     const command = cleaned.slice(match.index + match[0].length).trim();
     return { command, armedUntil: command ? 0 : now + WAKE_WINDOW_MS };
   }
-  if (now < armedUntil && cleaned) return { command: cleaned, armedUntil: 0 };
+  if (captureStart < armedUntil && cleaned) return { command: cleaned, armedUntil: 0 };
   return { command: "", armedUntil: now < armedUntil ? armedUntil : 0 };
 }
 
-/** Loudest level (RMS, 0 to 1) below which a wake-word recording counts as silence. */
-export const SILENCE_RMS = 0.01;
+/** Tracks one utterance. Two consecutive speech frames reject short clicks.
+ * A lower release threshold keeps soft syllables attached to the same phrase. */
+export class SpeechActivity {
+  private floor = 0.0035;
+  private frames = 0;
+  private consecutive = 0;
+  private lastSpeech: number | null = null;
 
-/**
- * A silent wake-word recording stays on the device and is not transcribed.
- * Without a working level meter the decision is impossible, so the recording
- * is sent as before.
- */
-export function isSilent(peak: number, meterWorks: boolean): boolean {
-  return meterWorks && peak < SILENCE_RMS;
+  observe(rms: number, time: number): void {
+    this.frames++;
+    const threshold = this.lastSpeech === null
+      ? Math.max(0.009, this.floor * 2.7)
+      : Math.max(0.006, this.floor * 1.8);
+    if (rms >= threshold) {
+      this.consecutive++;
+      if (this.consecutive >= 2 || this.lastSpeech !== null) this.lastSpeech = time;
+    } else {
+      this.consecutive = 0;
+      this.floor += (rms - this.floor) * 0.1;
+    }
+  }
+
+  get detected(): boolean | null {
+    if (this.lastSpeech !== null) return true;
+    return this.frames >= 3 ? false : null;
+  }
+
+  finished(time: number, pauseMs: number): boolean {
+    return this.lastSpeech !== null && time - this.lastSpeech >= pauseMs;
+  }
 }
 
+export type CaptureMode = "off" | "once" | "wake" | "clap";
 export type VoicePhase = "idle" | "opening" | "recording" | "transcribing";
 
 /** The state that the orb and the status line show. */
@@ -42,4 +66,54 @@ export function displayState(state: string, voice: VoicePhase, speaking: boolean
   if (voice === "opening") return "listening";
   if (speaking) return "speaking";
   return state;
+}
+
+/**
+ * Two short, loud impulses with a pause between them. Works on the peak level of short
+ * blocks and never stores audio. The thresholds follow the background noise, and an
+ * impulse counts as over once it fell well below its own peak, so room echo is tolerated.
+ * Speech and music stay loud for longer and are ignored.
+ */
+export class DoubleClap {
+  private floor = 0.01;
+  private onset: number | null = null;
+  private onsetPeak = 0;
+  private first: number | null = null;
+  /** After a long sound, wait for quiet before the next impulse can start. */
+  private settling = false;
+
+  sample(peak: number, now: number): boolean {
+    const quiet = Math.max(0.04, this.floor * 2.5);
+    if (this.settling) {
+      if (peak < quiet) this.settling = false;
+      return false;
+    }
+    if (this.onset === null) {
+      if (peak >= Math.max(0.12, this.floor * 6)) {
+        this.onset = now;
+        this.onsetPeak = peak;
+        return false;
+      }
+      this.floor += (peak - this.floor) * (peak < this.floor ? 0.2 : 0.02);
+      return false;
+    }
+    this.onsetPeak = Math.max(this.onsetPeak, peak);
+    // Still loud: a clap fades within a fraction of a second.
+    if (peak > Math.max(quiet, this.onsetPeak * 0.25)) {
+      if (now - this.onset > 200) {
+        this.onset = null;
+        this.first = null;
+        this.settling = true;
+      }
+      return false;
+    }
+    const start = this.onset;
+    this.onset = null;
+    if (now - start > 200) { this.first = null; return false; }
+    const gap = this.first === null ? Infinity : start - this.first;
+    if (gap < 150) return false;
+    if (gap <= 800) { this.first = null; return true; }
+    this.first = start;
+    return false;
+  }
 }

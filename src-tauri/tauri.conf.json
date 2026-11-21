@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Jarvis",
+  "productName": "James",
   "version": "0.1.0",
   "identifier": "local.jarvis.assistant",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Jarvis",
+        "title": "James",
         "width": 1320,
         "height": 820,
         "minWidth": 760,
@@ -27,6 +27,10 @@
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://huggingface.co https://*.huggingface.co https://*.hf.co; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
       "devCsp": null,
+      "headers": {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "require-corp"
+      },
       "capabilities": [
         "default"
       ]

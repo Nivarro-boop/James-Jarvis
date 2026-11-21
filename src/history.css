@@ -1,0 +1,19 @@
+dialog.settings.history {
+  width: min(560px, calc(100% - 32px));
+  max-height: min(90dvh, 720px);
+  margin: auto;
+}
+
+dialog.history:not([open]), .history-browser[hidden] { display: none; }
+dialog.history::backdrop { background: rgba(4, 6, 12, .65); backdrop-filter: blur(6px); }
+.history .settings-heading h2 { margin: 0; }
+.history-browser { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.history-count { color: var(--muted); font-size: 13px; }
+.history-count:empty { display: none; }
+.history .history-list { overflow-y: auto; min-height: 0; padding: 4px; margin: -4px; }
+.history .history-open { text-align: start; }
+.history .history-remove { flex: none; padding: 0 10px; color: var(--muted); font-size: 12px; }
+.history .history-remove:hover:not(:disabled), .history .history-delete { color: var(--bad); border-color: var(--bad); }
+.history #history-delete-title, .history-error { overflow-wrap: anywhere; }
+.history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.history-error { display: grid; justify-items: start; gap: 8px; }

@@ -49,11 +49,11 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let show_item = MenuItem::with_id(app, "show", "Jarvis öffnen", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "James öffnen", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("Jarvis")
+        .tooltip("James")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
