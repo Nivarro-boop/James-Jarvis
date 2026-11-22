@@ -2,16 +2,19 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "agent.hpp"
 #include "db.hpp"
+#include "mcp.hpp"
 #include "secrets.hpp"
 #include "tools.hpp"
 #include "voice_server.hpp"
@@ -52,7 +55,8 @@ class App {
   json settings_;
   std::unique_ptr<Secrets> secrets_;
   std::unique_ptr<Db> db_;
-  Registry registry_ = Registry::standard();
+  std::shared_ptr<McpHub> connectors_ = std::make_shared<McpHub>();
+  Registry registry_ = Registry::standard().with_connectors(connectors_);
   std::vector<Msg> history_;
   std::optional<long long> conversation_;
   std::atomic<unsigned long long> turn_{0};
@@ -61,6 +65,23 @@ class App {
   PendingConfirmations pending_;
   VoiceServer voice_;
   std::vector<std::string> warnings_;
+  std::atomic<bool> transcribing_{false};
+  /// Sätze einer Antwort werden nacheinander vertont, nie gleichzeitig.
+  std::mutex speaking_;
+  /// Anmeldung, Erneuerung und Abmeldung von ChatGPT nie gleichzeitig.
+  std::mutex chatgpt_lock_;
+  std::mutex google_lock_;
+  /// Nächster Stand der Verbindungen für den Hintergrund; nur der neueste zählt.
+  std::mutex refresh_mutex_;
+  std::condition_variable_any refresh_wake_;
+  std::optional<json> refresh_next_;
+  /// Sucht im Hintergrund nach bezahlten Aufträgen, solange eine Suche läuft. Zuletzt, damit es zuerst endet.
+  std::jthread research_worker_;
+  /// Verbindet eingerichtete Apps im Hintergrund neu, ohne Speichern oder Start aufzuhalten.
+  std::jthread connector_refresh_;
+  void refresh_connectors_later(json connectors);
+  void connector_loop(std::stop_token stop);
+  void research_loop(std::stop_token stop);
 };
 
 std::string system_prompt_text(const std::string& name, const std::string& now);

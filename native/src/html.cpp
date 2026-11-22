@@ -1,6 +1,10 @@
 #include "html.hpp"
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <set>
 #include <sstream>
@@ -255,6 +259,103 @@ std::vector<SearchHit> parse_search(const std::string& html, size_t limit) {
     if (!title.empty()) hits.push_back({title, *url, snippet});
   }
   return hits;
+}
+
+std::optional<bool> is_blocked_ip(const std::string& text) {
+  std::string bare = text;
+  if (bare.size() >= 2 && bare.front() == '[' && bare.back() == ']') bare = bare.substr(1, bare.size() - 2);
+  auto v4 = [](const std::array<unsigned char, 4>& o) {
+    return o[0] == 10 || o[0] == 127 || o[0] == 0 || (o[0] == 172 && (o[1] & 0xf0) == 16) || (o[0] == 192 && o[1] == 168) ||
+           (o[0] == 169 && o[1] == 254) || (o[0] == 100 && (o[1] & 0xc0) == 64) || (o[0] == 192 && o[1] == 0 && o[2] == 0) ||
+           o[0] >= 224;
+  };
+  in_addr a4{};
+  if (InetPtonA(AF_INET, bare.c_str(), &a4) == 1) {
+    std::array<unsigned char, 4> o;
+    std::memcpy(o.data(), &a4, 4);
+    return v4(o);
+  }
+  in6_addr a6{};
+  if (InetPtonA(AF_INET6, bare.c_str(), &a6) == 1) {
+    const unsigned char* b = a6.u.Byte;
+    bool mapped = std::all_of(b, b + 10, [](unsigned char c) { return c == 0; }) && b[10] == 0xff && b[11] == 0xff;
+    if (mapped) return v4({b[12], b[13], b[14], b[15]});
+    bool zero = std::all_of(b, b + 15, [](unsigned char c) { return c == 0; });
+    if (zero && (b[15] == 0 || b[15] == 1)) return true;  // :: und ::1
+    return b[0] == 0xff || (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
+  }
+  return std::nullopt;
+}
+
+std::string check_fetch_url(const std::string& raw) {
+  auto url = trim(raw);
+  auto parsed = parse_url(url);
+  if (!parsed) throw Error("Ungültige Adresse.");
+  if (parsed->scheme != "https") throw Error("Im Hintergrund werden nur https-Adressen gelesen.");
+  if (parsed->userinfo) throw Error("Adressen mit Zugangsdaten werden nicht gelesen.");
+  auto start = url.find("://") + 3;
+  auto authority = url.substr(start, url.find_first_of("/?#", start) - start);
+  auto close = authority.rfind(']');
+  if (authority.find(':', close == std::string::npos ? 0 : close) != std::string::npos)
+    throw Error("Adressen mit eigenem Port werden nicht gelesen.");
+  auto& host = parsed->host;
+  if (auto blocked = is_blocked_ip(host)) {
+    if (*blocked) throw Error("Adressen im eigenen Netz werden nicht gelesen.");
+  } else {
+    static const std::set<std::string> local{"localhost", "local", "internal", "localdomain", "lan", "home", "corp"};
+    auto dot = host.rfind('.');
+    if (dot == std::string::npos || local.count(host.substr(dot + 1))) throw Error("Adressen im eigenen Netz werden nicht gelesen.");
+  }
+  if (url.size() > 4000) throw Error("Die Adresse ist zu lang.");
+  return url;
+}
+
+std::string url_host(const std::string& url) {
+  auto parsed = parse_url(url);
+  return parsed ? parsed->host : std::string();
+}
+
+std::string resolve_url(const std::string& base, const std::string& location) {
+  if (location.find("://") != std::string::npos) return location;
+  auto scheme_end = base.find("://");
+  if (scheme_end == std::string::npos) return location;
+  if (starts_with(location, "//")) return base.substr(0, scheme_end + 1) + location;
+  auto path_start = base.find_first_of("/?#", scheme_end + 3);
+  auto origin = base.substr(0, path_start);
+  if (starts_with(location, "/")) return origin + location;
+  std::string path = path_start == std::string::npos ? "/" : base.substr(path_start);
+  path = path.substr(0, path.find_first_of("?#"));
+  if (starts_with(location, "?")) return origin + path + location;
+  return origin + path.substr(0, path.rfind('/') + 1) + location;
+}
+
+std::optional<std::string> page_title(const std::string& html) {
+  auto lower = to_lower_ascii(html);
+  auto start = lower.find("<title");
+  if (start == std::string::npos) return std::nullopt;
+  auto open_end = lower.find('>', start);
+  if (open_end == std::string::npos) return std::nullopt;
+  auto end = lower.find("</title", open_end);
+  if (end == std::string::npos) return std::nullopt;
+  auto title = trim(collapse_spaces(decode_entities(html.substr(open_end + 1, end - open_end - 1))));
+  if (title.empty()) return std::nullopt;
+  return utf8_prefix(title, 200);
+}
+
+std::string clip_chars(const std::string& text, size_t max) {
+  if (utf8_length(text) <= max) return text;
+  return utf8_prefix(text, max) + "\n[… gekürzt]";
+}
+
+std::string plain_snippet(const std::string& html) {
+  std::string text;
+  bool in_tag = false;
+  for (char c : html) {
+    if (c == '<') in_tag = true;
+    else if (c == '>' && in_tag) in_tag = false;
+    else if (!in_tag) text += c;
+  }
+  return trim(decode_entities(text));
 }
 
 bool safe_browser_url(const std::string& url) {

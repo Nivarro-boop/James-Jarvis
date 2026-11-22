@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 
+#include "mcp.hpp"
 #include "security.hpp"
 #include "util.hpp"
 
@@ -108,7 +109,7 @@ void validate_settings(const json& s) {
   for (auto key : {"mic_enabled", "clap_activation", "wake_word", "speak", "save_history", "autostart", "setup_done"})
     if (!s[key].is_boolean()) throw Error("Einstellungen sind ungültig.");
   validate_permissions(s["tool_permissions"]);
-  if (!s["connectors"].is_array()) throw Error("Ungültige Verbindungen.");
+  validate_connectors(s["connectors"]);
   if (s.dump().size() > 64000) throw Error("Einstellungen sind zu groß.");
 }
 

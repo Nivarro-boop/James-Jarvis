@@ -29,6 +29,8 @@ void write_file_atomic(const std::filesystem::path& path, std::string_view data)
 std::string local_time(const char* format);
 std::string uuid4();
 std::string base64_encode(std::string_view data);
+/// nullopt = keine gültigen Base64-Daten.
+std::optional<std::string> base64_decode(std::string_view text);
 std::string url_encode(std::string_view text);
 std::string to_lower_ascii(std::string_view text);
 std::string trim(std::string_view text);

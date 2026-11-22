@@ -1,24 +1,34 @@
 // Tests für den C++-Kern ohne Fenster und ohne Netz.
+#include <winsock2.h>
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <iostream>
 #include <thread>
 #include <vector>
 
 #include "agent.hpp"
 #include "app.hpp"
+#include "business.hpp"
 #include "calc.hpp"
+#include "chatgpt.hpp"
 #include "db.hpp"
+#include "google.hpp"
 #include "html.hpp"
 #include "local_llm.hpp"
+#include "mcp.hpp"
+#include "oauth.hpp"
+#include "ocr.hpp"
 #include "providers.hpp"
 #include "secrets.hpp"
 #include "security.hpp"
 #include "settings.hpp"
+#include "speech.hpp"
 #include "tools.hpp"
 #include "util.hpp"
 
@@ -118,6 +128,24 @@ static void test_html() {
   CHECK(hits.size() == 2 && hits[0].title == "Erster & Treffer" && hits[0].url == "https://a.example/" &&
         hits[0].snippet == "Ein Ausschnitt");
   CHECK(safe_browser_url("https://de.wikipedia.org/wiki/Wien"));
+  // Webseiten im Hintergrund lesen: nie das eigene Netz.
+  for (auto ip : {"127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "::1", "fe80::1",
+                  "fd00::1", "::ffff:192.168.0.1", "[::1]"})
+    CHECK(is_blocked_ip(ip) == true);
+  CHECK(is_blocked_ip("8.8.8.8") == false && is_blocked_ip("2606:4700::1111") == false && !is_blocked_ip("example.com"));
+  CHECK(check_fetch_url(" https://de.wikipedia.org/wiki/Wien ") == "https://de.wikipedia.org/wiki/Wien");
+  for (auto bad : {"http://example.com/", "https://user:pw@example.com/", "https://example.com:8443/", "https://localhost/",
+                   "https://192.168.0.10/", "https://drucker.local/", "https://intranet/", "file:///C:/"})
+    CHECK(throws([&] { check_fetch_url(bad); }));
+  CHECK(resolve_url("https://a.example/x/y?z=1", "/neu") == "https://a.example/neu");
+  CHECK(resolve_url("https://a.example/x/y?z=1", "weiter") == "https://a.example/x/weiter");
+  CHECK(resolve_url("https://a.example/x/y", "//b.example/p") == "https://b.example/p");
+  CHECK(resolve_url("https://a.example/x", "https://c.example/") == "https://c.example/");
+  CHECK(url_host("https://De.Example.org/a") == "de.example.org");
+  CHECK(page_title("<html><TITLE> Hallo &amp;\n Welt </title>") == "Hallo & Welt" && !page_title("<p>x</p>"));
+  CHECK(clip_chars("äbcdef", 3) == "äbc\n[… gekürzt]" && clip_chars("abc", 3) == "abc");
+  CHECK(plain_snippet("Die <span class=\"searchmatch\">Donau</span> ist &quot;lang&quot; &amp; breit ") ==
+        "Die Donau ist \"lang\" & breit");
   CHECK(!safe_browser_url("https://user:pw@example.com/"));
   CHECK(!safe_browser_url("file:///C:/Windows"));
 }
@@ -379,6 +407,331 @@ static void test_turns() {
   CHECK(cancelled && std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
 }
 
+static json job(const char* title, long long seconds, long long payout, long long cost) {
+  return {{"title", title}, {"seconds", seconds}, {"payout_cents", payout}, {"cost_cents", cost}};
+}
+
+static void test_business() {
+  for (auto [budget, net, count] : {std::tuple{7200, 13000, 2}, std::tuple{6600, 10000, 1}}) {
+    auto plan = plan_paid_work({{"budget_seconds", budget}, {"currency", "EUR"},
+                                {"jobs", {job("Layout", 5400, 10000, 0), job("Text", 3900, 7000, 0), job("Grafik", 3300, 6000, 0)}}});
+    CHECK(plan["net_cents"] == net && plan["chosen"].size() == static_cast<size_t>(count));
+  }
+  auto best = plan_paid_work({{"budget_seconds", 60}, {"currency", "EUR"},
+                              {"jobs", {job("A", 35, 3000, 200), job("B", 30, 2400, 100), job("C", 30, 2000, 0), job("D", 61, 10000, 0)}}});
+  CHECK(best["net_cents"] == 4300 && best["chosen"][0]["title"] == "B" && best["chosen"][1]["title"] == "C" && best["remaining_seconds"] == 0);
+  auto plan = [](long long budget) {
+    return plan_paid_work({{"budget_seconds", budget}, {"currency", "USD"},
+                           {"jobs", {job("Lang", 60, 100, 0), job("Kurz", 45, 100, 0), job("Verlust", 1, 20, 21)}}});
+  };
+  CHECK(plan(60)["chosen"][0]["title"] == "Kurz" && plan(40)["chosen"].empty() && plan(40)["remaining_seconds"] == 40);
+  CHECK(throws([] { plan_paid_work({{"budget_seconds", 0}, {"currency", "EUR"}, {"jobs", json::array({job("A", 1, 1, 0)})}}); }));
+  CHECK(throws([] { plan_paid_work({{"budget_seconds", 10}, {"currency", "JPY"}, {"jobs", json::array({job("A", 1, 1, 0)})}}); }));
+
+  auto offers = paid_offers(json::parse(R"({"items":[
+    {"title":"Version 3: documentation","labels":[{"name":"reward: 250 EUR"}],"html_url":"https://github.com/a/b/issues/1"},
+    {"title":"Version 3 costs $ someday","html_url":"https://github.com/a/b/issues/2"},
+    {"title":"$400","html_url":"https://example.com/job"},
+    {"title":"$100","html_url":"https://github.com/a/b/issues/1"}]})"));
+  CHECK(offers.size() == 1 && offers[0].reward == "250 EUR");
+  offers = paid_offers(json::parse(R"({"items":[
+    {"title":"Explain a $500 billing example","labels":[{"name":"bounty: €125"}],"html_url":"https://github.com/a/b/issues/1"},
+    {"title":"$50","labels":[{"name":"Bounty Withdrawn"}],"html_url":"https://github.com/a/b/issues/2"},
+    {"title":"$100","html_url":"https://github.com/login"}]})"));
+  CHECK(offers.size() == 1 && offers[0].reward == "€125");
+
+  for (auto [text, seconds] : {std::pair{"für sechs stunden", 21600LL}, {"1,5 tage", 129600LL}, {"zwei wochen", 1209600LL},
+                               {"eine halbe stunde", 1800LL}, {"45 sekunden", 45LL}, {"1h30min", 5400LL}, {"2 stunden und 15 minuten", 8100LL}})
+    CHECK(spoken_duration(text) == seconds);
+  CHECK(!spoken_duration("-5 minuten") && !spoken_duration("minus fünf minuten") && !spoken_duration("hallo"));
+
+  Db db;
+  for (auto bad : {std::optional<long long>{}, std::optional<long long>{-1}, std::optional<long long>{0},
+                   std::optional<long long>{std::numeric_limits<long long>::max()}})
+    CHECK(throws([&] { db.research_command("start", bad, 10000, true); }));
+  CHECK(throws([&] { db.research_command("start", 60, 10000, false); }));
+  CHECK(db.research_command("start", 45, 10000, true)["deadline"] == 10045);
+  CHECK(db.research_command("start", 1800, 10001, true)["deadline"] == 10045);
+  auto old = db.due_research(10000)->first;
+  db.research_command("stop", std::nullopt, 10000, false);
+  auto restarted = db.research_command("start", 7200, 10000, true);
+  auto [fresh, end] = *db.due_research(10000);
+  CHECK(restarted["generation"] == fresh && old != fresh);
+  db.finish_research(old, 10001, std::nullopt, "veraltet");
+  CHECK((db.due_research(10001) == std::pair{fresh, end}));
+  db.finish_research(fresh, 10001, json::parse(R"([{"title":"Test","url":"https://github.com/a/b/issues/1","reward":"€200"}])"), "");
+  CHECK(!db.due_research(10900) && db.due_research(10901));
+  db.finish_research(fresh, 10901, std::nullopt, "Netzwerkfehler");
+  auto paused = db.research_command("status", std::nullopt, 10902, false);
+  CHECK(paused["state"] == "paused" && paused["hits"][0]["reward"] == "€200");
+  CHECK(!db.due_research(end) && db.research_command("status", std::nullopt, end, true)["state"] == "finished");
+  CHECK(research_summary(paused).find("€200 · Test") != std::string::npos);
+  CHECK(research_summary({{"state", "idle"}}) == "Bisher kein Rechercheauftrag.");
+
+  // Feste Sprachbefehle und Demo-Modus.
+  CHECK(direct_command("Hey James, wie läuft die Auftragssuche?") && direct_command("Zahl mein Geld aus.") &&
+        direct_command("verdiene in den nächsten 2 stunden so viel geld wie möglich") && !direct_command("Wie spät ist es?"));
+  auto tools = Registry::standard().specs_for(default_permissions());
+  std::string system;
+  auto run = [&](const std::shared_ptr<Provider>& provider, const std::vector<Msg>& messages) {
+    std::vector<Chunk> out;
+    provider->run(Turn{system, messages, tools}, [&](Chunk c) { out.push_back(std::move(c)); });
+    return out;
+  };
+  auto direct = run(direct_command("Stoppe die Auftragssuche"), {Msg::user("Stoppe die Auftragssuche")});
+  CHECK(direct[0].kind == Chunk::Kind::Call && direct[0].call.name == "earning_research" && direct[0].call.arguments["action"] == "stop");
+  auto demo = demo_provider();
+  auto ask = run(demo, {Msg::user("Verdiene so viel Geld wie möglich")});
+  CHECK(ask[0].kind == Chunk::Kind::Text && ask[0].text.starts_with("Wie lange soll ich"));
+  auto start = run(demo, {Msg::user("Verdiene so viel Geld wie möglich"), Msg::assistant(ask[0].text), Msg::user("1h30min")});
+  CHECK(start[0].kind == Chunk::Kind::Call && start[0].call.arguments["duration_seconds"] == 5400);
+  auto payout = run(demo, {Msg::user("Zahl mein Geld aus")});
+  CHECK(payout[0].kind == Chunk::Kind::Call && payout[0].call.name == "payout_options");
+  auto remember = run(demo, {Msg::user("Merk dir, dass ich Tee mag")});
+  CHECK(remember[0].call.name == "remember" && remember[0].call.arguments["fact"] == "ich tee mag");
+
+  // Werkzeuge über die Registrierung, mit Listenprüfung im Schema.
+  auto registry = Registry::standard();
+  auto planner = registry.get("plan_paid_work");
+  json args = {{"budget_seconds", 60}, {"currency", "EUR"}, {"jobs", json::array({job("A", 30, 100, 0)})}};
+  validate_arguments(args, planner->parameters);
+  json too_many = args;
+  for (int i = 0; i < 16; ++i) too_many["jobs"].push_back(job("B", 1, 1, 0));
+  CHECK(throws([&] { validate_arguments(too_many, planner->parameters); }));
+  CHECK(throws([&] { validate_arguments({{"budget_seconds", 1}, {"currency", "EUR"}, {"jobs", json::array({{{"title", "x"}}})}}, planner->parameters); }));
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  CHECK(registry.get("payout_options")->run(json::object(), ctx).panel->kind == "payout_options");
+  CHECK(planner->run(args, ctx).panel->data["net_cents"] == 100);
+}
+
+/// Signiert wie ein Anmeldeserver: neues RSA-Schlüsselpaar, JWT mit RS256.
+struct TestSigner {
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_KEY_HANDLE key = nullptr;
+  std::string n, e;
+  TestSigner() {
+    BCryptOpenAlgorithmProvider(&alg, BCRYPT_RSA_ALGORITHM, nullptr, 0);
+    BCryptGenerateKeyPair(alg, &key, 2048, 0);
+    BCryptFinalizeKeyPair(key, 0);
+    ULONG size = 0;
+    BCryptExportKey(key, nullptr, BCRYPT_RSAPUBLIC_BLOB, nullptr, 0, &size, 0);
+    std::string blob(size, '\0');
+    BCryptExportKey(key, nullptr, BCRYPT_RSAPUBLIC_BLOB, reinterpret_cast<PUCHAR>(blob.data()), size, &size, 0);
+    auto* header = reinterpret_cast<BCRYPT_RSAKEY_BLOB*>(blob.data());
+    e = blob.substr(sizeof(BCRYPT_RSAKEY_BLOB), header->cbPublicExp);
+    n = blob.substr(sizeof(BCRYPT_RSAKEY_BLOB) + header->cbPublicExp, header->cbModulus);
+  }
+  ~TestSigner() {
+    BCryptDestroyKey(key);
+    BCryptCloseAlgorithmProvider(alg, 0);
+  }
+  std::string sign(const std::string& message) {
+    auto digest = sha256(message);
+    BCRYPT_PKCS1_PADDING_INFO padding{BCRYPT_SHA256_ALGORITHM};
+    ULONG size = 0;
+    BCryptSignHash(key, &padding, reinterpret_cast<PUCHAR>(digest.data()), 32, nullptr, 0, &size, BCRYPT_PAD_PKCS1);
+    std::string signature(size, '\0');
+    BCryptSignHash(key, &padding, reinterpret_cast<PUCHAR>(digest.data()), 32, reinterpret_cast<PUCHAR>(signature.data()), size, &size,
+                   BCRYPT_PAD_PKCS1);
+    return signature;
+  }
+  std::string jwt(const json& claims, const std::string& kid = "k1") {
+    auto signed_part = base64url_encode(json{{"alg", "RS256"}, {"kid", kid}}.dump()) + "." + base64url_encode(claims.dump());
+    return signed_part + "." + base64url_encode(sign(signed_part));
+  }
+  json jwks() { return {{"keys", {{{"kid", "k1"}, {"kty", "RSA"}, {"alg", "RS256"}, {"n", base64url_encode(n)}, {"e", base64url_encode(e)}}}}}; }
+};
+
+static void test_oauth_and_chatgpt() {
+  CHECK(base64url_encode("\xfb\xff") == "-_8" && base64url_decode("-_8") == "\xfb\xff" && !base64url_decode("a+b=") && !base64url_decode("a"));
+  CHECK(base64url_encode(sha256("abc")) == "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
+  CHECK(random_token().size() == 43 && random_token() != random_token());
+  CHECK(form_body({{"a b", "c&d"}, {"e", "f"}}) == "a%20b=c%26d&e=f");
+
+  auto params = parse_callback("GET /auth/callback?state=abc&code=hello%2Bworld HTTP/1.1", "/auth/callback", "abc");
+  CHECK(params && (*params)["code"] == "hello+world");
+  CHECK(!parse_callback("GET /auth/callback?state=abc&code=x HTTP/1.1", "/wrong", "abc"));
+  CHECK(!parse_callback("GET /auth/callback?state=abc&code=x HTTP/1.1", "/auth/callback", "wrong"));
+  CHECK(!parse_callback("GET /auth/callback?state=abc&state=abc&code=x HTTP/1.1", "/auth/callback", "abc"));
+  CHECK(!parse_callback("GET /auth/callback?state=abc&code=x&error=denied HTTP/1.1", "/auth/callback", "abc"));
+  CHECK(!parse_callback("POST /auth/callback?state=abc HTTP/1.1", "/auth/callback", "abc"));
+  CHECK(!parse_callback("GET //evil/auth/callback?state=abc HTTP/1.1", "/auth/callback", "abc"));
+
+  // Rückruf-Server mit echtem Socket: liest den ganzen Kopf und antwortet vollständig.
+  CallbackServer server;
+  std::string browser_reply;
+  std::thread browser([&] {
+    SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(server.port()));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    connect(client, reinterpret_cast<sockaddr*>(&address), sizeof address);
+    auto bad = std::string("GET /cb?state=falsch HTTP/1.1\r\n\r\n");
+    send(client, bad.data(), static_cast<int>(bad.size()), 0);
+    char buffer[4096];
+    while (recv(client, buffer, sizeof buffer, 0) > 0) {
+    }
+    closesocket(client);
+    client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    connect(client, reinterpret_cast<sockaddr*>(&address), sizeof address);
+    auto request = "GET /cb?state=s&code=c HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: " + std::string(6000, 'x') + "\r\n\r\n";
+    send(client, request.data(), static_cast<int>(request.size()), 0);
+    for (int n; (n = recv(client, buffer, sizeof buffer, 0)) > 0;) browser_reply.append(buffer, static_cast<size_t>(n));
+    closesocket(client);
+  });
+  auto received = server.wait("/cb", "s", std::chrono::seconds(10));
+  browser.join();
+  CHECK(received["code"] == "c" && browser_reply.starts_with("HTTP/1.1 200 OK\r\n") && browser_reply.ends_with("zurückkehren."));
+
+  // ID-Token: Signatur, Aussteller, Empfänger, Nonce und Ablauf.
+  TestSigner signer;
+  CHECK(rsa_sha256_verify(signer.n, signer.e, "hallo", signer.sign("hallo")) && !rsa_sha256_verify(signer.n, signer.e, "hallo!", signer.sign("hallo")));
+  json claims = {{"iss", "https://auth.openai.com"}, {"aud", "client"}, {"nonce", "n1"}, {"exp", 2000}, {"sub", "user"}, {"email", "a@b.c"}};
+  CHECK(verify_id_token(signer.jwt(claims), signer.jwks(), "client", "n1", 1000)["email"] == "a@b.c");
+  CHECK(throws([&] { verify_id_token(signer.jwt(claims), signer.jwks(), "client", "n1", 2000); }));
+  CHECK(throws([&] { verify_id_token(signer.jwt(claims), signer.jwks(), "anderer", "n1", 1000); }));
+  CHECK(throws([&] { verify_id_token(signer.jwt(claims), signer.jwks(), "client", "n2", 1000); }));
+  CHECK(throws([&] { verify_id_token(signer.jwt(claims, "k2"), signer.jwks(), "client", "n1", 1000); }));
+  auto multi = claims;
+  multi["aud"] = {"client", "other"};
+  CHECK(throws([&] { verify_id_token(signer.jwt(multi), signer.jwks(), "client", "n1", 1000); }));
+  multi["azp"] = "client";
+  CHECK(verify_id_token(signer.jwt(multi), signer.jwks(), "client", "n1", 1000)["sub"] == "user");
+  auto forged = signer.jwt(claims);
+  forged[forged.find('.') + 2] ^= 1;
+  CHECK(throws([&] { verify_id_token(forged, signer.jwks(), "client", "n1", 1000); }));
+
+  auto assistant = Msg::assistant("Checking");
+  assistant.provider_data = json::parse(
+      R"([{"type":"reasoning","id":"rs_1","encrypted_content":"opaque"},{"type":"function_call","namespace":"jarvis","name":"clock","call_id":"call_1","arguments":"{}"}])");
+  auto items = chatgpt_input({Msg::user("Wie spät?"), assistant, Msg::tool_result("call_1", "12:00")});
+  CHECK(items.size() == 4 && items[1]["encrypted_content"] == "opaque" && items[3]["call_id"] == "call_1" && items[3]["output"] == "12:00");
+  Secrets secrets;
+  CHECK(throws([&] { chatgpt_access_token(secrets); }));
+}
+
+static void test_google() {
+  CHECK(parse_rfc3339("1970-01-01T01:00:00+01:00") == 0 && parse_rfc3339("2000-03-01T00:00:00Z") == 951868800LL);
+  CHECK(parse_rfc3339("2026-11-20T08:00:00Z") == parse_rfc3339("2026-11-20T09:00:00+01:00"));
+  CHECK(parse_rfc3339("2026-11-20T08:00:00.250Z") == parse_rfc3339("2026-11-20T08:00:00Z"));
+  for (auto bad : {"2026-11-20 08:00", "2026-11-20T08:00:00", "2026-02-30T08:00:00Z", "2026-11-20T25:00:00Z", "gestern"})
+    CHECK(!parse_rfc3339(bad));
+  std::string original;
+  for (int i = 0; i < 12; ++i) original += "Angebot für 🦊 und Grüße — ";
+  auto encoded = encode_mail_subject(original);
+  std::string decoded;
+  bool short_words = true;
+  for (size_t start = 0; start < encoded.size();) {
+    auto end = encoded.find("\r\n ", start);
+    if (end == std::string::npos) end = encoded.size();
+    auto word = encoded.substr(start, end - start);
+    short_words = short_words && word.size() <= 75 && word.starts_with("=?UTF-8?B?") && word.ends_with("?=");
+    decoded += base64_decode(word.substr(10, word.size() - 12)).value_or("?");
+    start = end + 3;
+  }
+  CHECK(short_words && decoded == original);
+  CHECK(valid_mail_address("anna.muster+james@example.at"));
+  for (auto bad : {"", "a@b@c", "@example.at", "anna@", "anna müller@x.at", "a,b@x.at"}) CHECK(!valid_mail_address(bad));
+  CHECK(drive_query("Rechnung") == "(name contains 'Rechnung' or fullText contains 'Rechnung') and trashed = false");
+  CHECK(drive_query("x' or name contains 'y").find("x\\' or name contains \\'y") != std::string::npos);
+  CHECK(drive_query("a\\b").find("a\\\\b") != std::string::npos);
+  CHECK(valid_drive_id("1AbC-def_GHI234567890") && !valid_drive_id("kurz") && !valid_drive_id("../../etc/passwd") &&
+        !valid_drive_id(std::string(101, 'a')));
+  auto permissions = default_permissions();
+  CHECK(tool_allowed(permissions, "drive_read") && !tool_allowed(permissions, "send_gmail") && tool_allowed(permissions, "mcp_notion_search"));
+  permissions["google_read"] = false;
+  CHECK(!tool_allowed(permissions, "search_gmail"));
+  auto registry = Registry::standard();
+  for (auto name : {"search_gmail", "list_calendar_events", "send_gmail", "create_calendar_event", "drive_search", "drive_read",
+                    "tasks_list", "tasks_add", "contacts_search"})
+    CHECK(registry.get(name) && registry.get(name)->confirm);
+  Db db;
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  CHECK(throws([&] { registry.get("tasks_list")->run(json::object(), ctx); }));
+  CHECK(throws([&] { registry.get("send_gmail")->run({{"to", "a@b@c"}, {"subject", "x"}, {"body", "y"}}, ctx); }));
+}
+
+/// Kleiner MCP-Server für den Test: `james_tests --mcp-server` spricht JSON-Zeilen über stdin/stdout.
+static int mcp_test_server() {
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    auto message = json::parse(line, nullptr, false);
+    if (!message.is_object() || !message.contains("id")) continue;
+    auto method = message.value("method", "");
+    json result;
+    if (method == "initialize") {
+      result = {{"protocolVersion", kMcpProtocol}, {"capabilities", {{"tools", json::object()}}}, {"serverInfo", {{"name", "Test"}}}};
+    } else if (method == "tools/list") {
+      result = {{"tools",
+                 {{{"name", "echo"}, {"description", "Gibt Text zurück"},
+                   {"inputSchema", {{"$schema", "x"}, {"type", "object"}, {"properties", {{"text", {{"type", "string"}}}}}}}},
+                  {{"name", "kaputt.werkzeug"}, {"description", "Meldet Fehler"}}}}};
+    } else if (method == "tools/call") {
+      auto params = message["params"];
+      if (params.value("name", "") == "echo")
+        result = {{"content", {{{"type", "text"}, {"text", "Echo: " + params["arguments"].value("text", "")}}}}};
+      else
+        result = {{"isError", true}, {"content", {{{"type", "text"}, {"text", "geht nicht"}}}}};
+    } else {
+      std::cout << json{{"jsonrpc", "2.0"}, {"id", message["id"]}, {"error", {{"code", -32601}, {"message", "unbekannt"}}}}.dump() << "\n" << std::flush;
+      continue;
+    }
+    // Eine Benachrichtigung zwischendurch darf die Antwort nicht stören.
+    std::cout << json{{"jsonrpc", "2.0"}, {"method", "notifications/message"}}.dump() << "\n";
+    std::cout << json{{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", result}}.dump() << "\n" << std::flush;
+  }
+  return 0;
+}
+
+static void test_mcp() {
+  json good = json::parse(R"([{"id":"notion","name":"Notion","kind":"http","url":"https://mcp.notion.com/mcp","enabled":true},
+                              {"id":"files","name":"Dateien","kind":"stdio","command":"npx","args":["-y","server"]}])");
+  validate_connectors(good);
+  for (auto bad : {R"([{"id":"Gross","name":"x","command":"a"}])", R"([{"id":"a","name":"","command":"a"}])",
+                   R"([{"id":"a","name":"x","kind":"http","url":"http://example.com/mcp"}])", R"([{"id":"a","name":"x","kind":"ftp"}])",
+                   R"([{"id":"a","name":"x","command":"a","evil":1}])", R"([{"id":"a","name":"x","command":"a"},{"id":"a","name":"y","command":"b"}])"})
+    CHECK(throws([&] { validate_connectors(json::parse(bad)); }));
+  validate_connectors(json::parse(R"([{"id":"lokal","name":"Lokal","kind":"http","url":"http://127.0.0.1:8080/mcp"}])"));
+  CHECK(connector_token_key("notion") == "connector_notion_token" && connector_token_owner("connector_notion_token") == "notion" &&
+        connector_token_owner("openai_api_key").empty() && connector_token_owner("connector_Böse_token").empty());
+  CHECK(exposed_tool_name("notion", "search pages!") == "mcp_notion_search_pages_" && exposed_tool_name("a", std::string(100, 'x')).size() == 64);
+  auto schema = clean_tool_schema({{"$schema", "x"}, {"type", "array"}});
+  CHECK(schema == json({{"type", "object"}, {"properties", json::object()}}));
+  CHECK(mcp_call_text(json::parse(R"({"content":[{"type":"text","text":"A"},{"type":"image"},{"type":"resource","resource":{"text":"B"}}]})")) ==
+        "A\n[image-Inhalt nicht dargestellt]\nB");
+  CHECK(mcp_call_text(json::parse(R"({"structuredContent":{"x":1}})")) == R"({"x":1})");
+  CHECK(throws([] { mcp_call_text(json::parse(R"({"isError":true,"content":[]})")); }));
+  auto reply = mcp_event_reply("event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1}\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":2}\r\n\r\n", 2);
+  CHECK(reply && (*reply)["id"] == 2 && !mcp_event_reply("data: {}\n\n", 3));
+
+  // Echter Ablauf mit einem lokalen Programm.
+  wchar_t self[MAX_PATH];
+  GetModuleFileNameW(nullptr, self, MAX_PATH);
+  json local = {{"id", "test"}, {"name", "Test"}, {"kind", "stdio"}, {"command", narrow(self)}, {"args", {"--mcp-server"}}, {"enabled", true}};
+  auto hub = std::make_shared<McpHub>();
+  CHECK((hub->check(local, std::nullopt) == std::vector<std::string>{"echo", "kaputt.werkzeug"}));
+  Secrets secrets;
+  auto status = hub->refresh(json::array({local}), secrets);
+  CHECK(status.size() == 1 && status[0]["ok"] == true && status[0]["tools"].size() == 2);
+  auto registry = Registry::standard().with_connectors(hub);
+  auto echo = registry.get("mcp_test_echo");
+  CHECK(echo && echo->confirm && !echo->parameters.contains("$schema"));
+  Db db;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  CHECK(echo && echo->run({{"text", "Hallo"}}, ctx).summary.ends_with("Echo: Hallo"));
+  CHECK(throws([&] { registry.get("mcp_test_kaputt_werkzeug")->run(json::object(), ctx); }));
+  auto permissions = default_permissions();
+  CHECK(std::ranges::any_of(registry.specs_for(permissions), [](const ToolSpec& s) { return s.name == "mcp_test_echo"; }));
+  permissions["connectors"] = false;
+  CHECK(!std::ranges::any_of(registry.specs_for(permissions), [](const ToolSpec& s) { return s.name.starts_with("mcp_"); }));
+  CHECK(hub->refresh(json::array(), secrets).empty() && !registry.get("mcp_test_echo"));
+  json missing = {{"id", "weg"}, {"name", "Weg"}, {"command", "gibt-es-nicht-xyz"}};
+  CHECK(hub->refresh(json::array({missing}), secrets)[0]["ok"] == false);
+}
+
 static void test_tools() {
   auto registry = Registry::standard();
   Db db;
@@ -395,9 +748,45 @@ static void test_tools() {
   CHECK(throws([&] { remember->run({{"fact", std::string(401, 'a')}}, ctx); }));
   CHECK(weather_text(95) == "Gewitter" && weather_icon(61) == "🌧️");
   CHECK(!registry.get("gibt_es_nicht") && !registry.get("get_weather")->confirm);
+  for (auto name : {"system_info", "search_web", "read_wikipedia", "read_webpage", "music_search", "add_income", "list_income"})
+    CHECK(registry.get(name) != nullptr);
+  CHECK(registry.get("read_webpage")->confirm && registry.get("system_info")->confirm);
+  auto info = registry.get("system_info")->run(json::object(), ctx).summary;
+  CHECK(info.find("Windows") != std::string::npos && info.find("Arbeitsspeicher") != std::string::npos);
+  auto income = registry.get("add_income");
+  auto added = income->run({{"amount", 250.5}, {"source", "Kunde A"}, {"date", "2026-11-10"}}, ctx);
+  CHECK(added.summary == "Einnahme 1 gespeichert: 250.50, Kunde A, 2026-11-10." && added.panel &&
+        added.panel->data["since"] == "2026-11-01" && added.panel->data["total"] == 250.5);
+  income->run({{"amount", 100}, {"source", "Kunde B"}, {"date", "2026-10-01"}}, ctx);
+  CHECK(throws([&] { income->run({{"amount", -1}, {"source", "x"}, {"date", "2026-10-01"}}, ctx); }));
+  CHECK(throws([&] { income->run({{"amount", 1}, {"source", "x"}, {"date", "2026-02-30"}}, ctx); }));
+  auto listed = registry.get("list_income")->run({{"since", "2026-11-01"}}, ctx);
+  CHECK(listed.panel && listed.panel->data["entries"].size() == 1);
+  CHECK(throws([&] { registry.get("read_webpage")->run({{"url", "https://127.0.0.1/"}}, ctx); }));
   auto prompt = memory_prompt({{1, "Heißt Fabio"}, {4, "Arbeitet an James"}});
   CHECK(prompt.find("- [1] Heißt Fabio\n- [4] Arbeitet an James") != std::string::npos);
   CHECK(memory_prompt({}).find("Noch ist nichts gespeichert.") != std::string::npos);
+}
+
+static void test_speech_and_ocr() {
+  auto body = tts_request_body("  Hallo  ", "", "");
+  CHECK(body["voice"] == "marin" && body["input"] == "Hallo" && body["model"] == kTtsModel && body["response_format"] == "mp3");
+  CHECK(tts_request_body("Hallo", "", "male")["voice"] == "cedar" && tts_request_body("Hallo", "cedar", "female")["voice"] == "cedar");
+  CHECK(throws([] { tts_request_body(" ", "", ""); }) && throws([] { tts_request_body("Hallo", "robot", ""); }));
+  CHECK(throws([] { tts_request_body(std::string(kTtsMaxChars + 1, 'a'), "", ""); }));
+  CHECK(audio_extension("audio/webm;codecs=opus") == "webm" && audio_extension("audio/wav") == "wav");
+  CHECK(throws([] { audio_extension("video/mp4"); }));
+  auto [form, type] = multipart_form({{"model", "whisper-1"}}, "file", "a.wav", "audio/wav", "RIFF");
+  auto boundary = type.substr(type.find("boundary=") + 9);
+  CHECK(starts_with(type, "multipart/form-data; boundary=----James") &&
+        form.find("name=\"model\"\r\n\r\nwhisper-1\r\n") != std::string::npos &&
+        form.find("filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n--" + boundary + "--") != std::string::npos);
+  CHECK(valid_sdp("v=0\r\nm=audio 9 UDP\r\n") && !valid_sdp("x") && !valid_sdp("v=0\r\nm=video "));
+  CHECK(base64_decode("SGFsbG8=") == "Hallo" && !base64_decode("***"));
+  CHECK(throws([] { check_ocr_image("GIF89a"); }) && throws([] { check_ocr_image(std::string(8 * 1024 * 1024 + 1, 'x')); }));
+  // Echtes Windows-OCR mit einem leeren 1x1-PNG: liefert keinen Text, aber keinen Fehler.
+  auto png = base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+  CHECK(png && recognize_text(*png).empty());
 }
 
 static void test_app() {
@@ -416,10 +805,32 @@ static void test_app() {
   CHECK(throws([&] { app.invoke("open_url", {{"url", "file:///C:/"}}); }));
   CHECK(throws([&] { app.invoke("gibt_es_nicht", json::object()); }));
   CHECK(app.invoke("list_conversations", json::object()).empty());
+  // OpenAI-Dienste nur mit passender Einstellung.
+  CHECK(throws([&] { app.invoke("synthesize_speech", {{"text", "Hallo"}}); }));
+  CHECK(throws([&] { app.invoke("transcribe_audio", {{"audio", "AAAA"}, {"mime", "audio/webm"}}); }));
+  CHECK(throws([&] { app.invoke("start_live", {{"sdp", "v=0\r\nm=audio 9\r\n"}}); }));
+  CHECK(throws([&] { app.invoke("screenshot_text", {{"image", "R0lGODlh"}}); }));
 }
 
-int main() {
+/// Nur mit JAMES_LIVE=1: echte Netzwerkaufrufe der Werkzeuge.
+static void test_live() {
+  if (!env_path(L"JAMES_LIVE")) return;
+  auto registry = Registry::standard();
+  Db db;
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  auto page = registry.get("read_webpage")->run({{"url", "https://example.com/"}}, ctx);
+  CHECK(page.panel && page.panel->data["title"] == "Example Domain");
+  auto redirected = registry.get("read_webpage")->run({{"url", "https://de.wikipedia.org/wiki/Spezial:Zuf%C3%A4llige_Seite"}}, ctx);
+  CHECK(redirected.summary.find("wikipedia.org/wiki/") != std::string::npos);
+  CHECK(registry.get("search_web")->run({{"query", "Donau"}}, ctx).summary.find("curid=") != std::string::npos);
+  CHECK(registry.get("read_wikipedia")->run({{"title", "Wien"}}, ctx).summary.find("Wien") != std::string::npos);
+}
+
+int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--mcp-server") return mcp_test_server();
   SetConsoleOutputCP(65001);
+  test_live();
   test_text_helpers();
   test_calc();
   test_html();
@@ -430,6 +841,11 @@ int main() {
   test_confirmations();
   test_turns();
   test_tools();
+  test_business();
+  test_oauth_and_chatgpt();
+  test_google();
+  test_mcp();
+  test_speech_and_ocr();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

@@ -2,10 +2,13 @@
 // Gleiches Schema wie die Tauri-Version, damit vorhandene Daten weiter gelten.
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,11 +46,27 @@ class Db {
   json list_conversations();
   std::vector<std::pair<std::string, std::string>> conversation_messages(long long id);
   bool delete_conversation(long long id);
+  long long add_income(double amount, const std::string& source, const std::string& date, const std::string& note);
+  /// Einnahmen ab `since` (YYYY-MM-DD), neueste zuerst, höchstens 500.
+  json list_income(const std::string& since);
+
+  /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
+  json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);
+  /// Fällige Suche: (Generation, Ende). Eine Generation kennzeichnet einen Lauf, auch nach Stopp und Neustart.
+  std::optional<std::pair<long long, long long>> due_research(long long now);
+  /// Speichert das Ergebnis; `hits` = nullopt behält die letzten Treffer.
+  void finish_research(long long generation, long long now, const std::optional<json>& hits, const std::string& issue);
+  /// Wartet höchstens `timeout`, bis sich die Auftragssuche ändert oder `stop` angefordert wird.
+  void wait_research(std::stop_token stop, std::chrono::milliseconds timeout);
 
  private:
   void exec(const char* sql);
   sqlite3* db_ = nullptr;
   std::mutex mutex_;
+  std::mutex research_mutex_;
+  std::condition_variable_any research_changed_;
+  unsigned long long research_version_ = 0;
+  void notify_research();
 };
 
 }  // namespace james

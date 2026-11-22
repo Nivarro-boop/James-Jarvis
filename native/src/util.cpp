@@ -97,6 +97,20 @@ std::string base64_encode(std::string_view data) {
   return out;
 }
 
+std::optional<std::string> base64_decode(std::string_view text) {
+  if (text.empty()) return std::string();
+  if (text.size() > 0x7fffffff) return std::nullopt;
+  DWORD size = 0;
+  if (!CryptStringToBinaryA(text.data(), static_cast<DWORD>(text.size()), CRYPT_STRING_BASE64, nullptr, &size, nullptr, nullptr))
+    return std::nullopt;
+  std::string out(size, '\0');
+  if (!CryptStringToBinaryA(text.data(), static_cast<DWORD>(text.size()), CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(out.data()), &size,
+                            nullptr, nullptr))
+    return std::nullopt;
+  out.resize(size);
+  return out;
+}
+
 std::string url_encode(std::string_view text) {
   static const char* hex = "0123456789ABCDEF";
   std::string out;

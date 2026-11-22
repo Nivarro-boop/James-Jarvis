@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace james {
 
@@ -118,6 +119,33 @@ HttpResponse http(const HttpRequest& request) {
   WinHttpQueryHeaders(handle.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                       &status, &size, WINHTTP_NO_HEADER_INDEX);
   response.status = static_cast<int>(status);
+  auto header = [&](DWORD query) {
+    DWORD bytes = 0;
+    WinHttpQueryHeaders(handle.value, query, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER, &bytes, WINHTTP_NO_HEADER_INDEX);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || bytes == 0 || bytes > 16384) return std::string();
+    std::wstring value(bytes / sizeof(wchar_t), L'\0');
+    if (!WinHttpQueryHeaders(handle.value, query, WINHTTP_HEADER_NAME_BY_INDEX, value.data(), &bytes, WINHTTP_NO_HEADER_INDEX))
+      return std::string();
+    value.resize(bytes / sizeof(wchar_t));
+    return narrow(value);
+  };
+  for (auto& raw : [&] {
+         std::vector<std::string> lines;
+         auto all = header(WINHTTP_QUERY_RAW_HEADERS_CRLF);
+         for (size_t start = 0; start < all.size();) {
+           auto end = all.find("\r\n", start);
+           if (end == std::string::npos) end = all.size();
+           lines.push_back(all.substr(start, end - start));
+           start = end + 2;
+         }
+         return lines;
+       }()) {
+    auto colon = raw.find(':');
+    if (colon == std::string::npos || colon == 0) continue;
+    response.headers[to_lower_ascii(trim(raw.substr(0, colon)))] = trim(raw.substr(colon + 1));
+  }
+  response.location = header(WINHTTP_QUERY_LOCATION);
+  response.content_type = to_lower_ascii(header(WINHTTP_QUERY_CONTENT_TYPE));
   for (;;) {
     DWORD available = 0;
     if (!WinHttpQueryDataAvailable(handle.value, &available)) fail(GetLastError());

@@ -1,6 +1,6 @@
 import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
-import { getBackend, isDesktop, isNative, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
+import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
 import { setupProblems, verifyAndSaveKey } from "./setupLogic";
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
 import { localVoiceLabel, localVoiceRemove, localVoiceStored, localVoiceSynthesize } from "./localTts";
@@ -185,7 +185,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   // Bei der Einrichtung gilt die neue Standardstimme, auch wenn noch die frühere Voreinstellung gespeichert ist.
   const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "martin" } : {}),
     // Der C++-Kern kennt die ChatGPT-Anmeldung noch nicht: dann startet James mit der lokalen KI.
-    ...(isNative && settings.provider === "chatgpt" ? { provider: "lmstudio" } : {}), tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
+    tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
   const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
   const [showProviders, setShowProviders] = useState(!onboarding || !["chatgpt", "lmstudio"].includes(settings.provider));
   const [keys, setKeys] = useState<Record<string, string>>({});

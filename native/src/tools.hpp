@@ -2,6 +2,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -13,6 +14,7 @@ namespace james {
 
 class Db;
 class Secrets;
+class McpHub;
 
 struct Panel {
   std::string kind, title;
@@ -45,11 +47,14 @@ struct Tool {
 class Registry {
  public:
   static Registry standard();
-  const Tool* get(const std::string& name) const;
+  /// Nimmt die Werkzeuge verbundener Apps dazu; sie ändern sich, wenn der Nutzer Verbindungen anpasst.
+  Registry& with_connectors(std::shared_ptr<McpHub> hub);
+  std::shared_ptr<const Tool> get(const std::string& name) const;
   std::vector<ToolSpec> specs_for(const json& permissions) const;
 
  private:
   std::vector<Tool> tools_;
+  std::shared_ptr<McpHub> connectors_;
 };
 
 std::string weather_text(long long code);

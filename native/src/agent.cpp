@@ -258,7 +258,7 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
     }
 
     for (auto& call : calls) {
-      const Tool* tool = registry.get(call.name);
+      auto tool = registry.get(call.name);
       if (!tool) {
         history.push_back(Msg::tool_result(call.id, "Unbekanntes Tool: " + call.name));
         continue;

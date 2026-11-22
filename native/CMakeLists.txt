@@ -9,7 +9,7 @@ if(NOT MSVC)
   message(FATAL_ERROR "James wird mit MSVC (Visual Studio Build Tools) gebaut.")
 endif()
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Statische C-Laufzeit: keine VC-Redistributable nötig, eine einzelne EXE.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -58,15 +58,33 @@ add_library(james_core STATIC
   src/agent.cpp
   src/local_llm.cpp
   src/voice_server.cpp
+  src/speech.cpp
+  src/business.cpp
+  src/oauth.cpp
+  src/chatgpt.cpp
+  src/google.cpp
+  src/mcp.cpp
+  src/ocr.cpp
   src/app.cpp)
 target_include_directories(james_core PUBLIC src)
-target_link_libraries(james_core PUBLIC nlohmann_json::nlohmann_json sqlite3 winhttp crypt32 shell32 ole32 bcrypt ws2_32)
+target_link_libraries(james_core PUBLIC nlohmann_json::nlohmann_json sqlite3 winhttp crypt32 shell32 ole32 bcrypt ws2_32 windowsapp)
 target_compile_definitions(james_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_options(james_core PUBLIC /W4 /utf-8 /permissive- /EHsc /Zc:__cplusplus)
 # Der Stimm-Server liegt als Python-Skript im Repo und wird in die EXE eingebettet.
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../voice-server/server.py VOICE_SCRIPT HEX)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," VOICE_SCRIPT "${VOICE_SCRIPT}")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/voice_script.inc "${VOICE_SCRIPT}")
+# Google-OAuth-Client der Desktop-App (nicht im Repo): liegt neben der Tauri-Version.
+set(GOOGLE_CLIENT_FILE ${CMAKE_CURRENT_SOURCE_DIR}/../src-tauri/google-client.local.json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GOOGLE_CLIENT_FILE})
+if(EXISTS ${GOOGLE_CLIENT_FILE})
+  file(READ ${GOOGLE_CLIENT_FILE} GOOGLE_CLIENT HEX)
+else()
+  set(GOOGLE_CLIENT "")
+endif()
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," GOOGLE_CLIENT "${GOOGLE_CLIENT}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/google_client.inc
+     "constexpr unsigned char kGoogleClientBytes[] = {${GOOGLE_CLIENT} 0};\nconst std::string kGoogleClient(reinterpret_cast<const char*>(kGoogleClientBytes), sizeof kGoogleClientBytes - 1);\n")
 target_include_directories(james_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 add_executable(james WIN32 src/main.cpp src/james.rc)

@@ -40,6 +40,12 @@ bool tool_allowed(const json& p, const std::string& tool) {
     return flag(p, "business");
   if (tool == "payout_options") return flag(p, "business") && flag(p, "web");
   if (tool == "remember" || tool == "forget_memory") return flag(p, "memory");
+  static const std::set<std::string> google_read{"search_gmail", "list_calendar_events", "drive_search",
+                                                 "drive_read",   "tasks_list",           "contacts_search"};
+  if (google_read.count(tool)) return flag(p, "google_read");
+  if (tool == "send_gmail" || tool == "create_calendar_event" || tool == "tasks_add") return flag(p, "google_write");
+  // Eingebaute Werkzeuge beginnen nie mit diesem Präfix.
+  if (tool.starts_with("mcp_")) return flag(p, "connectors");
   return false;
 }
 
@@ -75,6 +81,13 @@ static void validate_object(const json& args, const json& schema) {
       valid = value.is_number() && std::isfinite(value.get<double>());
     } else if (type == "boolean") {
       valid = value.is_boolean();
+    } else if (type == "array" && rule->contains("items") && (*rule)["items"].value("type", "") == "object") {
+      if (!value.is_array()) throw Error("Liste für " + key + " erwartet.");
+      auto limit = rule->find("maxItems");
+      if (limit == rule->end() || !limit->is_number_integer() || limit->get<long long>() < 0 || value.size() > limit->get<size_t>())
+        throw Error("Zu viele Einträge für " + key + ".");
+      for (auto& item : value) validate_object(item, (*rule)["items"]);
+      valid = true;
     }
     if (!valid) throw Error("Ungültiger Wert für " + key + ".");
     if (auto choices = rule->find("enum"); choices != rule->end() && choices->is_array()) {

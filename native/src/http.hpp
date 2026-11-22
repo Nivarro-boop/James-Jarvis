@@ -1,6 +1,7 @@
 // HTTP über WinHTTP (in Windows eingebaut). Nur HTTPS ins Internet, HTTP nur zu 127.0.0.1.
 #pragma once
 
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,10 @@ struct HttpRequest {
 struct HttpResponse {
   int status = 0;
   std::string body;
+  /// Ziel einer Weiterleitung und Inhaltstyp (klein geschrieben); leer, wenn nicht gesendet.
+  std::string location, content_type;
+  /// Alle Header, Namen klein geschrieben.
+  std::map<std::string, std::string> headers;
   bool ok() const { return status >= 200 && status < 300; }
 };
 

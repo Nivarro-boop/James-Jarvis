@@ -38,6 +38,11 @@ class Stmt {
     sqlite3_bind_int64(stmt_, index, value);
     return *this;
   }
+  Stmt& bind(int index, std::integral auto value) { return bind(index, static_cast<long long>(value)); }
+  Stmt& bind(int index, double value) {
+    sqlite3_bind_double(stmt_, index, value);
+    return *this;
+  }
   Stmt& bind(int index, const std::string& value) {
     sqlite3_bind_text(stmt_, index, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT);
     return *this;
@@ -50,6 +55,7 @@ class Stmt {
     fail();
   }
   long long integer(int column) { return sqlite3_column_int64(stmt_, column); }
+  double real(int column) { return sqlite3_column_double(stmt_, column); }
   std::string text(int column) {
     auto* data = reinterpret_cast<const char*>(sqlite3_column_text(stmt_, column));
     return data ? std::string(data, sqlite3_column_bytes(stmt_, column)) : std::string();
@@ -264,6 +270,107 @@ bool Db::delete_conversation(long long id) {
   delete_conversation_rows(db_, id, &deleted);
   tx.commit();
   return deleted;
+}
+
+long long Db::add_income(double amount, const std::string& source, const std::string& date, const std::string& note) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "INSERT INTO income (amount, source, date, note) VALUES (?1, ?2, ?3, ?4)")
+      .bind(1, amount)
+      .bind(2, source)
+      .bind(3, date)
+      .bind(4, note)
+      .step();
+  return sqlite3_last_insert_rowid(db_);
+}
+
+json Db::list_income(const std::string& since) {
+  std::lock_guard lock(mutex_);
+  Stmt stmt(db_, "SELECT id, amount, source, date, note FROM income WHERE date >= ?1 ORDER BY date DESC, id DESC LIMIT 500");
+  stmt.bind(1, since);
+  json rows = json::array();
+  while (stmt.step())
+    rows.push_back({{"id", stmt.integer(0)}, {"amount", stmt.real(1)}, {"source", stmt.text(2)}, {"date", stmt.text(3)}, {"note", stmt.text(4)}});
+  return rows;
+}
+
+void Db::notify_research() {
+  {
+    std::lock_guard lock(research_mutex_);
+    ++research_version_;
+  }
+  research_changed_.notify_all();
+}
+
+void Db::wait_research(std::stop_token stop, std::chrono::milliseconds timeout) {
+  std::unique_lock lock(research_mutex_);
+  auto seen = research_version_;
+  research_changed_.wait_for(lock, stop, timeout, [&] { return research_version_ != seen; });
+}
+
+json Db::research_command(const std::string& action, std::optional<long long> duration, long long now, bool web) {
+  bool changed = false;
+  json status;
+  {
+    std::lock_guard lock(mutex_);
+    if (action == "start") {
+      if (!web) throw Error("Aktiviere die Websuche in den Einstellungen.");
+      if (!duration || *duration <= 0) throw Error("Wie lange soll die Suche laufen? Gib eine positive Dauer an.");
+      // Bis Jahr 9999, wie die Zeitrechnung der Oberfläche.
+      if (*duration > 253402300799LL - now) throw Error("Die Endzeit liegt außerhalb des unterstützten Zeitbereichs.");
+      Stmt(db_,
+           "INSERT INTO earning_run(id,started,deadline) VALUES(1,?1,?2) "
+           "ON CONFLICT(id) DO UPDATE SET started=excluded.started,deadline=excluded.deadline,"
+           "stopped=0,checked=0,report='',issue='',generation=generation+1 WHERE stopped=1 OR deadline<=?1")
+          .bind(1, now)
+          .bind(2, now + *duration)
+          .step();
+      changed = sqlite3_changes(db_) > 0;
+    } else if (action == "stop") {
+      Stmt(db_, "UPDATE earning_run SET stopped=1 WHERE deadline>?1 AND stopped=0").bind(1, now).step();
+      changed = true;
+    } else if (action != "status") {
+      throw Error("Unbekannte Rechercheaktion.");
+    }
+    Stmt stmt(db_, "SELECT started,deadline,stopped,checked,report,issue,generation FROM earning_run WHERE id=1");
+    if (!stmt.step()) {
+      status = {{"state", "idle"}, {"generation", nullptr}, {"started", nullptr}, {"deadline", nullptr}, {"checked", nullptr},
+                {"hits", json::array()}, {"legacy_report", ""}, {"issue", ""}};
+    } else {
+      long long deadline = stmt.integer(1), checked = stmt.integer(3);
+      auto report = stmt.text(4);
+      auto hits = json::parse(report, nullptr, false);
+      bool structured = hits.is_array();
+      status = {{"state", stmt.integer(2) ? "stopped" : deadline <= now ? "finished" : web ? "running" : "paused"},
+                {"generation", stmt.integer(6)},
+                {"started", stmt.integer(0)},
+                {"deadline", deadline},
+                {"checked", checked > 0 ? json(checked) : json(nullptr)},
+                {"hits", structured ? hits : json::array()},
+                {"legacy_report", structured ? "" : report},
+                {"issue", stmt.text(5)}};
+    }
+  }
+  if (changed) notify_research();
+  return status;
+}
+
+std::optional<std::pair<long long, long long>> Db::due_research(long long now) {
+  std::lock_guard lock(mutex_);
+  Stmt stmt(db_, "SELECT generation,deadline FROM earning_run WHERE stopped=0 AND deadline>?1 AND (checked=0 OR checked<=?1-900)");
+  stmt.bind(1, now);
+  if (!stmt.step()) return std::nullopt;
+  return std::pair{stmt.integer(0), stmt.integer(1)};
+}
+
+void Db::finish_research(long long generation, long long now, const std::optional<json>& hits, const std::string& issue) {
+  std::lock_guard lock(mutex_);
+  if (hits) {
+    Stmt(db_, "UPDATE earning_run SET checked=?1,report=?2,issue=?3 WHERE generation=?4 AND stopped=0 AND deadline>?1")
+        .bind(1, now).bind(2, hits->dump()).bind(3, issue).bind(4, generation).step();
+  } else {
+    Stmt(db_, "UPDATE earning_run SET checked=?1,issue=?2 WHERE generation=?3 AND stopped=0 AND deadline>?1")
+        .bind(1, now).bind(2, issue).bind(3, generation).step();
+  }
 }
 
 }  // namespace james
