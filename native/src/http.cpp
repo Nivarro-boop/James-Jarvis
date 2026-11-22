@@ -1,0 +1,135 @@
+#include "http.hpp"
+
+#include <windows.h>
+#include <winhttp.h>
+
+#include <memory>
+#include <mutex>
+
+namespace james {
+
+namespace {
+
+struct Handle {
+  HINTERNET value = nullptr;
+  explicit Handle(HINTERNET h = nullptr) : value(h) {}
+  ~Handle() {
+    if (value) WinHttpCloseHandle(value);
+  }
+  Handle(const Handle&) = delete;
+  Handle& operator=(const Handle&) = delete;
+  explicit operator bool() const { return value != nullptr; }
+};
+
+HINTERNET session() {
+  static std::once_flag once;
+  static HINTERNET handle = nullptr;
+  std::call_once(once, [] {
+    handle = WinHttpOpen(L"James/0.1 (lokaler Assistent)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                         WINHTTP_NO_PROXY_BYPASS, 0);
+    if (handle) {
+      DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+      WinHttpSetOption(handle, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols);
+      DWORD decompression = WINHTTP_DECOMPRESSION_FLAG_ALL;
+      WinHttpSetOption(handle, WINHTTP_OPTION_DECOMPRESSION, &decompression, sizeof decompression);
+    }
+  });
+  if (!handle) throw NetError("Das Netzwerk konnte nicht vorbereitet werden.", false, false);
+  return handle;
+}
+
+[[noreturn]] void fail(DWORD code) {
+  switch (code) {
+    case ERROR_WINHTTP_TIMEOUT:
+      throw NetError("Zeitüberschreitung beim Warten auf den Server.", true, false);
+    case ERROR_WINHTTP_CANNOT_CONNECT:
+    case ERROR_WINHTTP_CONNECTION_ERROR:
+      throw NetError("Der Server ist nicht erreichbar.", true, true);
+    case ERROR_WINHTTP_NAME_NOT_RESOLVED:
+      throw NetError("Der Server wurde nicht gefunden. Bitte die Internetverbindung prüfen.", false, true);
+    case ERROR_WINHTTP_SECURE_FAILURE:
+      throw NetError("Die sichere Verbindung zum Server ist fehlgeschlagen.", false, false);
+    default:
+      throw NetError("Netzwerkfehler " + std::to_string(code) + ".", false, false);
+  }
+}
+
+}  // namespace
+
+std::string query_string(const std::vector<std::pair<std::string, std::string>>& pairs) {
+  std::string out;
+  for (auto& [key, value] : pairs) {
+    out += out.empty() ? '?' : '&';
+    out += url_encode(key) + "=" + url_encode(value);
+  }
+  return out;
+}
+
+HttpResponse http(const HttpRequest& request) {
+  std::wstring url = widen(request.url);
+  URL_COMPONENTS parts{};
+  parts.dwStructSize = sizeof parts;
+  wchar_t host[256], path[4096];
+  parts.lpszHostName = host;
+  parts.dwHostNameLength = 256;
+  parts.lpszUrlPath = path;
+  parts.dwUrlPathLength = 4096;
+  parts.dwExtraInfoLength = static_cast<DWORD>(-1);
+  if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) throw Error("Ungültige Adresse.");
+  std::wstring host_name(parts.lpszHostName, parts.dwHostNameLength);
+  bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
+  bool loopback = host_name == L"127.0.0.1" || host_name == L"localhost" || host_name == L"[::1]";
+  if (!secure && !loopback) throw Error("Nur HTTPS-Verbindungen sind erlaubt.");
+  if (parts.lpszUserName || parts.lpszPassword) throw Error("Adressen mit Zugangsdaten sind nicht erlaubt.");
+  std::wstring object(parts.lpszUrlPath, parts.dwUrlPathLength);
+  if (parts.lpszExtraInfo) object.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+  if (object.empty()) object = L"/";
+
+  Handle connection(WinHttpConnect(session(), host_name.c_str(), parts.nPort, 0));
+  if (!connection) fail(GetLastError());
+  Handle handle(WinHttpOpenRequest(connection.value, widen(request.method).c_str(), object.c_str(), nullptr,
+                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                   secure ? WINHTTP_FLAG_SECURE : 0));
+  if (!handle) fail(GetLastError());
+  int connect_ms = request.timeout_ms < 15000 ? request.timeout_ms : 15000;
+  WinHttpSetTimeouts(handle.value, connect_ms, connect_ms, request.timeout_ms, request.timeout_ms);
+  // Weiterleitungen nie automatisch folgen: ein Ziel könnte ins eigene Netz zeigen.
+  DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+  WinHttpSetOption(handle.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof redirect);
+  if (loopback) {
+    // Lokale Modellserver nie über einen Proxy ansprechen.
+    WINHTTP_PROXY_INFO direct{WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr};
+    WinHttpSetOption(handle.value, WINHTTP_OPTION_PROXY, &direct, sizeof direct);
+  }
+
+  std::wstring headers;
+  for (auto& [key, value] : request.headers) {
+    if (has_control(key) || has_control(value)) throw Error("Ungültiger Header.");
+    headers += widen(key) + L": " + widen(value) + L"\r\n";
+  }
+  BOOL sent = WinHttpSendRequest(handle.value, headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+                                 headers.empty() ? 0 : static_cast<DWORD>(-1L),
+                                 request.body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(request.body.data()),
+                                 static_cast<DWORD>(request.body.size()), static_cast<DWORD>(request.body.size()), 0);
+  if (!sent || !WinHttpReceiveResponse(handle.value, nullptr)) fail(GetLastError());
+
+  HttpResponse response;
+  DWORD status = 0, size = sizeof status;
+  WinHttpQueryHeaders(handle.value, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                      &status, &size, WINHTTP_NO_HEADER_INDEX);
+  response.status = static_cast<int>(status);
+  for (;;) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(handle.value, &available)) fail(GetLastError());
+    if (available == 0) break;
+    if (response.body.size() + available > request.max_bytes) throw Error("Die Antwort des Servers ist zu groß.");
+    size_t offset = response.body.size();
+    response.body.resize(offset + available);
+    DWORD read = 0;
+    if (!WinHttpReadData(handle.value, response.body.data() + offset, available, &read)) fail(GetLastError());
+    response.body.resize(offset + read);
+  }
+  return response;
+}
+
+}  // namespace james

@@ -411,7 +411,7 @@ export function App() {
             {hasMessages && <button className="icon-btn" onClick={copyAll} aria-label="Gespräch kopieren" title="Gespräch kopieren">{copiedAll ? <Check /> : <Copy />}</button>}
             {isDesktop && <div className="window-controls">
               <button className="icon-btn" onClick={() => win("minimize")} aria-label="Minimieren" title="Minimieren"><Minus /></button>
-              <button className="icon-btn" onClick={() => void import("@tauri-apps/api/window").then(w => w.getCurrentWindow().toggleMaximize()).catch(e => useStore.setState({ error: String(e) }))}
+              <button className="icon-btn" onClick={() => void getBackend().then(b => b.toggleMaximize()).catch(e => useStore.setState({ error: String(e) }))}
                 aria-label="Fenstergröße wechseln" title="Maximieren oder wiederherstellen"><Square /></button>
               <button className="icon-btn" onClick={() => win("close")} aria-label="In den Infobereich schließen" title="In den Infobereich schließen"><X /></button>
             </div>}

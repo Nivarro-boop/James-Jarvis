@@ -51,3 +51,40 @@ jobs:
       - name: cargo build
         working-directory: src-tauri
         run: cargo build
+
+  # Neuer, schlanker Kern in C++ (WebView2 + WinHTTP + SQLite).
+  native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Oberflaeche bauen
+        run: |
+          npm ci
+          npm run build
+
+      - name: C++ konfigurieren
+        run: cmake -S native -B native/build -G "Visual Studio 17 2022" -A x64
+
+      - name: C++ bauen
+        run: cmake --build native/build --config Release -- -m
+
+      - name: C++ testen
+        run: native/build/Release/james_tests.exe
+
+      - name: Paket zusammenstellen (James.exe + ui)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force James | Out-Null
+          Copy-Item native/build/Release/James.exe James/
+          Copy-Item -Recurse dist James/ui
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: James-native
+          path: James
