@@ -193,6 +193,8 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
   }
   // Erkennung bei OpenAI ohne Schlüssel hört nie zu; dann übernimmt die Erkennung auf diesem PC.
   if (settings_["transcription_model"] != "local" && !secrets_->has("openai_api_key")) settings_["transcription_model"] = "local";
+  // „auto“ stammt aus älteren Einstellungen und bedeutet die Stimme Martin; so steht es auch in der Auswahl.
+  if (settings_["tts_engine"] == "auto") settings_["tts_engine"] = "martin";
   db_ = std::make_unique<Db>(dir / L"jarvis.db");
   usage_->db = db_.get();
   usage_->emit = emit_;

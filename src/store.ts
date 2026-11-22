@@ -78,12 +78,36 @@ export function stopReading() {
 /** Zustand des lokalen Stimmmodells: true = bereit, false = fehlt, null = unbekannt. */
 const localReady = new Map<LocalVoice, boolean>();
 const downloading = new Set<LocalVoice>();
+/** Laufende Vorbereitung je Stimme; eine Antwort wartet darauf, statt die Windows-Stimme zu nehmen. */
+const localPreparing = new Map<LocalVoice, Promise<void>>();
+/** So lange wartet eine Antwort beim ersten Start auf das Stimmmodell, bevor die Windows-Stimme einspringt. */
+const LOCAL_VOICE_WAIT_MS = 120_000;
 
 /**
  * Prüft die lokale Stimme und lädt sie beim ersten Start im Hintergrund herunter.
- * Bis dahin spricht die Windows-Stimme, ohne Fehlermeldung.
+ * Antworten warten bis zu zwei Minuten darauf; erst danach oder bei einem Fehler spricht die Windows-Stimme.
  */
-export async function prepareLocalVoice(settings: any, force = false): Promise<void> {
+export function prepareLocalVoice(settings: any, force = false): Promise<void> {
+  const voice = localVoice(settings);
+  const running = voice !== null ? localPreparing.get(voice) : undefined;
+  if (running) return running;
+  const work = prepareLocalVoiceNow(settings, force);
+  if (voice !== null) {
+    localPreparing.set(voice, work);
+    void work.finally(() => { if (localPreparing.get(voice) === work) localPreparing.delete(voice); });
+  }
+  return work;
+}
+
+/** true, sobald die Stimme bereit ist; false nach einem Fehler oder nach `timeout`. */
+async function waitForLocalVoice(voice: LocalVoice, settings: any, timeout: number): Promise<boolean> {
+  if (localReady.get(voice) === true) return true;
+  const work = localPreparing.get(voice) ?? prepareLocalVoice(settings, true);
+  await Promise.race([work.catch(() => {}), new Promise(resolve => setTimeout(resolve, timeout))]);
+  return localReady.get(voice) === true;
+}
+
+async function prepareLocalVoiceNow(settings: any, force: boolean): Promise<void> {
   // Die Qwen-Stimme lädt ihr Modell im Stimm-Server; der startet hier schon im Hintergrund.
   if (settings.tts_engine === "qwen") {
     if (settings.speak !== false || force) void getBackend().then(b => b.voiceServerStart()).catch(() => {});
@@ -92,8 +116,9 @@ export async function prepareLocalVoice(settings: any, force = false): Promise<v
   const voice = localVoice(settings);
   if (voice === null || (settings.speak === false && !force) || downloading.has(voice)) return;
   const stored = await localVoiceStored(voice);
-  localReady.set(voice, stored);
-  if (stored) { localVoiceWarmUp(voice); return; }
+  if (stored) { localReady.set(voice, true); localVoiceWarmUp(voice); return; }
+  // Während des Downloads bleibt der Zustand offen, damit Antworten auf die Stimme warten.
+  localReady.delete(voice);
   downloading.add(voice);
   useStore.setState({ voiceDownload: 0 });
   try {
@@ -114,7 +139,8 @@ export function readAnswer(text: string, firstPassage = 280) {
   if (!text.trim()) return;
   const { settings, secrets } = useStore.getState();
   const voice = localVoice(settings);
-  const local = voice !== null && localReady.get(voice) === true;
+  // Auch während das Modell noch lädt: Die Antwort wartet auf die gewählte Stimme.
+  const local = voice !== null && localReady.get(voice) !== false;
   const cloud = settings.tts_engine === "openai" && secrets.openai;
   const qwen = settings.tts_engine === "qwen";
   for (const passage of speechPassages(text, 280, firstPassage)) {
@@ -125,7 +151,10 @@ export function readAnswer(text: string, firstPassage = 280) {
       // Fällt die Qwen-Stimme aus, spricht Martin weiter statt der Windows-Stimme.
       synthesize: qwen ? chunk => getBackend().then(b => b.voiceServerSpeak(chunk)).then(data => base64ToBlob(data, "audio/wav"))
         .catch(async error => { if (await localVoiceStored("martin")) return localVoiceSynthesize(chunk, "martin"); throw error; })
-        : local ? chunk => localVoiceSynthesize(chunk, voice)
+        : local ? async chunk => {
+          if (!await waitForLocalVoice(voice, settings, LOCAL_VOICE_WAIT_MS)) throw new Error("Das Stimmmodell ist noch nicht geladen.");
+          return localVoiceSynthesize(chunk, voice);
+        }
         : cloud ? chunk => getBackend().then(b => b.synthesizeSpeech(chunk)) : undefined,
       onActivity: syncSpeaking,
       onError: error => {
