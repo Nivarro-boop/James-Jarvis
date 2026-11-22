@@ -26,7 +26,8 @@ interface Backend {
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
   /** Findet den lokalen Modellserver selbst (Port, ggf. Serverstart) und listet seine Chatmodelle. */
-  localModels(provider: string): Promise<{ port: number; models: string[] }>;
+  /** `running: false` = Modelle von der Festplatte gelesen; der Server startet beim ersten Chat. */
+  localModels(provider: string): Promise<{ port: number; models: string[]; running?: boolean }>;
   /** Lädt ein Chatmodell mit LM Studio oder Ollama herunter. */
   localDownload(provider: string, model: string): Promise<void>;
   refreshConnectors(): Promise<ConnectorStatus[]>;

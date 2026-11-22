@@ -85,6 +85,47 @@ std::optional<std::pair<int, Probe>> wait_for(const std::vector<int>& ports) {
   return std::nullopt;
 }
 
+std::optional<std::filesystem::path> ollama_models_dir() {
+  if (auto custom = env_path(L"OLLAMA_MODELS")) return *custom;
+  auto home = env_path(L"USERPROFILE");
+  if (!home) return std::nullopt;
+  return *home / L".ollama" / L"models";
+}
+
+bool chat_model_name(const std::string& id) {
+  return !id.empty() && id.size() <= 200 && !has_control(id) && to_lower_ascii(id).find("embed") == std::string::npos;
+}
+
+void sort_unique(std::vector<std::string>& ids) {
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+}
+
+/// Ordner mit einer Modelldatei: GGUF (ohne Bildprojektor) oder MLX-Gewichte.
+bool has_model_file(const std::filesystem::path& dir) {
+  std::error_code ec;
+  for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator();
+       it.increment(ec)) {
+    if (it.depth() > 2) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file(ec)) continue;
+    auto name = to_lower_ascii(narrow(it->path().filename().wstring()));
+    if (name.starts_with("mmproj")) continue;
+    if (name.ends_with(".gguf") || name.ends_with(".safetensors")) return true;
+  }
+  return false;
+}
+
+std::vector<std::filesystem::path> subdirs(const std::filesystem::path& dir) {
+  std::vector<std::filesystem::path> out;
+  std::error_code ec;
+  for (auto it = std::filesystem::directory_iterator(dir, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec))
+    if (it->is_directory(ec)) out.push_back(it->path());
+  return out;
+}
+
 std::optional<std::filesystem::path> ollama_binary() {
   if (auto local = env_path(L"LOCALAPPDATA")) {
     auto path = *local / L"Programs" / L"Ollama" / L"ollama.exe";
@@ -162,6 +203,70 @@ bool valid_model_id(const std::string& model) {
   });
 }
 
+std::vector<std::string> installed_lmstudio(const std::filesystem::path& home) {
+  // Heruntergeladene Repos: models/<Herausgeber>/<Repo>/...gguf
+  std::vector<std::string> repos;
+  for (auto& user : subdirs(home / L"models"))
+    for (auto& repo : subdirs(user))
+      if (has_model_file(repo))
+        repos.push_back(to_lower_ascii(narrow(user.filename().wstring()) + "/" + narrow(repo.filename().wstring())));
+  // Katalogmodelle (z. B. qwen/qwen3.5-9b) verweisen in hub/models auf ihre Repos; diese Kennung nutzt auch der Server.
+  std::vector<std::string> ids;
+  std::vector<std::string> covered;
+  for (auto& owner : subdirs(home / L"hub" / L"models"))
+    for (auto& model : subdirs(owner)) {
+      json manifest;
+      try {
+        manifest = json::parse(read_file(model / L"manifest.json"), nullptr, false);
+      } catch (...) {
+        continue;
+      }
+      if (!manifest.is_object() || !manifest.contains("dependencies") || !manifest["dependencies"].is_array()) continue;
+      bool installed = false;
+      for (auto& dep : manifest["dependencies"]) {
+        if (!dep.is_object() || !dep.contains("sources") || !dep["sources"].is_array()) continue;
+        for (auto& source : dep["sources"]) {
+          if (!source.is_object() || !source.contains("user") || !source.contains("repo") || !source["user"].is_string() ||
+              !source["repo"].is_string())
+            continue;
+          auto key = to_lower_ascii(source["user"].get<std::string>() + "/" + source["repo"].get<std::string>());
+          if (std::find(repos.begin(), repos.end(), key) != repos.end()) {
+            installed = true;
+            covered.push_back(key);
+          }
+        }
+      }
+      if (installed) ids.push_back(narrow(owner.filename().wstring()) + "/" + narrow(model.filename().wstring()));
+    }
+  for (auto& repo : repos)
+    if (std::find(covered.begin(), covered.end(), repo) == covered.end()) ids.push_back(repo);
+  std::erase_if(ids, [](const std::string& id) { return !chat_model_name(id); });
+  sort_unique(ids);
+  return ids;
+}
+
+std::vector<std::string> installed_ollama(const std::filesystem::path& models_dir) {
+  // manifests/<Registry>/<Namensraum>/<Modell>/<Tag>; Standard-Registry und "library" lässt Ollama im Namen weg.
+  std::vector<std::string> ids;
+  for (auto& host : subdirs(models_dir / L"manifests"))
+    for (auto& space : subdirs(host))
+      for (auto& model : subdirs(space)) {
+        std::error_code ec;
+        for (auto it = std::filesystem::directory_iterator(model, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+          if (!it->is_regular_file(ec)) continue;
+          auto registry = narrow(host.filename().wstring());
+          auto ns = narrow(space.filename().wstring());
+          std::string name = narrow(model.filename().wstring()) + ":" + narrow(it->path().filename().wstring());
+          if (ns != "library") name = ns + "/" + name;
+          if (registry != "registry.ollama.ai") name = registry + "/" + name;
+          ids.push_back(name);
+        }
+      }
+  std::erase_if(ids, [](const std::string& id) { return !chat_model_name(id); });
+  sort_unique(ids);
+  return ids;
+}
+
 bool wake_local(const std::string& provider, int port) {
   if (probe(port)) return true;
   if (provider == "ollama") return start_ollama() && wait_for({port}).has_value();
@@ -175,6 +280,9 @@ LocalModels discover(const std::string& provider, int saved_port) {
   if (provider == "ollama") {
     if (auto result = probe(kOllamaPort)) found = std::pair{kOllamaPort, *result};
     if (!found) {
+      // Ohne Server: installierte Modelle von der Festplatte zeigen, Ollama startet beim ersten Chat.
+      if (auto dir = ollama_models_dir())
+        if (auto models = installed_ollama(*dir); !models.empty()) return {kOllamaPort, models, false};
       if (!start_ollama())
         throw Error("Ollama wurde auf diesem PC nicht gefunden. Bitte Ollama von ollama.com installieren.");
       found = wait_for({kOllamaPort});
@@ -188,6 +296,8 @@ LocalModels discover(const std::string& provider, int saved_port) {
         found = std::pair{port, *result};
         break;
       }
+    if (!found && home)
+      if (auto models = installed_lmstudio(*home); !models.empty()) return {ports.front(), models, false};
     if (!found) {
       if (!home || !start_lmstudio(*home))
         throw Error("LM Studio wurde auf diesem PC nicht gefunden. Bitte LM Studio installieren und einmal öffnen.");
@@ -214,6 +324,8 @@ void download_model(const std::string& provider, const std::string& model) {
   } else if (provider == "ollama") {
     auto ollama = ollama_binary();
     if (!ollama) throw Error("Ollama wurde auf diesem PC nicht gefunden.");
+    // `ollama pull` braucht den laufenden Server.
+    if (!wake_local("ollama", kOllamaPort)) throw Error("Ollama konnte nicht gestartet werden. Bitte Ollama öffnen.");
     program = *ollama;
     args = {L"pull", widen(model)};
   } else {

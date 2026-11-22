@@ -21,7 +21,7 @@ const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
 type LocalProvider = keyof typeof DEFAULT_LOCAL_MODEL;
 const LOCAL_PROVIDERS: LocalProvider[] = ["lmstudio", "ollama"];
 const LOCAL_NAMES: Record<LocalProvider, string> = { lmstudio: "LM Studio", ollama: "Ollama" };
-type LocalScan = { status: "loading" | "downloading" | "ready" | "error"; models: string[]; port: number; message: string };
+type LocalScan = { status: "loading" | "downloading" | "ready" | "error"; models: string[]; port: number; message: string; running?: boolean };
 const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
   openai: "https://platform.openai.com/api-keys",
@@ -420,7 +420,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     const scanOne = async (provider: LocalProvider) => {
       try {
         const found = await backend.localModels(provider);
-        if (!stale()) setScan(provider, { models: found.models, port: found.port });
+        if (!stale()) setScan(provider, { models: found.models, port: found.port, running: found.running !== false });
         return found;
       } catch (e) {
         if (!stale()) setScan(provider, { status: "error", message: messageOf(e) });
@@ -431,7 +431,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     if (stale()) return;
     const found = (provider: LocalProvider) => results[LOCAL_PROVIDERS.indexOf(provider)];
     // Bei der Einrichtung: vorhandene Modelle bevorzugen; erst wenn keine Quelle eines hat, Qwen herunterladen.
-    const order = [primary, ...LOCAL_PROVIDERS.filter(p => p !== primary)];
+    // Laufende Server zuerst: deren Modelle antworten sofort.
+    const live = (p: LocalProvider) => (found(p)?.running === false ? 0 : 1);
+    const order = [primary, ...LOCAL_PROVIDERS.filter(p => p !== primary)].sort((a, b) => live(b) - live(a));
     let target: LocalProvider = primary;
     let wantDownload = download;
     if (onboarding && !download) {
@@ -449,7 +451,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         await backend.localDownload(target, DEFAULT_LOCAL_MODEL[target]);
         result = await backend.localModels(target);
         if (stale()) return;
-        setScan(target, { models: result.models, port: result.port });
+        setScan(target, { models: result.models, port: result.port, running: result.running !== false });
       } catch (e) {
         if (!stale()) setScan(target, { status: "error", message: messageOf(e) });
         return;
@@ -503,7 +505,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             {!s || s.status === "loading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Suche Modelle …</span>
               : s.status === "downloading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</span>
               : s.status === "error" ? <span className="local-error">{s.message}</span>
-              : <span className="muted">{s.models.length === 1 ? "1 Modell" : `${s.models.length} Modelle`}</span>}
+              : <span className="muted">{s.models.length === 1 ? "1 Modell" : `${s.models.length} Modelle`}{s.running === false ? " installiert · startet beim ersten Chat" : ""}</span>}
           </li>;
         })}</ul>
         {localReady.length > 0 && <label>Modell<select value={`${selected}|${draft.models[selected] ?? ""}`} onChange={e => {

@@ -160,6 +160,34 @@ static void test_local_llm() {
   CHECK(models && (*models == std::vector<std::string>{"a", "qwen/qwen3.5-4b"}));
   CHECK(valid_model_id("qwen/qwen3.5-4b") && valid_model_id("qwen3.5:4b"));
   CHECK(!valid_model_id("--help") && !valid_model_id("a b") && !valid_model_id("a;rm"));
+
+  // Installierte Modelle ohne laufenden Server finden.
+  auto root = std::filesystem::temp_directory_path() / ("james-models-" + uuid4());
+  auto put = [](const std::filesystem::path& file, const std::string& text) {
+    std::filesystem::create_directories(file.parent_path());
+    write_file_atomic(file, text);
+  };
+  auto lm = root / "lmstudio";
+  put(lm / "models/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q6_K.gguf", "x");
+  put(lm / "models/lmstudio-community/Qwen3.5-9B-GGUF/mmproj-Qwen3.5-9B-BF16.gguf", "x");
+  put(lm / "models/bartowski/Phi-4-GGUF/phi-4-Q4.gguf", "x");
+  put(lm / "models/nomic-ai/nomic-embed-text-GGUF/nomic.gguf", "x");
+  put(lm / "models/leer/OnlyProjector/mmproj.gguf", "x");
+  put(lm / "hub/models/qwen/qwen3.5-9b/manifest.json",
+      R"({"type":"model","dependencies":[{"type":"model","sources":[{"type":"huggingface","user":"lmstudio-community","repo":"Qwen3.5-9B-GGUF"}]}]})");
+  put(lm / "hub/models/qwen/qwen3.5-4b/manifest.json",
+      R"({"type":"model","dependencies":[{"sources":[{"user":"lmstudio-community","repo":"Qwen3.5-4B-GGUF"}]}]})");
+  CHECK((installed_lmstudio(lm) == std::vector<std::string>{"bartowski/phi-4-gguf", "qwen/qwen3.5-9b"}));
+  auto ol = root / "ollama";
+  put(ol / "manifests/registry.ollama.ai/library/qwen3.5/2b", "{}");
+  put(ol / "manifests/registry.ollama.ai/library/qwen3.5/latest", "{}");
+  put(ol / "manifests/registry.ollama.ai/library/nomic-embed-text/latest", "{}");
+  put(ol / "manifests/registry.ollama.ai/jane/helper/q4", "{}");
+  put(ol / "manifests/hf.co/unsloth/Phi-4-GGUF/Q4_K_M", "{}");
+  CHECK((installed_ollama(ol) ==
+         std::vector<std::string>{"hf.co/unsloth/Phi-4-GGUF:Q4_K_M", "jane/helper:q4", "qwen3.5:2b", "qwen3.5:latest"}));
+  CHECK(installed_lmstudio(root / "fehlt").empty() && installed_ollama(root / "fehlt").empty());
+  std::filesystem::remove_all(root);
 }
 
 static void test_db_and_secrets() {

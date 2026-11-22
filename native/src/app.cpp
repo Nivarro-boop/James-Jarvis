@@ -326,7 +326,7 @@ json App::invoke(const std::string& command, const json& args) {
   if (command == "local_models") {
     int saved = settings()["lmstudio_port"].get<int>();
     auto found = discover(arg_string(args, "provider"), saved);
-    return {{"port", found.port}, {"models", found.models}};
+    return {{"port", found.port}, {"models", found.models}, {"running", found.running}};
   }
   if (command == "local_download") return download_model(arg_string(args, "provider"), arg_string(args, "model")), json(nullptr);
   if (command == "clear_history") {
