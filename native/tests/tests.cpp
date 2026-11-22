@@ -1,5 +1,6 @@
 // Tests für den C++-Kern ohne Fenster und ohne Netz.
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
 
@@ -20,6 +21,7 @@
 #include "db.hpp"
 #include "google.hpp"
 #include "html.hpp"
+#include "http.hpp"
 #include "local_llm.hpp"
 #include "mcp.hpp"
 #include "oauth.hpp"
@@ -734,6 +736,195 @@ static void test_mcp() {
   CHECK(hub->refresh(json::array({missing}), secrets)[0]["ok"] == false);
 }
 
+/// Winziger HTTP-Server für einen Aufruf: liest die Anfrage und schickt die Antwort in Stücken mit Pausen.
+struct OneShotServer {
+  SOCKET listener = INVALID_SOCKET;
+  int port = 0;
+  std::string request;
+  std::thread worker;
+  explicit OneShotServer(std::vector<std::string> pieces) {
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+    listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int length = sizeof address;
+    bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address);
+    listen(listener, 1);
+    getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+    port = ntohs(address.sin_port);
+    worker = std::thread([this, pieces = std::move(pieces)] {
+      SOCKET client = accept(listener, nullptr, nullptr);
+      if (client == INVALID_SOCKET) return;
+      char buffer[4096];
+      size_t expected = std::string::npos;
+      while (expected == std::string::npos || request.size() < expected) {
+        int n = recv(client, buffer, sizeof buffer, 0);
+        if (n <= 0) break;
+        request.append(buffer, n);
+        auto head = request.find("\r\n\r\n");
+        if (head != std::string::npos && expected == std::string::npos) {
+          auto lower = to_lower_ascii(request.substr(0, head));
+          auto at = lower.find("content-length:");
+          expected = head + 4 + (at == std::string::npos ? 0 : std::stoul(lower.substr(at + 15)));
+        }
+      }
+      for (auto& piece : pieces) {
+        send(client, piece.data(), static_cast<int>(piece.size()), 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      }
+      shutdown(client, SD_SEND);
+      closesocket(client);
+    });
+  }
+  ~OneShotServer() {
+    if (worker.joinable()) worker.join();
+    closesocket(listener);
+  }
+};
+
+static void test_streaming() {
+  std::vector<std::string> events;
+  SseParser parser([&](const std::string& e) { events.push_back(e); });
+  for (auto piece : {"data: a\n\nda", "ta: b\r\ndata: c\r", "\n\r\n: kommentar\n\ndata: letzt", "es"}) parser.feed(piece);
+  parser.finish();
+  CHECK((events == std::vector<std::string>{"a", "b\nc", "letztes"}));
+
+  auto filtered = [](std::vector<std::string> pieces) {
+    std::string out;
+    ThinkFilter filter([&](const std::string& t) { out += t; });
+    for (auto& piece : pieces) filter.feed(piece);
+    filter.finish();
+    return out;
+  };
+  CHECK(filtered({"  <thi", "nk>geheim</th", "ink>\n\nHal", "lo <", "b>!"}) == "Hallo <b>!");
+  CHECK(filtered({"Plan…</think>", " Hi"}) == "Hi");
+  CHECK(filtered({"Antwort <think>abgeschnitten"}) == "Antwort ");
+  CHECK(filtered({"Kein Tag, nur <"}) == "Kein Tag, nur <");
+
+  // Ollama-Datenstrom mit Nachdenken, Text in Stücken und einem geteilten Werkzeugaufruf.
+  std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+  auto event = [](const json& delta, const json& finish = nullptr) {
+    return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() + "\n\n";
+  };
+  OneShotServer server({head, event({{"content", "<think>hm"}}), event({{"content", "</think>Hal"}}), event({{"content", "lo"}}),
+                        event({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"function", {{"name", "calc"}, {"arguments", "{\"expr"}}}}})}}),
+                        event({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", "ession\":\"1+1\"}"}}}}})}}),
+                        event(json::object(), "tool_calls") + "data: [DONE]\n\n"});
+  OpenAiProvider local("qwen", std::nullopt, "ollama", server.port);
+  std::string system = "S";
+  std::vector<Msg> history{{"user", "Hallo"}};
+  std::vector<ToolSpec> specs;
+  std::vector<std::string> texts;
+  std::vector<ToolCall> calls;
+  bool done = false;
+  local.run({system, history, specs}, [&](Chunk c) {
+    if (c.kind == Chunk::Kind::Text) texts.push_back(c.text);
+    if (c.kind == Chunk::Kind::Call) calls.push_back(c.call);
+    if (c.kind == Chunk::Kind::Done) done = true;
+  });
+  std::string joined;
+  for (auto& t : texts) joined += t;
+  CHECK(joined == "Hallo" && texts.size() >= 2);
+  CHECK(calls.size() == 1 && calls[0].id == "c1" && calls[0].name == "calc" && calls[0].arguments == json({{"expression", "1+1"}}) && done);
+  CHECK(server.request.find("\"stream\":true") != std::string::npos);
+
+  // Server ohne Datenstrom: gewöhnliche JSON-Antwort.
+  OneShotServer plain({"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                       R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>x</think> Fertig."}}]})"});
+  OpenAiProvider fallback("qwen", std::nullopt, "lmstudio", plain.port);
+  std::string text;
+  fallback.run({system, history, specs}, [&](Chunk c) {
+    if (c.kind == Chunk::Kind::Text) text += c.text;
+  });
+  CHECK(text == "Fertig.");
+
+  // Abgeschnittene Antwort: keine halben Werkzeugaufrufe.
+  OneShotServer cut({head, event({{"tool_calls", json::array({{{"index", 0}, {"id", "c2"}, {"function", {{"name", "calc"}, {"arguments", "{"}}}}})}}),
+                     event(json::object(), "length")});
+  OpenAiProvider truncated("qwen", std::nullopt, "ollama", cut.port);
+  bool called = false;
+  CHECK(throws([&] { truncated.run({system, history, specs}, [&](Chunk c) { called = called || c.kind == Chunk::Kind::Call; }); }) && !called);
+
+  // Fehler des Servers kommen als Meldung an.
+  OneShotServer failing({"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                         R"({"error":{"message":"Modell fehlt"}})"});
+  OpenAiProvider broken("qwen", std::nullopt, "ollama", failing.port);
+  std::string message;
+  try {
+    broken.run({system, history, specs}, [](Chunk) {});
+  } catch (const std::exception& e) {
+    message = e.what();
+  }
+  CHECK(message.find("Modell fehlt") != std::string::npos);
+
+  // Mit Stopp-Möglichkeit kommt Text an, bevor der Anbieter fertig ist; ein Stopp bricht den Anbieter ab.
+  struct Waiting : Provider {
+    std::atomic<bool>& seen;
+    std::atomic<bool> aborted{false};
+    explicit Waiting(std::atomic<bool>& s) : seen(s) {}
+    std::string id() const override { return "test"; }
+    void run(const Turn&, const Sink& sink) override {
+      sink({Chunk::Kind::Text, "a", {}, {}});
+      for (int i = 0; i < 100 && !seen; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      if (!seen) throw Error("Text kam nicht rechtzeitig an.");
+      try {
+        for (int i = 0; i < 100; ++i) {
+          sink({Chunk::Kind::Text, "b", {}, {}});
+          std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+      } catch (const Cancelled&) {
+        aborted = true;
+        throw;
+      }
+      sink({Chunk::Kind::Done, {}, {}, {}});
+    }
+  };
+  std::atomic<bool> seen{false}, cancel{false};
+  auto waiting = std::make_shared<Waiting>(seen);
+  std::string got;
+  CHECK(throws([&] {
+    run_cancellable(waiting, {system, history, specs}, [&](Chunk c) {
+      if (c.kind != Chunk::Kind::Text) return;
+      got += c.text;
+      seen = true;
+      if (got.size() >= 3) cancel = true;
+    }, &cancel);
+  }));
+  for (int i = 0; i < 100 && !waiting->aborted; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK(got.starts_with("ab") && waiting->aborted);
+
+  // Echtes Ollama, nur auf Wunsch: JAMES_OLLAMA_MODEL=qwen3.5:4b
+  if (auto model = env_path(L"JAMES_OLLAMA_MODEL")) {
+    OpenAiProvider real(narrow(model->wstring()), std::nullopt, "ollama", kOllamaPort);
+    std::vector<Msg> question{Msg::user("Zähle von eins bis zehn, als Wörter, durch Kommas getrennt.")};
+    std::vector<std::string> parts;
+    auto started = std::chrono::steady_clock::now();
+    std::chrono::milliseconds first{0};
+    real.run({system, question, specs}, [&](Chunk c) {
+      if (c.kind != Chunk::Kind::Text) return;
+      if (parts.empty()) first = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+      parts.push_back(c.text);
+    });
+    std::string all;
+    for (auto& part : parts) all += part;
+    auto total = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    std::printf("Ollama: %zu Stücke, erstes nach %lld ms, alles nach %lld ms: %s\n", parts.size(), (long long)first.count(),
+                (long long)total.count(), all.c_str());
+    CHECK(parts.size() > 3 && all.find("<think>") == std::string::npos && !trim(all).empty());
+    // Werkzeugaufruf im Datenstrom.
+    std::vector<ToolSpec> calc{{"calculate", "Rechnet einen Ausdruck aus", json::parse(R"({"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]})")}};
+    std::vector<Msg> math{Msg::user("Was ist 17*23? Benutze das Werkzeug calculate.")};
+    std::vector<ToolCall> made;
+    real.run({system, math, calc}, [&](Chunk c) {
+      if (c.kind == Chunk::Kind::Call) made.push_back(c.call);
+    });
+    std::printf("Ollama-Werkzeug: %zu Aufrufe, %s\n", made.size(), made.empty() ? "-" : (made[0].name + " " + made[0].arguments.dump()).c_str());
+    CHECK(made.size() == 1 && made[0].name == "calculate" && made[0].arguments.contains("expression") && !made[0].id.empty());
+  }
+}
+
 static void test_tools() {
   auto registry = Registry::standard();
   Db db;
@@ -842,6 +1033,7 @@ int main(int argc, char** argv) {
   test_history();
   test_confirmations();
   test_turns();
+  test_streaming();
   test_tools();
   test_business();
   test_oauth_and_chatgpt();

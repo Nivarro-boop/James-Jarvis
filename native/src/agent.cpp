@@ -2,6 +2,7 @@
 
 #include <set>
 #include <thread>
+#include <utility>
 
 #include "http.hpp"
 #include "security.hpp"
@@ -158,6 +159,8 @@ void run_cancellable(const std::shared_ptr<Provider>& provider, const Turn& turn
     std::mutex mutex;
     std::condition_variable done_cv;
     bool done = false;
+    /// Nach einem Stopp bricht das nächste Stück den Download des Anbieters ab.
+    std::atomic<bool> stopped{false};
     std::exception_ptr error;
     std::vector<Chunk> chunks;
     std::string system;
@@ -172,8 +175,10 @@ void run_cancellable(const std::shared_ptr<Provider>& provider, const Turn& turn
     try {
       Turn copy{shared->system, shared->messages, shared->tools};
       provider->run(copy, [&](Chunk chunk) {
+        if (shared->stopped) throw Cancelled();
         std::lock_guard lock(shared->mutex);
         shared->chunks.push_back(std::move(chunk));
+        shared->done_cv.notify_all();
       });
     } catch (...) {
       std::lock_guard lock(shared->mutex);
@@ -183,16 +188,28 @@ void run_cancellable(const std::shared_ptr<Provider>& provider, const Turn& turn
     shared->done = true;
     shared->done_cv.notify_all();
   }).detach();
+  struct Stop {
+    Shared& shared;
+    ~Stop() { shared.stopped = true; }
+  } stop{*shared};
   std::unique_lock lock(shared->mutex);
-  while (!shared->done) {
+  for (;;) {
     if (cancel->load()) throw Cancelled();
+    // Text erscheint, sobald er eintrifft, nicht erst am Ende der Antwort.
+    if (!shared->chunks.empty()) {
+      auto chunks = std::exchange(shared->chunks, {});
+      lock.unlock();
+      for (auto& chunk : chunks) {
+        if (cancel->load()) throw Cancelled();
+        sink(std::move(chunk));
+      }
+      lock.lock();
+      continue;
+    }
+    if (shared->done) break;
     shared->done_cv.wait_for(lock, std::chrono::milliseconds(100));
   }
-  if (cancel->load()) throw Cancelled();
   if (shared->error) std::rethrow_exception(shared->error);
-  auto chunks = std::move(shared->chunks);
-  lock.unlock();
-  for (auto& chunk : chunks) sink(std::move(chunk));
 }
 
 // ---------- Antwortrunde ----------

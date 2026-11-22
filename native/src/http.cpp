@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace james {
@@ -146,18 +147,57 @@ HttpResponse http(const HttpRequest& request) {
   }
   response.location = header(WINHTTP_QUERY_LOCATION);
   response.content_type = to_lower_ascii(header(WINHTTP_QUERY_CONTENT_TYPE));
+  bool streaming = request.on_data && response.ok();
+  size_t total = 0;
+  std::string chunk;
   for (;;) {
     DWORD available = 0;
     if (!WinHttpQueryDataAvailable(handle.value, &available)) fail(GetLastError());
     if (available == 0) break;
-    if (response.body.size() + available > request.max_bytes) throw Error("Die Antwort des Servers ist zu groß.");
-    size_t offset = response.body.size();
-    response.body.resize(offset + available);
+    if (total + available > request.max_bytes) throw Error("Die Antwort des Servers ist zu groß.");
+    auto& target = streaming ? chunk : response.body;
+    size_t offset = streaming ? 0 : target.size();
+    target.resize(offset + available);
     DWORD read = 0;
-    if (!WinHttpReadData(handle.value, response.body.data() + offset, available, &read)) fail(GetLastError());
-    response.body.resize(offset + read);
+    if (!WinHttpReadData(handle.value, target.data() + offset, available, &read)) fail(GetLastError());
+    target.resize(offset + read);
+    total += read;
+    if (streaming && read > 0) request.on_data(chunk);
   }
   return response;
+}
+
+void SseParser::feed(std::string_view bytes) {
+  pending_.append(bytes);
+  size_t start = 0;
+  for (auto end = pending_.find('\n', start); end != std::string::npos; end = pending_.find('\n', start)) {
+    line(pending_.substr(start, end - start));
+    start = end + 1;
+  }
+  pending_.erase(0, start);
+}
+
+void SseParser::finish() {
+  if (!pending_.empty()) line(std::exchange(pending_, std::string()));
+  line(std::string());
+}
+
+void SseParser::line(std::string text) {
+  if (!text.empty() && text.back() == '\r') text.pop_back();
+  if (text.empty()) {
+    if (has_data_) {
+      auto event = std::exchange(data_, std::string());
+      has_data_ = false;
+      on_event_(event);
+    }
+    return;
+  }
+  if (!text.starts_with("data:")) return;
+  auto value = text.substr(5);
+  if (value.starts_with(' ')) value.erase(0, 1);
+  if (has_data_) data_ += '\n';
+  data_ += value;
+  has_data_ = true;
 }
 
 }  // namespace james

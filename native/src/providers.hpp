@@ -2,6 +2,7 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -46,5 +47,19 @@ class GeminiProvider : public Provider {
 
 /// Entfernt den `<think>`-Teil, den manche lokalen Modelle vor die Antwort setzen.
 std::string strip_thinking(const std::string& text);
+
+/// Entfernt `<think>…</think>` aus einem Textstrom lokaler Modelle, während er eintrifft.
+class ThinkFilter {
+ public:
+  explicit ThinkFilter(std::function<void(const std::string&)> emit) : emit_(std::move(emit)) {}
+  void feed(const std::string& text);
+  void finish();
+
+ private:
+  std::function<void(const std::string&)> emit_;
+  std::string held_;
+  bool inside_ = false;
+  bool started_ = false;
+};
 
 }  // namespace james

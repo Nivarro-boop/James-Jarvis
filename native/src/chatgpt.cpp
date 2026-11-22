@@ -259,19 +259,9 @@ void ChatGptProvider::run(const Turn& turn, const Sink& sink) {
                   {"store", false},
                   {"stream", true},
                   {"include", {"reasoning.encrypted_content"}}};
-  auto response = http({.method = "POST",
-                        .url = "https://api.openai.com/v1/responses",
-                        .headers = {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + token}},
-                        .body = request.dump(),
-                        .timeout_ms = 180000,
-                        .max_bytes = 8 * 1024 * 1024});
-  if (!response.ok())
-    throw Error("ChatGPT-Anfrage fehlgeschlagen (" + std::to_string(response.status) + " ). Bitte Konto und Nutzungslimit prüfen.");
-  // Server-Sent Events: Zeilen „data: {…}“, Ereignisse durch Leerzeilen getrennt.
-  std::string data;
   bool completed = false;
   auto handle = [&](const std::string& event) {
-    if (event.empty() || event == "[DONE]") return;
+    if (completed || event.empty() || event == "[DONE]") return;
     auto item = json::parse(event, nullptr, false);
     if (!item.is_object()) throw Error("ChatGPT lieferte ungültige Daten.");
     auto type = item.value("type", "");
@@ -300,26 +290,18 @@ void ChatGptProvider::run(const Turn& turn, const Sink& sink) {
       throw Error("ChatGPT (" + id + "): " + text);
     }
   };
-  size_t start = 0;
-  auto& body = response.body;
-  while (start <= body.size() && !completed) {
-    auto end = body.find('\n', start);
-    if (end == std::string::npos) end = body.size();
-    auto line = body.substr(start, end - start);
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line.empty()) {
-      handle(data);
-      data.clear();
-    } else if (line.starts_with("data:")) {
-      auto value = line.substr(5);
-      if (value.starts_with(' ')) value.erase(0, 1);
-      if (!data.empty()) data += '\n';
-      data += value;
-    }
-    if (end == body.size()) break;
-    start = end + 1;
-  }
-  if (!completed) handle(data);
+  // Server-Sent Events: Zeilen „data: {…}“, Ereignisse durch Leerzeilen getrennt.
+  SseParser events(handle);
+  auto response = http({.method = "POST",
+                        .url = "https://api.openai.com/v1/responses",
+                        .headers = {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + token}},
+                        .body = request.dump(),
+                        .timeout_ms = 180000,
+                        .max_bytes = 8 * 1024 * 1024,
+                        .on_data = [&](std::string_view bytes) { events.feed(bytes); }});
+  if (!response.ok())
+    throw Error("ChatGPT-Anfrage fehlgeschlagen (" + std::to_string(response.status) + "). Bitte Konto und Nutzungslimit prüfen.");
+  events.finish();
   if (!completed) throw Error("ChatGPT-Datenstrom endete vor Abschluss.");
   sink({Chunk::Kind::Done, {}, {}, {}});
 }

@@ -39,6 +39,91 @@ std::string strip_thinking(const std::string& text) {
   return trim(text);
 }
 
+namespace {
+
+/// Längstes Ende von `text`, das ein Anfang eines Markers sein kann; wird zurückgehalten.
+size_t partial_marker(const std::string& text) {
+  for (size_t keep = std::min<size_t>(text.size(), 7); keep > 0; --keep) {
+    auto tail = std::string_view(text).substr(text.size() - keep);
+    if (std::string_view("<think>").starts_with(tail) || std::string_view("</think>").starts_with(tail)) return keep;
+  }
+  return 0;
+}
+
+/// Antwort ohne Datenstrom (Server hat `stream` ignoriert).
+void deliver_message(const json& body, bool local, const Sink& sink) {
+  if (auto reason = pointer(body, "/choices/0/finish_reason"); reason && *reason == "length")
+    throw Error("Die Antwort wurde wegen der Ausgabelänge abgeschnitten. Es wurden keine unvollständigen Werkzeugaufrufe ausgeführt.");
+  auto message = pointer(body, "/choices/0/message");
+  if (!message || !message->is_object()) throw Error("Das Modell lieferte keine Antwort.");
+  if (message->contains("refusal") && (*message)["refusal"].is_string())
+    sink({Chunk::Kind::Text, (*message)["refusal"].get<std::string>(), {}, {}});
+  if (message->contains("content") && (*message)["content"].is_string()) {
+    auto text = (*message)["content"].get<std::string>();
+    if (local) text = strip_thinking(text);
+    if (!text.empty()) sink({Chunk::Kind::Text, text, {}, {}});
+  }
+  if (message->contains("tool_calls") && (*message)["tool_calls"].is_array()) {
+    for (auto& c : (*message)["tool_calls"]) {
+      if (!c.contains("id") || !c["id"].is_string()) throw Error("Tool-Aufruf ohne ID");
+      if (!c.contains("function") || !c["function"].contains("name") || !c["function"]["name"].is_string())
+        throw Error("Tool-Aufruf ohne Namen");
+      std::string args = c["function"].contains("arguments") && c["function"]["arguments"].is_string()
+                             ? c["function"]["arguments"].get<std::string>()
+                             : "{}";
+      sink({Chunk::Kind::Call, {}, ToolCall{c["id"], c["function"]["name"], parse_arguments(args)}, {}});
+    }
+  }
+}
+
+}  // namespace
+
+void ThinkFilter::feed(const std::string& text) {
+  held_ += text;
+  for (;;) {
+    if (!started_) {
+      // Leerraum am Anfang einer Antwort (auch nach dem Nachdenken) wird nicht gezeigt.
+      held_.erase(0, std::min(held_.find_first_not_of(" \t\r\n"), held_.size()));
+      if (held_.empty()) return;
+      started_ = true;
+    }
+    if (inside_) {
+      auto end = held_.find("</think>");
+      if (end == std::string::npos) {
+        held_.erase(0, held_.size() - partial_marker(held_));
+        return;
+      }
+      held_.erase(0, end + 8);
+      inside_ = false;
+      started_ = false;
+      continue;
+    }
+    auto open = held_.find("<think>");
+    auto close = held_.find("</think>");
+    if (close != std::string::npos && (open == std::string::npos || close < open)) {
+      // Schließendes Tag ohne öffnendes: Was davor steht, war Nachdenken.
+      held_.erase(0, close + 8);
+      started_ = false;
+      continue;
+    }
+    if (open != std::string::npos) {
+      if (open > 0) emit_(held_.substr(0, open));
+      held_.erase(0, open + 7);
+      inside_ = true;
+      continue;
+    }
+    auto keep = partial_marker(held_);
+    if (held_.size() > keep) emit_(held_.substr(0, held_.size() - keep));
+    held_.erase(0, held_.size() - keep);
+    return;
+  }
+}
+
+void ThinkFilter::finish() {
+  if (!inside_ && !held_.empty()) emit_(held_);
+  held_.clear();
+}
+
 void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   json messages = json::array({{{"role", "system"}, {"content", turn.system}}});
   for (auto& m : turn.messages) {
@@ -52,16 +137,70 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
     }
     messages.push_back(message);
   }
-  json request = {{"model", model_}, {"messages", messages}};
-  // GPT-6 und lokale Qwen-Modelle in LM Studio sollen nicht minutenlang „nachdenken“.
-  if (model_ == "gpt-6-luna" || model_ == "gpt-6-sol" || local_ == "lmstudio") request["reasoning_effort"] = "none";
+  json request = {{"model", model_}, {"messages", messages}, {"stream", true}};
+  // GPT-6 und lokale Qwen-Modelle (LM Studio, Ollama) sollen nicht minutenlang „nachdenken“:
+  // qwen3.5:4b in Ollama brauchte dafür 24 s statt 2 s für dieselbe Antwort.
+  if (model_ == "gpt-6-luna" || model_ == "gpt-6-sol" || !local_.empty()) request["reasoning_effort"] = "none";
   if (!turn.tools.empty()) {
     json tools = json::array();
     for (auto& t : turn.tools)
       tools.push_back({{"type", "function"}, {"function", {{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}}}});
     request["tools"] = tools;
   }
-  HttpRequest call{.method = "POST", .headers = {{"Content-Type", "application/json"}}, .body = request.dump(), .timeout_ms = 180000};
+  // Text erscheint, sobald das Modell ihn liefert; Werkzeugaufrufe werden bis zum Ende gesammelt.
+  bool local = !local_.empty();
+  bool streamed = false;
+  std::string finish, raw;
+  struct PendingCall {
+    std::string id, name, arguments;
+  };
+  std::map<long long, PendingCall> calls;
+  ThinkFilter thoughts([&](const std::string& text) { sink({Chunk::Kind::Text, text, {}, {}}); });
+  auto handle = [&](const std::string& event) {
+    if (event.empty() || event == "[DONE]") return;
+    auto item = json::parse(event, nullptr, false);
+    if (!item.is_object()) throw Error("Das Modell lieferte ungültige Daten.");
+    if (item.contains("error")) throw Error(id() + ": " + error_message(item, "Unbekannter API-Fehler"));
+    streamed = true;
+    auto choice = pointer(item, "/choices/0");
+    if (!choice || !choice->is_object()) return;
+    if (auto reason = choice->find("finish_reason"); reason != choice->end() && reason->is_string()) finish = reason->get<std::string>();
+    auto delta = choice->find("delta");
+    if (delta == choice->end() || !delta->is_object()) return;
+    if (auto refusal = delta->find("refusal"); refusal != delta->end() && refusal->is_string() && !refusal->get<std::string>().empty())
+      sink({Chunk::Kind::Text, refusal->get<std::string>(), {}, {}});
+    if (auto content = delta->find("content"); content != delta->end() && content->is_string()) {
+      auto text = content->get<std::string>();
+      if (local)
+        thoughts.feed(text);
+      else if (!text.empty())
+        sink({Chunk::Kind::Text, text, {}, {}});
+    }
+    if (auto list = delta->find("tool_calls"); list != delta->end() && list->is_array()) {
+      long long position = 0;
+      for (auto& c : *list) {
+        if (!c.is_object()) continue;
+        auto index = c.contains("index") && c["index"].is_number_integer() ? c["index"].get<long long>() : position;
+        ++position;
+        auto& pending = calls[index];
+        if (c.contains("id") && c["id"].is_string() && !c["id"].get<std::string>().empty()) pending.id = c["id"].get<std::string>();
+        if (auto fn = c.find("function"); fn != c.end() && fn->is_object()) {
+          if (fn->contains("name") && (*fn)["name"].is_string()) pending.name += (*fn)["name"].get<std::string>();
+          if (fn->contains("arguments") && (*fn)["arguments"].is_string()) pending.arguments += (*fn)["arguments"].get<std::string>();
+        }
+      }
+    }
+  };
+  SseParser events(handle);
+  HttpRequest call{.method = "POST",
+                   .headers = {{"Content-Type", "application/json"}},
+                   .body = request.dump(),
+                   .timeout_ms = 180000,
+                   .max_bytes = 8 * 1024 * 1024,
+                   .on_data = [&](std::string_view bytes) {
+                     if (raw.size() < 2 * 1024 * 1024) raw.append(bytes);
+                     events.feed(bytes);
+                   }};
   if (local_.empty()) {
     if (!key_) throw Error("Ungültige Anbieter-Konfiguration.");
     call.url = "https://api.openai.com/v1/chat/completions";
@@ -82,28 +221,21 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
                   " ist lokal nicht erreichbar. Bitte das Programm öffnen und in den Einstellungen die Modelle neu laden.");
     }
   }
-  auto body = parse_body(response);
-  if (!response.ok()) throw Error(id() + " (" + status_text(response.status) + " ): " + error_message(body, "Unbekannter API-Fehler"));
-  if (auto reason = pointer(body, "/choices/0/finish_reason"); reason && *reason == "length")
-    throw Error("Die Antwort wurde wegen der Ausgabelänge abgeschnitten. Es wurden keine unvollständigen Werkzeugaufrufe ausgeführt.");
-  auto message = pointer(body, "/choices/0/message");
-  if (!message || !message->is_object()) throw Error("Das Modell lieferte keine Antwort.");
-  if (message->contains("refusal") && (*message)["refusal"].is_string())
-    sink({Chunk::Kind::Text, (*message)["refusal"].get<std::string>(), {}, {}});
-  if (message->contains("content") && (*message)["content"].is_string()) {
-    auto text = (*message)["content"].get<std::string>();
-    if (!local_.empty()) text = strip_thinking(text);
-    if (!text.empty()) sink({Chunk::Kind::Text, text, {}, {}});
+  if (!response.ok()) {
+    auto body = parse_body(response);
+    throw Error(id() + " (" + status_text(response.status) + "): " + error_message(body, "Unbekannter API-Fehler"));
   }
-  if (message->contains("tool_calls") && (*message)["tool_calls"].is_array()) {
-    for (auto& c : (*message)["tool_calls"]) {
-      if (!c.contains("id") || !c["id"].is_string()) throw Error("Tool-Aufruf ohne ID");
-      if (!c.contains("function") || !c["function"].contains("name") || !c["function"]["name"].is_string())
-        throw Error("Tool-Aufruf ohne Namen");
-      std::string args = c["function"].contains("arguments") && c["function"]["arguments"].is_string()
-                             ? c["function"]["arguments"].get<std::string>()
-                             : "{}";
-      sink({Chunk::Kind::Call, {}, ToolCall{c["id"], c["function"]["name"], parse_arguments(args)}, {}});
+  events.finish();
+  if (!streamed) {
+    deliver_message(json::parse(raw, nullptr, false), local, sink);
+  } else {
+    thoughts.finish();
+    if (finish == "length")
+      throw Error("Die Antwort wurde wegen der Ausgabelänge abgeschnitten. Es wurden keine unvollständigen Werkzeugaufrufe ausgeführt.");
+    for (auto& [index, pending] : calls) {
+      if (pending.name.empty()) throw Error("Tool-Aufruf ohne Namen");
+      auto call_id = pending.id.empty() ? "call_" + uuid4() : pending.id;
+      sink({Chunk::Kind::Call, {}, ToolCall{call_id, pending.name, parse_arguments(pending.arguments.empty() ? "{}" : pending.arguments)}, {}});
     }
   }
   sink({Chunk::Kind::Done, {}, {}, {}});
