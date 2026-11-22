@@ -40,31 +40,56 @@ export function phonemeChunks(phonemes: string, max = MAX_PHONEMES): string[] {
   return chunks.filter(Boolean);
 }
 
+/** Pause nach einem gesprochenen Abschnitt, je nach Satzzeichen an seinem Ende (Sekunden). */
+export function pauseAfter(chunk: string): number {
+  const end = chunk.trimEnd().slice(-1);
+  if (end === "?") return 0.36;
+  if (end === "…") return 0.42;
+  if (end === "." || end === "!") return 0.32;
+  if (end === ";" || end === ":") return 0.22;
+  if (end === ",") return 0.14;
+  return 0.08;
+}
+
+/** Ziel-Lautheit (RMS) jeder Ausgabe: gleich laut von Satz zu Satz, statt nach der lautesten Spitze. */
+const TARGET_RMS = 0.085;
+
 /**
- * Setzt gesprochene Abschnitte zu einem WAV zusammen: Stille an den Rändern kürzen, kurze
- * Ein- und Ausblendung gegen Knackser, einheitlicher Pegel und eine natürliche Pause nach
- * jedem Abschnitt.
+ * Setzt gesprochene Abschnitte zu einem WAV zusammen: Stille an den Rändern kürzen, ohne leise
+ * Wortenden (s, f, t) abzuschneiden; kurze Ein- und Ausblendung gegen Knackser; gleichmäßige
+ * Lautheit mit weicher Begrenzung; Pausen nach den Satzzeichen und eine kurze Ausklingpause.
+ * `pauses` = eine Pause für alle Übergänge oder je Abschnitt die Pause danach.
  */
-export function polishedWav(parts: Float32Array[], rate: number, pauseSeconds = 0.22): Blob {
-  const threshold = 0.01;
-  const pad = Math.round(rate * 0.03);
-  const fade = Math.round(rate * 0.008);
-  const trimmed = parts.map(part => {
+export function polishedWav(parts: Float32Array[], rate: number, pauses: number | number[] = 0.22): Blob {
+  const threshold = 0.004;
+  const lead = Math.round(rate * 0.025);
+  const tail = Math.round(rate * 0.09);
+  const fade = Math.round(rate * 0.012);
+  const kept: { piece: Float32Array; pause: number }[] = [];
+  parts.forEach((part, index) => {
     let start = 0, end = part.length;
     while (start < end && Math.abs(part[start]) < threshold) start++;
     while (end > start && Math.abs(part[end - 1]) < threshold) end--;
-    const piece = part.slice(Math.max(0, start - pad), Math.min(part.length, end + pad));
-    for (let i = 0; i < Math.min(fade, piece.length); i++) {
-      piece[i] *= i / fade;
-      piece[piece.length - 1 - i] *= i / fade;
+    const piece = part.slice(Math.max(0, start - lead), Math.min(part.length, end + tail));
+    if (!piece.length) return;
+    const edge = Math.min(fade, Math.floor(piece.length / 2));
+    for (let i = 0; i < edge; i++) {
+      piece[i] *= i / edge;
+      piece[piece.length - 1 - i] *= i / edge;
     }
-    return piece;
-  }).filter(piece => piece.length > 0);
-  let peak = 0;
-  for (const piece of trimmed) for (let i = 0; i < piece.length; i++) peak = Math.max(peak, Math.abs(piece[i]));
-  const gain = peak > 0 ? Math.min(3, 0.9 / peak) : 1;
-  const gap = Math.round(rate * pauseSeconds);
-  const length = trimmed.reduce((sum, piece) => sum + piece.length, 0) + gap * Math.max(0, trimmed.length - 1);
+    kept.push({ piece, pause: Array.isArray(pauses) ? pauses[index] ?? 0.22 : pauses });
+  });
+  // Lautheit über alle Abschnitte gemeinsam messen.
+  let sum = 0, count = 0;
+  for (const { piece } of kept) for (let i = 0; i < piece.length; i++) {
+    if (Math.abs(piece[i]) >= threshold) { sum += piece[i] * piece[i]; count++; }
+  }
+  const rms = count ? Math.sqrt(sum / count) : 0;
+  const gain = rms > 0 ? Math.min(4, TARGET_RMS / rms) : 1;
+  // Weiche Begrenzung: leise Teile bleiben linear, Spitzen werden sanft abgerundet statt zu verzerren.
+  const limit = (x: number) => Math.abs(x) <= 0.7 ? x : Math.sign(x) * (0.7 + 0.28 * Math.tanh((Math.abs(x) - 0.7) / 0.28));
+  const gaps = kept.map(({ pause }, i) => Math.round(rate * (i + 1 < kept.length ? pause : 0.12)));
+  const length = kept.reduce((total, { piece }, i) => total + piece.length + gaps[i], 0);
   const buffer = new ArrayBuffer(44 + length * 2);
   const view = new DataView(buffer);
   const ascii = (offset: number, text: string) => { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); };
@@ -73,12 +98,12 @@ export function polishedWav(parts: Float32Array[], rate: number, pauseSeconds = 
   view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
   ascii(36, "data"); view.setUint32(40, length * 2, true);
   let offset = 44;
-  trimmed.forEach((piece, index) => {
-    if (index > 0) offset += gap * 2;
+  kept.forEach(({ piece }, index) => {
     for (let i = 0; i < piece.length; i++, offset += 2) {
-      const sample = Math.max(-1, Math.min(1, piece[i] * gain));
+      const sample = limit(piece[i] * gain);
       view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
     }
+    offset += gaps[index] * 2;
   });
   return new Blob([buffer], { type: "audio/wav" });
 }

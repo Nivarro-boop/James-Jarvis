@@ -172,3 +172,27 @@ test("Kokoro voices get clean phonemes in short chunks and Martin is the default
   assert.equal(voiceChoice({ tts_engine: "qwen", voice_gender: "female" }), "qwen_female");
   assert.equal(localVoice({ tts_engine: "qwen" }), null);
 });
+
+test("polished voice audio keeps soft endings, even loudness and punctuation pauses", async () => {
+  const { pauseAfter, polishedWav } = await import("../src/kokoroText.ts");
+  assert.equal(pauseAfter("hallo."), 0.32);
+  assert.equal(pauseAfter("wirklich?"), 0.36);
+  assert.equal(pauseAfter("erstens,"), 0.14);
+  assert.equal(pauseAfter("ohne"), 0.08);
+  const rate = 1000;
+  // Quiet speech (amplitude 0.02) with a soft tail (0.005) and silent edges.
+  const part = () => Float32Array.from({ length: 400 }, (_, i) => i < 50 || i >= 350 ? 0 : i >= 300 ? 0.005 * Math.sin(i) : 0.02 * Math.sin(i));
+  const wav = new DataView(await polishedWav([part(), part()], rate, [0.32, 0.32]).arrayBuffer());
+  const samples = (wav.byteLength - 44) / 2;
+  const values = Array.from({ length: samples }, (_, i) => wav.getInt16(44 + i * 2, true) / 0x8000);
+  const loud = values.filter(v => Math.abs(v) > 0.004);
+  const rms = Math.sqrt(loud.reduce((s, v) => s + v * v, 0) / loud.length);
+  assert.ok(rms > 0.05 && rms < 0.12, `rms ${rms}`);
+  assert.ok(values.every(v => Math.abs(v) <= 1));
+  // Between the parts sits the sentence pause (320 samples at 1 kHz), and a short tail at the end.
+  let longest = 0, run = 0;
+  for (const v of values) { run = v === 0 ? run + 1 : 0; longest = Math.max(longest, run); }
+  assert.ok(longest >= 320, `pause ${longest}`);
+  // The soft tail survives trimming: more than the 250 loud samples per part are kept.
+  assert.ok(samples > 2 * 250 + 320 + 120);
+});

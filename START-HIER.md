@@ -13,7 +13,7 @@ Ohne installiertes Programm bleibt **James starten** gesperrt, damit die erste F
 
 ## Verbrauch der lokalen KI
 
-Unten in der Seitenleiste zeigt James, wie viel das lokale Modell heute gerechnet hat. Ein Klick darauf öffnet **Einstellungen → Verbrauch** mit Energie, Stromkosten, Tokens und Rechenzeit für heute, den Monat und insgesamt sowie den Werten der letzten Antwort.
+Wie viel das lokale Modell gerechnet hat, zeigt **Einstellungen → Verbrauch** mit Energie, Stromkosten, Tokens und Rechenzeit für heute, den Monat und insgesamt sowie den Werten der letzten Antwort.
 
 Mit einer NVIDIA-Grafikkarte misst James die Energie selbst: Der Treiber zählt, wie viel Strom die Grafikkarte verbraucht, und James liest den Zähler vor und nach jeder Antwort. Prozessor und Rest des PCs sind darin nicht enthalten. Ohne NVIDIA-Grafikkarte schätzt James: Leistung beim Rechnen mal Rechenzeit. Trag dafür die Leistung ein oder wähle Laptop, Desktop-PC oder Gaming-PC. Gib deinen Strompreis ein und klicke auf **Speichern**. Mit **Zähler zurücksetzen** beginnst du von vorn.
 
@@ -50,7 +50,7 @@ Für eigene Angebote kannst du etwa sagen **„Ich habe zwei Stunden. Layout bri
 
 Unter **Aufträge vergleichen** kannst du die Ausschreibung auch direkt auswählen oder einen eigenen Auftrag hinzufügen. Prüfe die angebotene Währung und gib Vergütung, Kosten und Aufwand an. Während der Suche rechnet James mit der verbleibenden Zeit. Der Vergleich läuft lokal und funktioniert in der Desktop-App auch ohne KI-Konto. Mit einem verbundenen Modell kannst du über **Arbeitsentwurf erstellen** einen ersten Entwurf für einen Treffer ausarbeiten. Einreichen und Abnahme erfolgen mit dem Auftraggeber.
 
-James speichert deine Eingaben im Auftragsvergleich automatisch auf diesem Gerät, auch wenn noch Beträge fehlen. Öffne nach einem Neustart **Bezahlte Aufträge → Aufträge vergleichen**. Sobald du eine weitere Recherche startest, findest du frühere Eingaben unter **Gespeicherte Vergleiche**. Der Link zur ursprünglichen Ausschreibung bleibt dort erhalten.
+James speichert deine Eingaben im Auftragsvergleich automatisch auf diesem Gerät, auch wenn noch Beträge fehlen. Sag nach einem Neustart „Zeig die bezahlten Aufträge“ und öffne **Aufträge vergleichen**. Sobald du eine weitere Recherche startest, findest du frühere Eingaben unter **Gespeicherte Vergleiche**. Der Link zur ursprünglichen Ausschreibung bleibt dort erhalten.
 
 ## Geld auszahlen
 

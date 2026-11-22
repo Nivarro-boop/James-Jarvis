@@ -620,6 +620,39 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .reminder-alert small { font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: #f0cf8e; }
 .reminder-alert strong { font-size: 15px; font-weight: 600; }
 @keyframes alert-in { from { opacity: 0; transform: translateX(30px) scale(.96); } }
+
+/* Simple layout: icon rail, centered orb, one input bar */
+.app { grid-template-columns: 64px minmax(0,1fr); }
+.sidebar.rail { align-items: center; padding: 0 0 14px; }
+.rail .wordmark { height: 64px; padding: 0; justify-content: center; }
+.rail .navigation { align-items: center; gap: 8px; }
+.rail .navigation button { width: 42px; min-height: 42px; padding: 0; justify-content: center !important; border-radius: 12px; }
+.rail .navigation button svg { width: 20px; height: 20px; }
+.rail .navigation .new-chat { margin: 6px 0 4px; border-color: #b8cabc38; }
+.rail .sidebar-bottom { padding-top: 12px; }
+.welcome { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 100%; text-align: center; padding-block: 2vh 4vh; }
+.welcome-orb { width: min(300px, 46vh, 70vw); aspect-ratio: 1; display: grid; place-items: center; }
+.welcome-orb .orb { width: 100%; height: 100%; }
+.welcome h1 { margin: 4px 0 0; font: 400 clamp(38px,5vw,64px)/1.05 var(--display); letter-spacing: -.03em; color: #f5efdf; }
+.welcome .hero-hint { max-width: none; font-size: 14.5px; }
+.suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+.suggestions button { min-height: 34px; padding: 6px 14px; border-radius: 999px; background: var(--glass); font-size: 13px; color: #d9ddd4; }
+.suggestions button:hover:not(:disabled) { border-color: #efc49660; color: var(--text); }
+.with-panels .welcome-orb { width: min(200px, 30vh); }
+.composer-bar { display: flex; align-items: flex-end; gap: 8px; padding: 7px; border: 1px solid #4a5d55; border-radius: 26px; background: #17211f; box-shadow: 0 10px 30px -22px #000; transition: border-color .2s, box-shadow .2s; }
+.composer-bar:focus-within { border-color: #efc49660; box-shadow: 0 0 0 4px #efc49612; }
+.composer-bar textarea { flex: 1; min-height: 42px; max-height: 150px; padding: 10px 4px; border: 0; background: transparent; resize: none; line-height: 1.45; outline: none; font-size: 15px; }
+.composer-bar textarea::placeholder { color: #8c9b94; }
+.mic-button, .send-button, .more-button { flex: none; display: grid !important; place-items: center; width: 42px; min-height: 42px; padding: 0; border-radius: 50%; }
+.mic-button { background: var(--accent); border-color: transparent; color: #29221b; }
+.mic-button:hover:not(:disabled) { background: #ffdaa9 !important; }
+.mic-button.stop { background: #f3a59e; }
+.mic-button.recording { animation: mic-pulse 1.4s ease-out infinite; }
+@keyframes mic-pulse { 0% { box-shadow: 0 0 0 0 #efc49688; } 100% { box-shadow: 0 0 0 14px #efc49600; } }
+.send-button { background: #efc4961f; border-color: #efc49650; color: var(--accent); }
+.more-button { background: transparent; border-color: transparent; color: var(--muted); }
+.more-button[aria-expanded=true] { color: var(--accent); background: var(--glass-strong); }
+.composer-bar .live-indicator { flex: 1; padding-left: 10px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

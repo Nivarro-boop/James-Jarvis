@@ -66,8 +66,8 @@ function play(blob: Blob, mine: number, rate: number): Promise<void> {
  * vorherigen Sätzen abgespielt. Scheitert das Laden, liest die Systemstimme ihn vor
  * und `onError` erhält den Grund.
  */
-export function queueSpeech(text: string, options: { rate?: number; voiceURI?: string; gender?: VoiceGender; synthesize?: Synthesize; onActivity?: () => void; onError?: (error: unknown) => void }): void {
-  const { rate = 1, voiceURI = "", gender = "", synthesize, onActivity, onError } = options;
+export function queueSpeech(text: string, options: { rate?: number; voiceURI?: string; gender?: VoiceGender; synthesize?: Synthesize; nativeRate?: boolean; onActivity?: () => void; onError?: (error: unknown) => void }): void {
+  const { rate = 1, voiceURI = "", gender = "", synthesize, nativeRate = false, onActivity, onError } = options;
   if (!synthesize) { speakText(text, voiceURI, false, onActivity, gender, undefined, rate); return; }
   const mine = epoch;
   pending++;
@@ -83,7 +83,8 @@ export function queueSpeech(text: string, options: { rate?: number; voiceURI?: s
     try {
       if ("error" in result) throw result.error;
       if (!result.blob?.size) throw new Error("Die Stimme hat keine Audiodaten geliefert.");
-      await play(result.blob, mine, rate);
+      // Liefert die Stimme ihr Tempo schon selbst, läuft die Aufnahme in normaler Geschwindigkeit.
+      await play(result.blob, mine, nativeRate ? 1 : rate);
     } catch (error) {
       if (mine !== epoch) return;
       onError?.(error);

@@ -6,7 +6,7 @@ import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp } from "./localTts";
+import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp, nativeRate } from "./localTts";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, speechPassages } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
@@ -159,9 +159,10 @@ export function readAnswer(text: string, firstPassage = 280) {
         .catch(async error => { if (await localVoiceStored("martin")) return localVoiceSynthesize(chunk, "martin"); throw error; })
         : local ? async chunk => {
           if (!await waitForLocalVoice(voice, settings, LOCAL_VOICE_WAIT_MS)) throw new Error("Das Stimmmodell ist noch nicht geladen.");
-          return localVoiceSynthesize(chunk, voice);
+          return localVoiceSynthesize(chunk, voice, settings.speech_rate ?? 1);
         }
         : cloud ? chunk => getBackend().then(b => b.synthesizeSpeech(chunk)) : undefined,
+      nativeRate: local && voice !== null && nativeRate(voice),
       onActivity: syncSpeaking,
       onError: error => {
         if (!voiceErrorShown) {

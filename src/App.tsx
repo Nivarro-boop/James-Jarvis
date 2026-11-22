@@ -17,7 +17,7 @@ import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
 
-import { AudioLines, Brain, CalendarDays, Check, CircleHelp, CloudSun, Copy, Ellipsis, GraduationCap, ImagePlus, Keyboard, ListChecks, Mic, Minus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -76,41 +76,28 @@ function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onA
     label={live ? "James Live" : VOICE_ACTION[action]} onClick={available ? onActivate : undefined} />;
 }
 
-const shortcuts = [
-  { label: "Wetter", detail: "Vorhersage abrufen", prompt: "Wie wird das Wetter?", permission: "web", Icon: CloudSun },
-  { label: "Aufgaben", detail: "Offene Aufgaben ansehen", prompt: "Zeig meine Aufgaben", permission: "notes", Icon: ListChecks },
-  { label: "Lernen", detail: "Lernkarten, Quiz und Timer", prompt: "Lass uns lernen: Frag meine fälligen Lernkarten ab.", permission: "notes", Icon: GraduationCap },
-  { label: "Gedächtnis", detail: "Gespeicherte Fakten ansehen", prompt: "Was weißt du über mich?", permission: "memory", Icon: Brain },
-  { label: "Was kannst du?", detail: "Fähigkeiten von James", prompt: "Was kannst du alles?", permission: "", Icon: CircleHelp },
+const suggestions = [
+  { label: "Wie wird das Wetter?", permission: "web" },
+  { label: "Erinnere mich in 10 Minuten an den Tee", permission: "notes" },
+  { label: "Was kannst du alles?", permission: "" },
 ];
 
 function Welcome({ onActivate, live, paused }: { onActivate: () => void; live: boolean; paused: boolean }) {
   const settings = useStore(s => s.settings);
   const blocked = useStore(s => !s.ready || s.submitting || s.state === "thinking" || s.captureMode !== "off");
-  const briefing = useStore(s => s.secrets.google && s.settings.tool_permissions?.google_read !== false && s.settings.provider !== "mock");
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const available = shortcuts.filter(item => !item.permission || settings.tool_permissions?.[item.permission] !== false);
+  const available = suggestions.filter(item => !item.permission || settings.tool_permissions?.[item.permission] !== false);
   const send = (prompt: string) => void useStore.getState().send(prompt).catch(() => {});
   return <div className="welcome">
-    <section className="welcome-hero" aria-labelledby="welcome-title">
-      <div className="hero-copy">
-        <p className="hero-date">{now.toLocaleDateString("de-AT", { weekday: "long", day: "numeric", month: "long" })}</p>
-        <h1 id="welcome-title">{live ? "James Live" : greeting(now.getHours(), settings.user_name)}</h1>
-        {!live && <p className="hero-hint">Tippe auf die Kugel oder drücke die Leertaste, um mit James zu sprechen.</p>}
-      </div>
-      <div className="hero-art"><LiveOrb size={320} live={live} paused={paused} onActivate={onActivate} /></div>
-    </section>
-    {!live && <div className="shortcut-list" aria-label="Vorschläge">
-      {available.map(({ Icon, label, detail, prompt }) => <button type="button" className="shortcut" key={label} disabled={blocked} onClick={() => send(prompt)}>
-        <Icon /><span><strong>{label}</strong><small>{label === "Wetter" && settings.city ? settings.city : detail}</small></span>
-      </button>)}
-      {briefing && <button type="button" className="shortcut" disabled={blocked} onClick={() => send("Gib mir mein Morgenbriefing mit dem heutigen Wetter, meinen heutigen Kalenderterminen und den ungelesenen E-Mails seit gestern. Fasse nur tatsächlich abgerufene Daten zusammen.")}>
-        <CalendarDays /><span><strong>Morgenbriefing</strong><small>Kalender und Posteingang</small></span>
-      </button>}
+    <div className="welcome-orb"><LiveOrb size={300} live={live} paused={paused} onActivate={onActivate} /></div>
+    <h1 id="welcome-title">{live ? "James Live" : greeting(now.getHours(), settings.user_name)}</h1>
+    {!live && <p className="hero-hint">Tipp auf die Kugel und sprich – oder schreib unten.</p>}
+    {!live && <div className="suggestions" aria-label="Vorschläge">
+      {available.map(({ label }) => <button type="button" key={label} disabled={blocked} onClick={() => send(label)}>{label}</button>)}
     </div>}
   </div>;
 }
@@ -314,13 +301,26 @@ function ImageText({ disabled }: { disabled: boolean }) {
   </div>;
 }
 
-/** Tippen statt Sprechen: klappt im Dock auf (Strg+K), Enter sendet, Umschalt+Enter macht eine neue Zeile. */
-function TypeBar({ disabled, onClose }: { disabled: boolean; onClose: () => void }) {
+/** Eine Leiste für alles: Mikro links, Textfeld in der Mitte, Senden und „Mehr“ rechts. */
+function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive: (active: boolean) => void; suspended: boolean; onSetup: () => void }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const history = useRef<string[]>([]);
   const position = useRef(-1);
-  useEffect(() => { field.current?.focus(); }, []);
+  const [menu, setMenu] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const optionsOpen = menu || live;
+  const action = useStore(voiceAction);
+  const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
+  const mode = useStore(s => s.captureMode);
+  const download = useStore(s => s.voiceDownload);
+  const canGoLive = useStore(s => !!s.settings.mic_enabled && !!s.secrets.openai);
+  const confirming = useStore(s => s.confirms.length > 0);
+  const version = useStore(s => s.conversationVersion);
+  const stop = ["cancel", "silence", "finish", "endWake", "endClap"].includes(action);
+  const waiting = ["wait", "opening", "transcribing"].includes(action);
+  const recording = action === "finish";
+  // Strg+K springt ins Textfeld.
   useEffect(() => {
     const focus = () => field.current?.focus();
     window.addEventListener("james:type", focus);
@@ -335,7 +335,7 @@ function TypeBar({ disabled, onClose }: { disabled: boolean; onClose: () => void
   }, [text]);
   const submit = async () => {
     const value = text.trim();
-    if (!value || disabled) return;
+    if (!value || busy || suspended || confirming) return;
     try {
       await useStore.getState().send(value);
       history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
@@ -343,73 +343,45 @@ function TypeBar({ disabled, onClose }: { disabled: boolean; onClose: () => void
       setText("");
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
-  return <form className="type-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
-    <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder="Schreib James … (Enter sendet)" aria-label="Nachricht an James"
-      onChange={event => setText(event.target.value)}
-      onKeyDown={event => {
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
-        else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
-        else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !text.includes("\n")) {
-          const next = position.current + (event.key === "ArrowUp" ? 1 : -1);
-          if (next < -1 || next >= history.current.length) return;
-          event.preventDefault();
-          position.current = next;
-          setText(next === -1 ? "" : history.current[next]);
-        }
-      }} />
-    <button type="submit" className="primary type-send" disabled={disabled || !text.trim()} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>
-  </form>;
-}
-
-function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive: (active: boolean) => void; suspended: boolean; onSetup: () => void }) {
-  const [typing, setTyping] = useState(false);
-  useEffect(() => {
-    const open = () => setTyping(true);
-    window.addEventListener("james:type", open);
-    return () => window.removeEventListener("james:type", open);
-  }, []);
-  const [menu, setMenu] = useState(false);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  const optionsOpen = menu || live;
-  const action = useStore(voiceAction);
-  const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
-  const mode = useStore(s => s.captureMode);
-  const download = useStore(s => s.voiceDownload);
-  const canGoLive = useStore(s => !!s.settings.mic_enabled && !!s.secrets.openai);
-  const confirming = useStore(s => s.confirms.length > 0);
-  const version = useStore(s => s.conversationVersion);
-  const stop = ["cancel", "silence", "finish", "endWake", "endClap"].includes(action);
-  const waiting = ["wait", "opening", "transcribing"].includes(action);
-  return <footer className="voice-dock" aria-label="Sprachsteuerung" onKeyDown={event => {
+  const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
+  return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       setMenu(false);
       menuButton.current?.focus();
     }
   }}>
-    {download !== null && <p className="composer-note" role="status">Lokale Stimme wird geladen … {Math.round(download * 100)} %
+    {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
-    {typing && !live && <TypeBar disabled={busy || suspended || confirming} onClose={() => { setTyping(false); document.getElementById("speak-button")?.focus(); }} />}
-    <div className="voice-toolbar">
-      {live ? <span className="live-indicator"><AudioLines />James Live</span> : <>
-        <button type="button" className={`primary voice-primary${action === "finish" ? " recording" : ""}`} id="speak-button"
-          disabled={waiting || suspended || confirming} onClick={() => activateVoice(onSetup)}>
-          {stop ? <Square /> : <Mic />}{VOICE_ACTION[action]}
-        </button>
-        {!waiting && <kbd aria-hidden="true">Leertaste</kbd>}
-      </>}
-      {!live && <button type="button" className="voice-type" aria-pressed={typing} title="Tippen (Strg+K)" aria-label="Tippen"
-        onClick={() => setTyping(open => !open)}><Keyboard /><span>Tippen</span></button>}
-      <button ref={menuButton} type="button" className="voice-menu" aria-controls="voice-options" aria-expanded={optionsOpen}
-        aria-label="Sprachoptionen" title="Sprachoptionen" disabled={live} onClick={() => setMenu(open => !open)}>
-        <Ellipsis /><span>Sprachoptionen</span>
+    <form className="composer-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      {live ? <span className="live-indicator"><AudioLines />James Live</span>
+        : <button type="button" className={`mic-button${recording ? " recording" : ""}${stop ? " stop" : ""}`} id="speak-button"
+          disabled={waiting || suspended || confirming} onClick={() => activateVoice(onSetup)}
+          aria-label={VOICE_ACTION[action]} title={`${VOICE_ACTION[action]} (Leertaste)`}>
+          {stop ? <Square /> : <Mic />}
+        </button>}
+      {!live && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
+          else if (event.key === "Escape" && text) { event.preventDefault(); event.stopPropagation(); setText(""); }
+          else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !text.includes("\n")) {
+            const next = position.current + (event.key === "ArrowUp" ? 1 : -1);
+            if (next < -1 || next >= history.current.length) return;
+            event.preventDefault();
+            position.current = next;
+            setText(next === -1 ? "" : history.current[next]);
+          }
+        }} />}
+      {!live && text.trim() && <button type="submit" className="send-button" disabled={busy || suspended || confirming} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
+      <button ref={menuButton} type="button" className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
+        aria-label="Mehr Optionen" title="Mehr: Hey James, Bildtext, Spracheinstellungen" disabled={live} onClick={() => setMenu(open => !open)}>
+        <Ellipsis />
       </button>
-    </div>
+    </form>
     <div id="voice-options">
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
-        {canGoLive
-          ? <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />
-          : <small>Für James Live brauchst du ein aktiviertes Mikrofon und einen OpenAI-API-Schlüssel.</small>}
+        {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
         {!live && <button type="button" className="chip" onClick={onSetup}>Spracheinstellungen</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
       </div>

@@ -5,7 +5,7 @@
 import { espeakIpa } from "./piperVoice";
 import { kokoroVocab } from "./canoraVoice";
 import { hasGpu } from "./localStt";
-import { kokoroPhonemes, phonemeChunks, polishedWav } from "./kokoroText";
+import { kokoroPhonemes, pauseAfter, phonemeChunks, polishedWav } from "./kokoroText";
 
 const REPO = "Godelaune/Kokoro-82M-ONNX-German-Martin";
 /** Feste Modellversion: ein späterer Upload ändert die Stimme nicht unbemerkt. */
@@ -120,8 +120,8 @@ export async function martinDownload(onProgress?: (part: number) => void): Promi
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Spricht einen Text und liefert die Abschnitte als 24-kHz-Samples. */
-export function martinSamples(text: string, speed = MARTIN_SPEED): Promise<Float32Array[]> {
+/** Spricht einen Text und liefert die Abschnitte als 24-kHz-Samples samt Pause nach jedem Abschnitt. */
+export function martinSamples(text: string, speed = MARTIN_SPEED): Promise<{ parts: Float32Array[]; pauses: number[] }> {
   const run = async () => {
     const [{ ort, session, style, vocab }, ipa] = await Promise.all([load(), espeakIpa(text)]);
     const chunks = phonemeChunks(kokoroPhonemes(ipa, vocab));
@@ -139,16 +139,19 @@ export function martinSamples(text: string, speed = MARTIN_SPEED): Promise<Float
       });
       parts.push(result[session.outputNames[0]].data as Float32Array);
     }
-    return parts;
+    return { parts, pauses: chunks.map(pauseAfter) };
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});
   return result;
 }
 
-/** Spricht einen Text und liefert WAV-Audio. */
-export async function martinSynthesize(text: string): Promise<Blob> {
-  return polishedWav(await martinSamples(text), 24000, 0.25);
+/** Spricht einen Text und liefert WAV-Audio. `rate` = Sprechtempo der Einstellungen; das Modell selbst
+ * spricht schneller oder langsamer, statt die Aufnahme zu beschleunigen (klingt natürlicher). */
+export async function martinSynthesize(text: string, rate = 1): Promise<Blob> {
+  const speed = Math.min(2, Math.max(0.6, MARTIN_SPEED * (Number.isFinite(rate) && rate > 0 ? rate : 1)));
+  const { parts, pauses } = await martinSamples(text, speed);
+  return polishedWav(parts, 24000, pauses);
 }
 
 export function martinWarmUp(): void {
