@@ -229,9 +229,12 @@ function mockBackend(): Backend {
   const countUsage = (question: string, reply: string, ms: number) => {
     if (settings.provider !== "lmstudio" && settings.provider !== "ollama") return;
     const prompt = 900 + Math.ceil(question.length / 3.5), completion = Math.ceil(reply.length / 3.5);
+    // Wie eine NVIDIA-Karte, die beim Rechnen rund 65 W braucht (W × ms = mJ).
+    const gpu = 65 * ms;
     const day = new Date().toISOString().slice(0, 10);
-    const add = (t: typeof usage.today) => ({ ...t, requests: t.requests + 1, prompt_tokens: t.prompt_tokens + prompt, completion_tokens: t.completion_tokens + completion, ms: t.ms + ms, since: t.since || day });
-    usage = { today: add(usage.today), month: add(usage.month), total: add(usage.total), last: { prompt_tokens: prompt, completion_tokens: completion, ms, estimated: false } };
+    const add = (t: typeof usage.today) => ({ ...t, requests: t.requests + 1, prompt_tokens: t.prompt_tokens + prompt, completion_tokens: t.completion_tokens + completion,
+      ms: t.ms + ms, gpu_mj: t.gpu_mj + gpu, gpu_ms: t.gpu_ms + ms, since: t.since || day });
+    usage = { today: add(usage.today), month: add(usage.month), total: add(usage.total), last: { prompt_tokens: prompt, completion_tokens: completion, ms, estimated: false, gpu_mj: gpu } };
     emit({ type: "local_usage", usage });
   };
   let asked = "";

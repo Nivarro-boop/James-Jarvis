@@ -164,7 +164,10 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   ThinkFilter thoughts([&](const std::string& text) { sink({Chunk::Kind::Text, text, {}, {}}); });
   // Verbrauch: Rechenzeit der Anfrage und Tokens laut Server (sonst aus der Textlänge geschätzt).
   // Auch eine abgebrochene Antwort hat Strom gekostet und wird gezählt.
+  // Die Grafikkarte zählt ihre Energie selbst (NVIDIA): Differenz vor und nach der Anfrage.
+  bool metered = local && on_usage_;
   auto started = std::chrono::steady_clock::now();
+  std::optional<unsigned long long> energy_start = metered && energy_ ? energy_() : std::nullopt;
   std::optional<LocalUsage> reported;
   size_t produced = 0;
   auto read_usage = [&](const json& usage) {
@@ -183,16 +186,20 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
       }
     }
   } report;
-  if (local && on_usage_) {
+  if (metered) {
     report.fn = [&] {
       if (!reported && produced == 0) return;
       LocalUsage usage = reported.value_or(LocalUsage{});
       if (!reported) {
         usage.estimated = true;
-        usage.prompt_tokens = estimate_tokens(request["messages"].dump().size());
+        auto prompt = request["messages"].dump().size() + (request.contains("tools") ? request["tools"].dump().size() : 0);
+        usage.prompt_tokens = estimate_tokens(prompt);
         usage.completion_tokens = estimate_tokens(produced);
       }
       usage.ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+      if (energy_start && energy_) {
+        if (auto end = energy_(); end && *end >= *energy_start) usage.gpu_mj = static_cast<long long>(*end - *energy_start);
+      }
       on_usage_(usage);
     };
   }
@@ -260,7 +267,9 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
     if (local_.empty() || !error.connect) throw;
     // LM Studio oder Ollama wurde seit der Einrichtung geschlossen: Server einmal starten und erneut versuchen.
     if (wake_local(local_, port_)) {
+      // Das Starten des Servers zählt nicht als Rechenzeit der Antwort.
       started = std::chrono::steady_clock::now();
+      if (energy_start) energy_start = energy_();
       response = http(call);
     } else {
       throw Error(std::string(local_ == "lmstudio" ? "LM Studio" : "Ollama") +

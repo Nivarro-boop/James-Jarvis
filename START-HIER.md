@@ -6,19 +6,23 @@ Beim ersten Start erscheint „Willkommen bei James“ mit vier Karten: **Auf di
 
 1. Wähle **Auf diesem PC**. James sucht selbst nach Ollama und LM Studio.
 2. Ist noch keines installiert, klicke auf **Ollama herunterladen** und installiere Ollama.
-3. Wechsle zurück zu James. James sucht dann automatisch weiter, startet Ollama und lädt das Modell Qwen3.5 4B (rund 3 GB, einmalig).
-4. Klicke auf **James starten**. Deine Fragen bleiben auf dem PC.
+3. Wechsle zurück zu James. James sucht dann automatisch weiter, startet Ollama und lädt das Modell Qwen3.5 4B (rund 3 GB, einmalig). Ein Balken zeigt, wie weit der Download ist.
+4. Sobald das Modell da ist, klicke auf **James starten**. Deine Fragen bleiben auf dem PC.
+
+Ohne installiertes Programm bleibt **James starten** gesperrt, damit die erste Frage nicht ins Leere geht. Zum Ausprobieren ohne Installation wähle **Nur ausprobieren**.
 
 ## Verbrauch der lokalen KI
 
-Unten in der Seitenleiste zeigt James, wie viel das lokale Modell heute gerechnet hat. Ein Klick darauf öffnet **Einstellungen → Verbrauch** mit Tokens, Rechenzeit, Energie und Stromkosten für heute, den Monat und insgesamt. Die Energie ist eine Schätzung: Leistung deines PCs beim Rechnen mal Rechenzeit. Trag dort die Leistung (oder wähle Laptop, Desktop-PC oder Gaming-PC) und deinen Strompreis ein und speichere. Mit **Zähler zurücksetzen** beginnst du von vorn.
+Unten in der Seitenleiste zeigt James, wie viel das lokale Modell heute gerechnet hat. Ein Klick darauf öffnet **Einstellungen → Verbrauch** mit Energie, Stromkosten, Tokens und Rechenzeit für heute, den Monat und insgesamt sowie den Werten der letzten Antwort.
+
+Mit einer NVIDIA-Grafikkarte misst James die Energie selbst: Der Treiber zählt, wie viel Strom die Grafikkarte verbraucht, und James liest den Zähler vor und nach jeder Antwort. Prozessor und Rest des PCs sind darin nicht enthalten. Ohne NVIDIA-Grafikkarte schätzt James: Leistung beim Rechnen mal Rechenzeit. Trag dafür die Leistung ein oder wähle Laptop, Desktop-PC oder Gaming-PC. Gib deinen Strompreis ein und klicke auf **Speichern**. Mit **Zähler zurücksetzen** beginnst du von vorn.
 
 ## Wenn du ein ChatGPT-Konto hast
 
 1. Öffne James und wähle die Karte **ChatGPT-Konto**.
 2. Klicke auf **Mit ChatGPT verbinden**. Im Browser bei ChatGPT anmelden und die Nutzung des Plans für James erlauben.
 3. Wechsle zurück zu James. Nach der Anmeldung führt dich die Einrichtung zur Spracheingabe.
-4. Aktiviere unter **Einstellungen → Sprache** das Mikrofon. Für die Erkennung ohne API-Schlüssel wähle **Auf diesem PC**. Über **Erkennung jetzt laden** kannst du das Modell vor der ersten Aufnahme herunterladen. Speichere die Einstellungen, klicke auf die Kugel und sprich deine Frage. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
+4. Aktiviere unter **Einstellungen → Stimme** das Mikrofon. Für die Erkennung ohne API-Schlüssel wähle **Auf diesem PC**. Über **Erkennung jetzt laden** kannst du das Modell vor der ersten Aufnahme herunterladen. Speichere die Einstellungen, klicke auf die Kugel und sprich deine Frage. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
 
 Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit einem für diese Funktion berechtigten ChatGPT-Plan, zum Beispiel einem berechtigten Plus- oder Pro-Konto. Ob dein Konto und dein Nutzungslimit dafür freigeschaltet sind, entscheidet OpenAI bei der Anmeldung. Ohne Internet funktioniert die Anmeldung nicht.
 
@@ -34,7 +38,7 @@ Für Desktop-Aktionen wie die Auftragssuche und für Tool-Freigaben nutze weiter
 
 ## James-Stimme einstellen
 
-Wähle unter **Einstellungen → Sprache → Sprachausgabe** die **James-Stimme · Thorsten HD, offline**. Klicke einmal auf **Stimme herunterladen**. Danach kannst du sie mit **Stimme testen** anhören, das Sprechtempo anpassen und die Auswahl speichern.
+Voreingestellt ist **Martin · lokal, natürlich**. James lädt die Stimme beim ersten Start selbst herunter; sie spricht offline auf deinem PC. Eine andere Stimme wählst du unter **Einstellungen → Stimme**. **Stimme jetzt laden** holt sie vorab, mit **Stimme testen** hörst du sie an. Stell das Sprechtempo mit dem Regler ein und klicke auf **Speichern**.
 
 ## Bezahlte Aufträge finden
 

@@ -51,3 +51,40 @@ test("summaries from the core are cleaned up", () => {
   assert.equal(summary.total.since, "2026-11-01");
   assert.equal(summary.last, null);
 });
+
+test("measured GPU energy counts as measured, the rest is estimated", async () => {
+  const { totalEnergyWh, measurement, averageGpuWatts, emptyTotals } = await import("../src/usageLogic.ts");
+  // 339 458 mJ in 5055 ms: what a real RTX 3050 measured for one answer (about 67 W).
+  const measured = { ...emptyTotals(), ms: 5055, gpu_mj: 339_458, gpu_ms: 5055 };
+  assert.ok(Math.abs(totalEnergyWh(measured, 300) - 339_458 / 3_600_000) < 1e-12);
+  assert.equal(measurement(measured), "measured");
+  assert.equal(Math.round(averageGpuWatts(measured)), 67);
+  // Half measured: the other 3600 s are estimated with the given power.
+  const partly = { ...emptyTotals(), ms: 3_600_000 + 1000, gpu_mj: 3_600_000, gpu_ms: 1000 };
+  assert.ok(Math.abs(totalEnergyWh(partly, 100) - 101) < 1e-9);
+  assert.equal(measurement(partly), "partly");
+  assert.equal(measurement({ ...emptyTotals(), ms: 10 }), "estimated");
+  assert.equal(measurement(emptyTotals()), "none");
+  assert.equal(averageGpuWatts(emptyTotals()), null);
+});
+
+test("typed power values are clamped before saving", async () => {
+  const { clampWatts, clampPrice } = await import("../src/usageLogic.ts");
+  assert.equal(clampWatts(""), 120);
+  assert.equal(clampWatts(2), 5);
+  assert.equal(clampWatts(99999), 3000);
+  assert.equal(clampWatts("149.6"), 150);
+  assert.equal(clampPrice(""), 0.3);
+  assert.equal(clampPrice(0), 0);
+  assert.equal(clampPrice(-1), 0.3);
+  assert.equal(clampPrice(12), 5);
+  assert.equal(clampPrice(0.2849), 0.285);
+});
+
+test("summaries keep measured energy of the last answer", async () => {
+  const { normalizeSummary } = await import("../src/usageLogic.ts");
+  const summary = normalizeSummary({ total: { gpu_mj: 500, gpu_ms: 20 }, last: { completion_tokens: 3, ms: 20, gpu_mj: 500 } });
+  assert.equal(summary.total.gpu_mj, 500);
+  assert.equal(summary.last.gpu_mj, 500);
+  assert.equal(normalizeSummary({ last: { ms: 5, gpu_mj: null } }).last.gpu_mj, null);
+});

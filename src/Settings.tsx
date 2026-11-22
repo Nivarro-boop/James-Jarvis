@@ -11,7 +11,7 @@ import { loadLocalStt } from "./localStt";
 import { AudioLines, Check, Cpu, FlaskConical, KeyRound, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
-import { energyWh, formatEnergy, formatTokens, powerWatts } from "./usageLogic";
+import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
 export type SettingsSection = "general" | "voice" | "usage" | "connections" | "privacy" | "desktop";
 type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void };
@@ -278,7 +278,12 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         }
       }
       // Verbindungen werden im eigenen Bereich sofort gespeichert.
-      const next = { ...draft, connectors: useStore.getState().settings.connectors ?? [], setup_done: true };
+      // Halb getippte Zahlen im Verbrauch nie als ungültige Einstellung speichern.
+      const power = {
+        ...(draft.power_watts !== undefined ? { power_watts: clampWatts(draft.power_watts) } : {}),
+        ...(draft.power_price !== undefined ? { power_price: clampPrice(draft.power_price) } : {}),
+      };
+      const next = { ...draft, ...power, connectors: useStore.getState().settings.connectors ?? [], setup_done: true };
       await backend.saveSettings(next);
       const boot = await backend.bootstrap();
       useStore.setState({ secrets: boot.secrets ?? {} });
@@ -481,7 +486,13 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const localBusy = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "loading" || localScans[p]?.status === "downloading");
   const localReady = LOCAL_PROVIDERS.filter(p => localScans[p]?.status === "ready" && localScans[p]!.models.length > 0);
   const localMissing = isLocal && LOCAL_PROVIDERS.every(p => localScans[p]?.status === "error");
+  const localDownloading = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "downloading");
+  // Bei der Einrichtung startet James erst, wenn ein lokales Modell da ist; sonst schlüge die erste Frage fehl.
+  const startBlocked = onboarding && isLocal && (localBusy || localMissing);
+  const startLabel = working ? "Bitte warten …" : !onboarding ? "Speichern" : !isLocal ? "James starten"
+    : localDownloading ? "Modell lädt …" : localBusy ? "Suche Modelle …" : localMissing ? "KI-Programm fehlt" : "James starten";
   const usage = useStore(s => s.localUsage);
+  const modelDownload = useStore(s => s.modelDownload);
   const chooseSetup = (id: string) => {
     if (id === choiceOf(selected)) return;
     update("provider", id === "local" ? "lmstudio" : id === "api" ? "openai" : id);
@@ -533,7 +544,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           const s = localScans[p];
           return <li key={p}><strong>{LOCAL_NAMES[p]}</strong>
             {!s || s.status === "loading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Suche Modelle …</span>
-              : s.status === "downloading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</span>
+              : s.status === "downloading" ? <span className="local-scan" role="status">{modelDownload !== null
+                ? <><progress className="voice-progress" max={1} value={modelDownload} aria-label={`${DEFAULT_LOCAL_LABEL} wird geladen`} />Lade {DEFAULT_LOCAL_LABEL} · {Math.floor(modelDownload * 100)} % von rund 3 GB</>
+                : <><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</>}</span>
               : s.status === "error" ? <span className="local-error">{s.message}</span>
               : <span className="muted">{s.models.length === 1 ? "1 Modell" : `${s.models.length} Modelle`}{s.running === false ? " installiert · startet beim ersten Chat" : ""}</span>}
           </li>;
@@ -553,8 +566,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             <button type="button" className="primary" disabled={working} onClick={() => openDownload("ollama")}>Ollama herunterladen ↗</button>
             <button type="button" disabled={working} onClick={() => openDownload("lmstudio")}>LM Studio herunterladen ↗</button>
           </div>
+          {onboarding && <p className="muted">Erst einmal ohne Installation? Wähle oben „Nur ausprobieren“.</p>}
         </div>}
-        {!onboarding && usage && <p className="muted usage-line">Heute gerechnet: {formatTokens(usage.today.prompt_tokens + usage.today.completion_tokens)} Tokens · etwa {formatEnergy(energyWh(usage.today.ms, powerWatts(draft)))}.{" "}
+        {!onboarding && usage && <p className="muted usage-line">Heute gerechnet: {formatTokens(usage.today.prompt_tokens + usage.today.completion_tokens)} Tokens · {formatEnergy(totalEnergyWh(usage.today, powerWatts(draft)))} {MEASUREMENT_LABEL[measurement(usage.today)]}.{" "}
           <button type="button" className="link-btn" onClick={() => setSection("usage")}>Verbrauch ansehen</button></p>}
         {!localBusy && <div className="setting-actions">
           {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
@@ -643,6 +657,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du James wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label></>}
     </fieldset></div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
-    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}{onboarding && section === "general" && <button type="button" disabled={working} onClick={() => void save()}>Stimme einrichten</button>}<button className="primary" disabled={working || (onboarding && localBusy)} onClick={() => void save(onboarding)}>{working ? "Bitte warten …" : onboarding && localBusy ? "Suche Modelle …" : onboarding ? "James starten" : "Speichern"}</button></div></div>
+    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}{onboarding && section === "general" && <button type="button" disabled={working} onClick={() => void save()}>Stimme einrichten</button>}<button className="primary" disabled={working || startBlocked} onClick={() => void save(onboarding)}>{startLabel}</button></div></div>
   </dialog>;
 }

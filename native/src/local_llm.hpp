@@ -2,9 +2,12 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace james {
@@ -35,6 +38,25 @@ bool valid_model_id(const std::string& model);
 LocalModels discover(const std::string& provider, int saved_port);
 /// Startet LM Studio oder Ollama, falls `port` nicht antwortet. true = Server antwortet jetzt.
 bool wake_local(const std::string& provider, int port);
-void download_model(const std::string& provider, const std::string& model);
+
+/// Fortschritt eines Ollama-Downloads aus den Zeilen von `/api/pull`.
+class PullProgress {
+ public:
+  /// Gesamtfortschritt 0 bis 1 nach dieser Zeile, oder nullopt, wenn er noch nicht feststeht.
+  /// Wirft `Error` bei einer Fehlerzeile von Ollama.
+  std::optional<double> line(std::string_view text);
+  bool succeeded() const { return success_; }
+
+ private:
+  struct Layer {
+    double completed = 0, total = 0;
+  };
+  std::vector<std::pair<std::string, Layer>> layers_;
+  double shown_ = 0;
+  bool success_ = false;
+};
+
+/// `progress` erhält bei Ollama den Fortschritt (0 bis 1); LM Studio meldet keinen.
+void download_model(const std::string& provider, const std::string& model, const std::function<void(double)>& progress = {});
 
 }  // namespace james

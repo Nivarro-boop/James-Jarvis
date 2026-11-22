@@ -51,8 +51,11 @@ class Db {
   json list_income(const std::string& since);
 
   /// Verbrauch lokaler KI-Modelle: eine Anfrage am Tag `day` (YYYY-MM-DD) dazuzählen.
-  void add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated);
-  /// Summen für heute, den laufenden Monat und insgesamt (Anfragen, Tokens, Rechenzeit in ms).
+  /// `gpu_mj` = gemessene Energie der Grafikkarte in Millijoule, nullopt ohne Messung.
+  void add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated,
+                       std::optional<long long> gpu_mj = std::nullopt);
+  /// Summen für heute, den laufenden Monat und insgesamt (Anfragen, Tokens, Rechenzeit in ms,
+  /// gemessene Energie `gpu_mj` und die Rechenzeit `gpu_ms` der gemessenen Anfragen).
   json local_usage(const std::string& today);
   void reset_local_usage();
 

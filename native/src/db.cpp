@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id INT
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
 CREATE TABLE IF NOT EXISTS earning_run (id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL, deadline INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0, gpu_mj INTEGER NOT NULL DEFAULT 0, gpu_ms INTEGER NOT NULL DEFAULT 0);
 )";
 
 // Nachrichten-IDs ordnen auch Gespräche innerhalb derselben angezeigten Minute.
@@ -125,6 +125,12 @@ Db::Db(const std::filesystem::path& path) {
   Stmt check(db_, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('earning_run') WHERE name='generation')");
   check.step();
   if (!check.integer(0)) exec("ALTER TABLE earning_run ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
+  // Frühe Verbrauchstabellen hatten noch keine gemessene Energie.
+  for (auto column : {"gpu_mj", "gpu_ms"}) {
+    Stmt has(db_, std::string("SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_usage') WHERE name='") + column + "')");
+    has.step();
+    if (!has.integer(0)) exec((std::string("ALTER TABLE local_usage ADD COLUMN ") + column + " INTEGER NOT NULL DEFAULT 0").c_str());
+  }
 }
 
 Db::~Db() { sqlite3_close(db_); }
@@ -375,14 +381,21 @@ void Db::finish_research(long long generation, long long now, const std::optiona
   }
 }
 
-void Db::add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated) {
+void Db::add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated,
+                         std::optional<long long> gpu_mj) {
   std::lock_guard lock(mutex_);
+  ms = std::max(0LL, ms);
+  // Gemessene Energie gehört zur Rechenzeit derselben Anfrage; ohne Messung zählt die Zeit nur für die Schätzung.
+  long long measured_mj = gpu_mj ? std::max(0LL, *gpu_mj) : 0;
+  long long measured_ms = gpu_mj ? ms : 0;
   Stmt(db_,
-       "INSERT INTO local_usage (day, requests, prompt_tokens, completion_tokens, ms, estimated) VALUES (?1, 1, ?2, ?3, ?4, ?5) "
+       "INSERT INTO local_usage (day, requests, prompt_tokens, completion_tokens, ms, estimated, gpu_mj, gpu_ms) "
+       "VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7) "
        "ON CONFLICT(day) DO UPDATE SET requests=requests+1, prompt_tokens=prompt_tokens+excluded.prompt_tokens, "
-       "completion_tokens=completion_tokens+excluded.completion_tokens, ms=ms+excluded.ms, estimated=estimated+excluded.estimated")
-      .bind(1, day).bind(2, std::max(0LL, prompt_tokens)).bind(3, std::max(0LL, completion_tokens)).bind(4, std::max(0LL, ms))
-      .bind(5, estimated ? 1 : 0).step();
+       "completion_tokens=completion_tokens+excluded.completion_tokens, ms=ms+excluded.ms, estimated=estimated+excluded.estimated, "
+       "gpu_mj=gpu_mj+excluded.gpu_mj, gpu_ms=gpu_ms+excluded.gpu_ms")
+      .bind(1, day).bind(2, std::max(0LL, prompt_tokens)).bind(3, std::max(0LL, completion_tokens)).bind(4, ms)
+      .bind(5, estimated ? 1 : 0).bind(6, measured_mj).bind(7, measured_ms).step();
 }
 
 json Db::local_usage(const std::string& today) {
@@ -390,11 +403,13 @@ json Db::local_usage(const std::string& today) {
   auto sum = [&](const std::string& since) {
     Stmt stmt(db_,
               "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
-              "COALESCE(SUM(ms),0), COALESCE(SUM(estimated),0), MIN(day) FROM local_usage WHERE day >= ?1");
+              "COALESCE(SUM(ms),0), COALESCE(SUM(estimated),0), MIN(day), COALESCE(SUM(gpu_mj),0), COALESCE(SUM(gpu_ms),0) "
+              "FROM local_usage WHERE day >= ?1");
     stmt.bind(1, since);
     stmt.step();
     return json{{"requests", stmt.integer(0)}, {"prompt_tokens", stmt.integer(1)}, {"completion_tokens", stmt.integer(2)},
-                {"ms", stmt.integer(3)}, {"estimated", stmt.integer(4)}, {"since", stmt.text(5)}};
+                {"ms", stmt.integer(3)},       {"estimated", stmt.integer(4)},     {"since", stmt.text(5)},
+                {"gpu_mj", stmt.integer(6)},   {"gpu_ms", stmt.integer(7)}};
   };
   return {{"today", sum(today)}, {"month", sum(today.substr(0, 8) + "01")}, {"total", sum("")}};
 }

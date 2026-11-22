@@ -109,11 +109,12 @@ struct App::Busy {
 void UsageMeter::record(const LocalUsage& usage) {
   std::lock_guard lock(mutex);
   if (!db) return;
-  db->add_local_usage(local_time("%Y-%m-%d"), usage.prompt_tokens, usage.completion_tokens, usage.ms, usage.estimated);
+  db->add_local_usage(local_time("%Y-%m-%d"), usage.prompt_tokens, usage.completion_tokens, usage.ms, usage.estimated, usage.gpu_mj);
   last = {{"prompt_tokens", usage.prompt_tokens},
           {"completion_tokens", usage.completion_tokens},
           {"ms", usage.ms},
-          {"estimated", usage.estimated}};
+          {"estimated", usage.estimated},
+          {"gpu_mj", usage.gpu_mj ? json(*usage.gpu_mj) : json(nullptr)}};
   if (emit) emit({{"type", "local_usage"}, {"usage", summary_locked()}});
 }
 
@@ -471,7 +472,26 @@ json App::invoke(const std::string& command, const json& args) {
   }
   if (command == "local_usage") return usage_->summary();
   if (command == "reset_local_usage") return usage_->reset(), usage_->summary();
-  if (command == "local_download") return download_model(arg_string(args, "provider"), arg_string(args, "model")), json(nullptr);
+  if (command == "local_download") {
+    // Fortschritt als Ereignis, höchstens einmal je Prozentpunkt.
+    auto report = [this](double part, bool done, const char* error) {
+      emit_({{"type", "download"}, {"name", "model"}, {"progress", part}, {"done", done}, {"error", error ? json(error) : json(nullptr)}});
+    };
+    int shown = -1;
+    try {
+      download_model(arg_string(args, "provider"), arg_string(args, "model"), [&](double part) {
+        int percent = static_cast<int>(part * 100);
+        if (percent == shown) return;
+        shown = percent;
+        report(part, false, nullptr);
+      });
+    } catch (const std::exception& error) {
+      report(0, true, error.what());
+      throw;
+    }
+    report(1, true, nullptr);
+    return nullptr;
+  }
   if (command == "clear_history") {
     Busy busy(busy_);
     std::lock_guard lock(mutex_);

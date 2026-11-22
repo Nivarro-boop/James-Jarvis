@@ -311,7 +311,75 @@ LocalModels discover(const std::string& provider, int saved_port) {
   return {found->first, found->second.models};
 }
 
-void download_model(const std::string& provider, const std::string& model) {
+std::optional<double> PullProgress::line(std::string_view text) {
+  auto item = json::parse(text, nullptr, false);
+  if (!item.is_object()) return std::nullopt;
+  if (auto error = item.find("error"); error != item.end() && error->is_string())
+    throw Error("Ollama konnte das Modell nicht laden: " + error->get<std::string>());
+  if (item.value("status", "") == "success") {
+    success_ = true;
+    shown_ = 1;
+    return 1.0;
+  }
+  auto digest = item.find("digest");
+  auto total = item.find("total");
+  if (digest == item.end() || !digest->is_string() || total == item.end() || !total->is_number()) return std::nullopt;
+  auto key = digest->get<std::string>();
+  auto found = std::ranges::find(layers_, key, &std::pair<std::string, Layer>::first);
+  auto& layer = found != layers_.end() ? found->second : layers_.emplace_back(key, Layer{}).second;
+  layer.total = std::max(0.0, total->get<double>());
+  if (auto done = item.find("completed"); done != item.end() && done->is_number())
+    layer.completed = std::clamp(done->get<double>(), 0.0, layer.total);
+  double sum = 0, size = 0;
+  for (auto& [name, part] : layers_) {
+    sum += part.completed;
+    size += part.total;
+  }
+  // Erst ab einer großen Datei aussagekräftig; danach nie rückwärts, auch wenn weitere Dateien dazukommen.
+  if (size < 100.0 * 1024 * 1024) return std::nullopt;
+  shown_ = std::max(shown_, std::min(sum / size, 0.999));
+  return shown_;
+}
+
+namespace {
+
+/// Lädt über die Schnittstelle des laufenden Ollama-Servers, damit der Fortschritt sichtbar ist.
+void pull_ollama(const std::string& model, const std::function<void(double)>& progress) {
+  PullProgress pull;
+  std::string pending;
+  auto feed = [&](std::string_view line) {
+    if (auto part = pull.line(line); part && progress) progress(*part);
+  };
+  HttpRequest request{.method = "POST",
+                      .url = "http://127.0.0.1:" + std::to_string(kOllamaPort) + "/api/pull",
+                      .headers = {{"Content-Type", "application/json"}},
+                      .body = json{{"model", model}, {"stream", true}}.dump(),
+                      // Beim Prüfen großer Dateien schweigt Ollama einige Zeit.
+                      .timeout_ms = 10 * 60 * 1000,
+                      .max_bytes = 64 * 1024 * 1024,
+                      .on_data = [&](std::string_view bytes) {
+                        pending.append(bytes);
+                        for (auto end = pending.find('\n'); end != std::string::npos; end = pending.find('\n')) {
+                          auto line = pending.substr(0, end);
+                          pending.erase(0, end + 1);
+                          feed(line);
+                        }
+                      }};
+  auto response = http(request);
+  if (!pending.empty()) feed(pending);
+  if (!response.ok()) {
+    auto body = json::parse(response.body, nullptr, false);
+    auto message = body.is_object() && body.contains("error") && body["error"].is_string() ? body["error"].get<std::string>()
+                                                                                         : "HTTP " + std::to_string(response.status);
+    throw Error("Ollama konnte das Modell nicht laden: " + message);
+  }
+  if (!pull.succeeded())
+    throw Error("Das Modell " + model + " konnte nicht geladen werden. Bitte Internetverbindung und freien Speicher prüfen.");
+}
+
+}  // namespace
+
+void download_model(const std::string& provider, const std::string& model, const std::function<void(double)>& progress) {
   if (!valid_model_id(model)) throw Error("Ungültiger Modellname.");
   std::filesystem::path program;
   std::vector<std::wstring> args;
@@ -322,12 +390,11 @@ void download_model(const std::string& provider, const std::string& model) {
     program = *lms;
     args = {L"get", widen(model), L"--yes"};
   } else if (provider == "ollama") {
-    auto ollama = ollama_binary();
-    if (!ollama) throw Error("Ollama wurde auf diesem PC nicht gefunden.");
-    // `ollama pull` braucht den laufenden Server.
-    if (!wake_local("ollama", kOllamaPort)) throw Error("Ollama konnte nicht gestartet werden. Bitte Ollama öffnen.");
-    program = *ollama;
-    args = {L"pull", widen(model)};
+    // Der Download läuft im Ollama-Server; der muss dafür laufen.
+    if (!wake_local("ollama", kOllamaPort))
+      throw Error(ollama_binary() ? "Ollama konnte nicht gestartet werden. Bitte Ollama öffnen."
+                                  : "Ollama wurde auf diesem PC nicht gefunden.");
+    return pull_ollama(model, progress);
   } else {
     throw Error("Ungültiger lokaler Anbieter.");
   }

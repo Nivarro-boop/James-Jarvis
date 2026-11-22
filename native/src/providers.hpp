@@ -7,6 +7,7 @@
 #include <string>
 
 #include "agent.hpp"
+#include "gpu.hpp"
 
 namespace james {
 
@@ -15,8 +16,12 @@ struct LocalUsage {
   long long prompt_tokens = 0, completion_tokens = 0, ms = 0;
   /// true = der Server nannte keine Tokenzahlen; sie sind aus der Textlänge geschätzt.
   bool estimated = false;
+  /// Gemessene Energie der Grafikkarte während der Anfrage in Millijoule; nullopt ohne Messung.
+  std::optional<long long> gpu_mj;
 };
 using UsageSink = std::function<void(const LocalUsage&)>;
+/// Liefert einen fortlaufenden Energiezähler in Millijoule (Standard: NVIDIA-Grafikkarte).
+using EnergyMeter = std::function<std::optional<unsigned long long>()>;
 
 /// Tokens aus der Textlänge, wenn der Server keine Zahlen liefert (deutsch etwa 3,5 Zeichen je Token).
 long long estimate_tokens(size_t bytes);
@@ -29,6 +34,8 @@ class OpenAiProvider : public Provider {
       : model_(std::move(model)), key_(std::move(key)), local_(std::move(local_name)), port_(port), on_usage_(std::move(on_usage)) {}
   std::string id() const override { return local_.empty() ? "openai" : local_; }
   void run(const Turn& turn, const Sink& sink) override;
+  /// Anderer Energiezähler (Tests); ein leerer Zähler schaltet die Messung ab.
+  void measure_energy_with(EnergyMeter meter) { energy_ = std::move(meter); }
 
  private:
   std::string model_;
@@ -36,6 +43,7 @@ class OpenAiProvider : public Provider {
   std::string local_;
   int port_;
   UsageSink on_usage_;
+  EnergyMeter energy_ = gpu_energy_mj;
 };
 
 class AnthropicProvider : public Provider {

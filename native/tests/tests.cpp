@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <sqlite3.h>
 
 #include <cmath>
 #include <cstdio>
@@ -20,6 +21,7 @@
 #include "chatgpt.hpp"
 #include "db.hpp"
 #include "google.hpp"
+#include "gpu.hpp"
 #include "html.hpp"
 #include "http.hpp"
 #include "local_llm.hpp"
@@ -218,6 +220,25 @@ static void test_local_llm() {
          std::vector<std::string>{"hf.co/unsloth/Phi-4-GGUF:Q4_K_M", "jane/helper:q4", "qwen3.5:2b", "qwen3.5:latest"}));
   CHECK(installed_lmstudio(root / "fehlt").empty() && installed_ollama(root / "fehlt").empty());
   std::filesystem::remove_all(root);
+
+  // Download-Fortschritt von Ollama: erst ab einer großen Datei, nie rückwärts, 100 % erst bei Erfolg.
+  PullProgress pull;
+  const double mb = 1024.0 * 1024;
+  auto layer = [&](const char* digest, double done, double total) {
+    return json{{"status", "pulling"}, {"digest", digest}, {"completed", done}, {"total", total}}.dump();
+  };
+  CHECK(!pull.line(R"({"status":"pulling manifest"})"));
+  CHECK(!pull.line(layer("klein", 10, 13)));
+  auto quarter = pull.line(layer("modell", 500 * mb, 2000 * mb));
+  CHECK(quarter && std::abs(*quarter - 500.0 / 2000) < 0.01);
+  auto later = pull.line(layer("zweites", 0, 2000 * mb));
+  CHECK(later && *later == *quarter);
+  auto full = pull.line(layer("modell", 2000 * mb, 2000 * mb));
+  CHECK(full && *full > 0.49 && *full < 1.0 && !pull.succeeded());
+  CHECK(!pull.line("kaputt"));
+  CHECK(pull.line(R"({"status":"success"})") == 1.0 && pull.succeeded());
+  PullProgress failed;
+  CHECK(throws([&] { failed.line(R"({"error":"pull model manifest: file does not exist"})"); }));
 }
 
 static void test_db_and_secrets() {
@@ -844,19 +865,67 @@ static void test_streaming() {
     OneShotServer silent({head, event({{"content", "Eine Antwort mit genau vierzig Zeichen!!"}}), event(json::object(), "stop") + "data: [DONE]\n\n"});
     seen.clear();
     OpenAiProvider guess("qwen", std::nullopt, "ollama", silent.port, [&](const LocalUsage& u) { seen.push_back(u); });
+    guess.measure_energy_with({});
     guess.run({system, history, specs}, [](Chunk) {});
     CHECK(seen.size() == 1 && seen[0].estimated && seen[0].completion_tokens == estimate_tokens(40) && seen[0].prompt_tokens > 0);
+    CHECK(!seen[0].gpu_mj);
     CHECK(estimate_tokens(0) == 0 && estimate_tokens(35) == 10);
+
+    // Gemessene Energie: Differenz des Zählers vor und nach der Anfrage.
+    OneShotServer measured({head, event({{"content", "Hi"}}), event(json::object(), "stop") + "data: [DONE]\n\n"});
+    seen.clear();
+    OpenAiProvider gpu("qwen", std::nullopt, "ollama", measured.port, [&](const LocalUsage& u) { seen.push_back(u); });
+    unsigned long long counter = 5'000'000;
+    gpu.measure_energy_with([&]() -> std::optional<unsigned long long> { return counter += 450; });
+    gpu.run({system, history, specs}, [](Chunk) {});
+    CHECK(seen.size() == 1 && seen[0].gpu_mj == 450);
+    // Ein Zähler, der zurückspringt (Treiber neu gestartet), liefert keine Messung.
+    OneShotServer reset_counter({head, event({{"content", "Hi"}}), event(json::object(), "stop") + "data: [DONE]\n\n"});
+    seen.clear();
+    OpenAiProvider jumped("qwen", std::nullopt, "ollama", reset_counter.port, [&](const LocalUsage& u) { seen.push_back(u); });
+    counter = 9'000;
+    jumped.measure_energy_with([&]() -> std::optional<unsigned long long> { return counter -= 1'000; });
+    jumped.run({system, history, specs}, [](Chunk) {});
+    CHECK(seen.size() == 1 && !seen[0].gpu_mj);
+
+    // Echte Grafikkarte, falls vorhanden: der Zähler läuft nie rückwärts.
+    if (auto first = gpu_energy_mj()) {
+      Sleep(150);
+      auto second = gpu_energy_mj();
+      CHECK(second && *second >= *first);
+      std::printf("Grafikkarte misst Energie: %llu mJ seit Treiberstart\n", *first);
+    }
 
     Db db;
     db.add_local_usage("2026-11-01", 100, 10, 2000, false);
-    db.add_local_usage("2026-11-22", 50, 5, 1000, true);
+    db.add_local_usage("2026-11-22", 50, 5, 1000, true, 36'000);
     db.add_local_usage("2026-11-22", 50, 5, 500, false);
     auto summary = db.local_usage("2026-11-22");
     CHECK(summary["today"]["requests"] == 2 && summary["today"]["prompt_tokens"] == 100 && summary["today"]["ms"] == 1500);
     CHECK(summary["today"]["estimated"] == 1 && summary["month"]["completion_tokens"] == 20 && summary["total"]["since"] == "2026-11-01");
+    CHECK(summary["today"]["gpu_mj"] == 36'000 && summary["today"]["gpu_ms"] == 1000 && summary["total"]["gpu_ms"] == 1000);
     db.reset_local_usage();
     CHECK(db.local_usage("2026-11-22")["total"]["requests"] == 0);
+
+    // Eine Datenbank aus der ersten Version ohne Messspalten wird ergänzt, Werte bleiben erhalten.
+    auto dir = std::filesystem::temp_directory_path() / widen("james-usage-" + uuid4());
+    std::filesystem::create_directories(dir);
+    auto file = dir / L"jarvis.db";
+    sqlite3* raw = nullptr;
+    sqlite3_open(narrow(file.wstring()).c_str(), &raw);
+    sqlite3_exec(raw,
+                 "CREATE TABLE local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, "
+                 "completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0);"
+                 "INSERT INTO local_usage VALUES ('2026-11-20', 3, 300, 30, 900, 0);",
+                 nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    {
+      Db upgraded(file);
+      upgraded.add_local_usage("2026-11-22", 1, 1, 100, false, 7);
+      auto after = upgraded.local_usage("2026-11-22");
+      CHECK(after["total"]["requests"] == 4 && after["total"]["ms"] == 1000 && after["total"]["gpu_mj"] == 7 && after["total"]["gpu_ms"] == 100);
+    }
+    std::filesystem::remove_all(dir);
   }
 
   // Server ohne Datenstrom: gewöhnliche JSON-Antwort.
@@ -1049,8 +1118,44 @@ static void test_live() {
   CHECK(registry.get("read_wikipedia")->run({{"title", "Wien"}}, ctx).summary.find("Wien") != std::string::npos);
 }
 
+/// Handprüfung mit echtem Ollama: `james_tests.exe --live-usage qwen3.5:4b`.
+/// Stellt eine Frage über die ganze App und zeigt den gezählten Verbrauch.
+static int live_usage(const std::string& model) {
+  Log log;
+  App app({}, log.emitter());
+  auto settings = app.settings();
+  settings["provider"] = "ollama";
+  settings["models"]["ollama"] = model;
+  app.invoke("save_settings", {{"settings", settings}});
+  app.invoke("send_message", {{"text", "Erkläre in zwei Sätzen, was ein Token ist."}});
+  app.wait_idle();
+  for (auto& event : log.events)
+    if (event["type"] == "error") std::printf("Fehler: %s\n", event["message"].dump().c_str());
+  auto usage = app.invoke("local_usage", json::object());
+  std::printf("%s\n", usage.dump(2).c_str());
+  return usage["total"]["requests"].get<long long>() > 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--mcp-server") return mcp_test_server();
+  if (argc > 2 && std::string(argv[1]) == "--live-usage") {
+    SetConsoleOutputCP(65001);
+    return live_usage(argv[2]);
+  }
+  // Handprüfung: `james_tests.exe --live-pull qwen3.5:2b` lädt über Ollama und zeigt die Fortschrittsereignisse.
+  if (argc > 2 && std::string(argv[1]) == "--live-pull") {
+    SetConsoleOutputCP(65001);
+    Log log;
+    App app({}, log.emitter());
+    try {
+      app.invoke("local_download", {{"provider", "ollama"}, {"model", argv[2]}});
+    } catch (const std::exception& error) {
+      std::printf("Fehler: %s\n", error.what());
+    }
+    for (auto& event : log.events)
+      if (event["type"] == "download") std::printf("%s\n", event.dump().c_str());
+    return 0;
+  }
   SetConsoleOutputCP(65001);
   test_live();
   test_text_helpers();

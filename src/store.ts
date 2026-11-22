@@ -47,6 +47,8 @@ interface Store {
   secrets: Record<string, boolean>;
   /** Verbrauch lokaler KI-Modelle; null, solange der Kern nichts meldet. */
   localUsage: UsageSummary | null;
+  /** Fortschritt des Modell-Downloads (0 bis 1); null, wenn keiner läuft oder der Anbieter keinen meldet. */
+  modelDownload: number | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
   send: (text: string) => Promise<void>;
@@ -161,6 +163,7 @@ export const useStore = create<Store>((set, get) => ({
   settings: {},
   secrets: {},
   localUsage: null,
+  modelDownload: null,
 
   updateSettings: (settings) => {
     if (settings.speak === false) stopReading();
@@ -336,6 +339,9 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "local_usage":
       set({ localUsage: normalizeSummary(ev.usage) });
+      break;
+    case "download":
+      if (ev.name === "model") set({ modelDownload: ev.done ? null : Math.min(1, Math.max(0, Number(ev.progress) || 0)) });
       break;
     default:
       break;

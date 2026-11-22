@@ -54,6 +54,7 @@ add_library(james_core STATIC
   src/html.cpp
   src/calc.cpp
   src/tools.cpp
+  src/gpu.cpp
   src/providers.cpp
   src/agent.cpp
   src/local_llm.cpp
