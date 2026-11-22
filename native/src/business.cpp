@@ -239,7 +239,7 @@ std::string research_summary(const json& status) {
                                            : "";
   if (text.empty()) return "Bisher kein Rechercheauftrag.";
   std::string lines = "Die Auftragssuche " + text + ".";
-  if (status["deadline"].is_number_integer()) {
+  if (status.contains("deadline") && status["deadline"].is_number_integer()) {
     std::time_t end = status["deadline"].get<long long>();
     std::tm local{};
     if (localtime_s(&local, &end) == 0) {
@@ -256,7 +256,7 @@ std::string research_summary(const json& status) {
   for (auto& hit : hits)
     lines += "\n" + hit.value("reward", "") + " · " + hit.value("title", "") + "\n" + hit.value("url", "");
   if (hits.empty() && legacy.empty() && issue.empty())
-    lines += status["checked"].is_null() ? "\nBisher keine abgeschlossene Abfrage." : "\nKeine passenden Treffer in der letzten Abfrage.";
+    lines += (!status.contains("checked") || status["checked"].is_null()) ? "\nBisher keine abgeschlossene Abfrage." : "\nKeine passenden Treffer in der letzten Abfrage.";
   return lines;
 }
 

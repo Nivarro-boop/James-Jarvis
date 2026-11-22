@@ -467,6 +467,8 @@ static void test_business() {
   CHECK(!db.due_research(end) && db.research_command("status", std::nullopt, end, true)["state"] == "finished");
   CHECK(research_summary(paused).find("€200 · Test") != std::string::npos);
   CHECK(research_summary({{"state", "idle"}}) == "Bisher kein Rechercheauftrag.");
+  // Fehlende Felder dürfen nicht abstürzen.
+  CHECK(research_summary({{"state", "running"}}).ends_with("Bisher keine abgeschlossene Abfrage."));
 
   // Feste Sprachbefehle und Demo-Modus.
   CHECK(direct_command("Hey James, wie läuft die Auftragssuche?") && direct_command("Zahl mein Geld aus.") &&
