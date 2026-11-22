@@ -106,11 +106,52 @@ struct App::Busy {
   ~Busy() { flag = false; }
 };
 
+void UsageMeter::record(const LocalUsage& usage) {
+  std::lock_guard lock(mutex);
+  if (!db) return;
+  db->add_local_usage(local_time("%Y-%m-%d"), usage.prompt_tokens, usage.completion_tokens, usage.ms, usage.estimated);
+  last = {{"prompt_tokens", usage.prompt_tokens},
+          {"completion_tokens", usage.completion_tokens},
+          {"ms", usage.ms},
+          {"estimated", usage.estimated}};
+  if (emit) emit({{"type", "local_usage"}, {"usage", summary_locked()}});
+}
+
+json UsageMeter::summary_locked() {
+  if (!db) return nullptr;
+  auto out = db->local_usage(local_time("%Y-%m-%d"));
+  out["last"] = last;
+  return out;
+}
+
+json UsageMeter::summary() {
+  std::lock_guard lock(mutex);
+  return summary_locked();
+}
+
+void UsageMeter::reset() {
+  std::lock_guard lock(mutex);
+  if (!db) return;
+  db->reset_local_usage();
+  last = nullptr;
+  if (emit) emit({{"type", "local_usage"}, {"usage", summary_locked()}});
+}
+
+void UsageMeter::close() {
+  std::lock_guard lock(mutex);
+  db = nullptr;
+  emit = nullptr;
+}
+
+App::~App() { usage_->close(); }
+
 App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit_(std::move(emit)), desktop_(std::move(desktop)) {
   if (dir.empty()) {
     settings_ = default_settings();
     secrets_ = std::make_unique<Secrets>();
     db_ = std::make_unique<Db>();
+    usage_->db = db_.get();
+    usage_->emit = emit_;
     return;
   }
   std::filesystem::create_directories(dir);
@@ -136,6 +177,8 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
     secrets_ = std::make_unique<Secrets>(secrets_path);
   }
   db_ = std::make_unique<Db>(dir / L"jarvis.db");
+  usage_->db = db_.get();
+  usage_->emit = emit_;
   research_worker_ = std::jthread([this](std::stop_token stop) { research_loop(stop); });
   if (!settings_["connectors"].empty()) refresh_connectors_later(settings_["connectors"]);
 }
@@ -201,6 +244,7 @@ json App::bootstrap() {
              return ids;
            }()},
           {"warnings", warnings_},
+          {"local_usage", usage_->summary()},
           {"native", true}};
 }
 
@@ -262,7 +306,10 @@ std::shared_ptr<Provider> App::pick_provider(const json& settings) {
   }
   if (name == "ollama" || name == "lmstudio") {
     int port = name == "ollama" ? kOllamaPort : settings["lmstudio_port"].get<int>();
-    return std::make_shared<OpenAiProvider>(model_for(settings, name), std::nullopt, name, port);
+    std::weak_ptr<UsageMeter> meter = usage_;
+    return std::make_shared<OpenAiProvider>(model_for(settings, name), std::nullopt, name, port, [meter](const LocalUsage& usage) {
+      if (auto alive = meter.lock()) alive->record(usage);
+    });
   }
   if (name != "openai" && name != "anthropic" && name != "gemini")
     throw Error("Der Anbieter " + name + " ist in dieser James-Version noch nicht verfügbar.");
@@ -422,6 +469,8 @@ json App::invoke(const std::string& command, const json& args) {
     auto found = discover(arg_string(args, "provider"), saved);
     return {{"port", found.port}, {"models", found.models}, {"running", found.running}};
   }
+  if (command == "local_usage") return usage_->summary();
+  if (command == "reset_local_usage") return usage_->reset(), usage_->summary();
   if (command == "local_download") return download_model(arg_string(args, "provider"), arg_string(args, "model")), json(nullptr);
   if (command == "clear_history") {
     Busy busy(busy_);

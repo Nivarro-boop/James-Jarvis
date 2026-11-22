@@ -1,21 +1,34 @@
 # James einfach starten
 
+Beim ersten Start erscheint „Willkommen bei James“ mit vier Karten: **Auf diesem PC**, **ChatGPT-Konto**, **API-Schlüssel** und **Nur ausprobieren**. Wähle eine Karte und klicke auf **James starten**. Die Stimme kannst du über **Stimme einrichten** gleich oder später unter Einstellungen anpassen.
+
+## Kostenlos auf diesem PC
+
+1. Wähle **Auf diesem PC**. James sucht selbst nach Ollama und LM Studio.
+2. Ist noch keines installiert, klicke auf **Ollama herunterladen** und installiere Ollama.
+3. Wechsle zurück zu James. James sucht dann automatisch weiter, startet Ollama und lädt das Modell Qwen3.5 4B (rund 3 GB, einmalig).
+4. Klicke auf **James starten**. Deine Fragen bleiben auf dem PC.
+
+## Verbrauch der lokalen KI
+
+Unten in der Seitenleiste zeigt James, wie viel das lokale Modell heute gerechnet hat. Ein Klick darauf öffnet **Einstellungen → Verbrauch** mit Tokens, Rechenzeit, Energie und Stromkosten für heute, den Monat und insgesamt. Die Energie ist eine Schätzung: Leistung deines PCs beim Rechnen mal Rechenzeit. Trag dort die Leistung (oder wähle Laptop, Desktop-PC oder Gaming-PC) und deinen Strompreis ein und speichere. Mit **Zähler zurücksetzen** beginnst du von vorn.
+
 ## Wenn du ein ChatGPT-Konto hast
 
-1. Öffne James. Beim ersten Start erscheint „Willkommen bei James“.
+1. Öffne James und wähle die Karte **ChatGPT-Konto**.
 2. Klicke auf **Mit ChatGPT verbinden**. Im Browser bei ChatGPT anmelden und die Nutzung des Plans für James erlauben.
 3. Wechsle zurück zu James. Nach der Anmeldung führt dich die Einrichtung zur Spracheingabe.
-4. Aktiviere das Mikrofon unter **Einstellungen → Sprache** und hinterlege einen OpenAI-API-Schlüssel für die Transkription. Speichere die Einstellungen und starte die Aufnahme mit einem Klick auf den Orb oder mit der Leertaste. Mit Escape verwirfst du die Aufnahme.
+4. Aktiviere unter **Einstellungen → Sprache** das Mikrofon. Für die Erkennung ohne API-Schlüssel wähle **Auf diesem PC**. Über **Erkennung jetzt laden** kannst du das Modell vor der ersten Aufnahme herunterladen. Speichere die Einstellungen, klicke auf die Kugel und sprich deine Frage. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
 
 Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit einem für diese Funktion berechtigten ChatGPT-Plan, zum Beispiel einem berechtigten Plus- oder Pro-Konto. Ob dein Konto und dein Nutzungslimit dafür freigeschaltet sind, entscheidet OpenAI bei der Anmeldung. Ohne Internet funktioniert die Anmeldung nicht.
 
 ## Erst einmal ausprobieren
 
-Klicke auf **Demo ausprobieren**. Dafür brauchst du kein Konto. Die Demo zeigt die Oberfläche und einige vorbereitete Antworten; sie ist kein vollständiger KI-Assistent. Später kannst du über das Zahnrad oben rechts einen Anbieter verbinden.
+Wähle die Karte **Nur ausprobieren** und klicke auf **James starten**. Dafür brauchst du kein Konto. Die Demo zeigt die Oberfläche und einige vorbereitete Antworten; sie ist kein vollständiger KI-Assistent. Später kannst du über das Zahnrad oben rechts einen Anbieter verbinden.
 
 ## Live mit James sprechen
 
-Klicke auf **James Live starten**, wenn dein Mikrofon aktiviert ist und dein OpenAI-API-Projekt Zugriff auf GPT-Live-1 hat. James antwortet mit Live-Audio. Du kannst beim Antworten dazwischenreden. **James Live beenden** oder **Escape** gibt das Mikrofon frei. Die Sitzung wird über dein API-Projekt abgerechnet.
+Öffne **Sprachoptionen → James Live starten**, wenn dein Mikrofon aktiviert ist und dein OpenAI-API-Projekt Zugriff auf GPT-Live-1 hat. James antwortet mit Live-Audio. Du kannst beim Antworten dazwischenreden. **James Live beenden** oder **Escape** gibt das Mikrofon frei. Die Sitzung wird über dein API-Projekt abgerechnet.
 
 Für Desktop-Aktionen wie die Auftragssuche und für Tool-Freigaben nutze weiterhin **Sprechen** oder das jeweilige Auftragsfenster. Live-Untertitel erscheinen im Fenster für die laufende Sitzung.
 
@@ -49,7 +62,7 @@ Das Zeitbudget endet mit der Suche. Wann Geld auf deinem Konto ankommt, richtet 
 
 - Prüfe, ob du im Browser die Anmeldung und die Freigabe für die Plannutzung abgeschlossen hast. Kehre danach zu James zurück.
 - Steht dort „Verbunden“, aber es erscheint ein Fehler zur Modellliste? Klicke auf **Verbindung erneut prüfen**.
-- Möchtest du stattdessen einen API-Schlüssel nutzen, klicke auf **Anderen Anbieter auswählen**. James führt dich zur Schlüsselseite und prüft den eingefügten Schlüssel. Je nach Anbieter kann API-Nutzung Geld kosten und eigenes Guthaben oder eine Abrechnung benötigen.
-- **Vorlesen** funktioniert mit einer verfügbaren Windows-Stimme ohne Schlüssel. Für **Spracheingabe über das Mikrofon** benötigt James derzeit zusätzlich einen OpenAI-API-Schlüssel; die ChatGPT-Anmeldung allein reicht dafür nicht. Du findest die Erklärung unter Zahnrad → Sprache.
+- Möchtest du stattdessen einen API-Schlüssel nutzen, wähle die Karte **API-Schlüssel** und darunter den Anbieter. James führt dich zur Schlüsselseite und prüft den eingefügten Schlüssel. Je nach Anbieter kann API-Nutzung Geld kosten und eigenes Guthaben oder eine Abrechnung benötigen.
+- **Sprache ohne Schlüssel** funktioniert mit der Erkennung **Auf diesem PC** und einer lokalen Vorlesestimme. Für die OpenAI-Spracherkennung und James Live brauchst du einen OpenAI-API-Schlüssel.
 
 Name, Stadt, Sprache und weitere Funktionen kannst du später über das Zahnrad oben rechts einstellen.

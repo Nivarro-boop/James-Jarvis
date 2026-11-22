@@ -1,5 +1,7 @@
 #include "providers.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <map>
 
 #include "http.hpp"
@@ -30,6 +32,8 @@ const json* pointer(const json& value, const char* path) {
 }
 
 }  // namespace
+
+long long estimate_tokens(size_t bytes) { return static_cast<long long>((bytes * 2 + 6) / 7); }
 
 std::string strip_thinking(const std::string& text) {
   auto end = text.rfind("</think>");
@@ -141,6 +145,8 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   // GPT-6 und lokale Qwen-Modelle (LM Studio, Ollama) sollen nicht minutenlang „nachdenken“:
   // qwen3.5:4b in Ollama brauchte dafür 24 s statt 2 s für dieselbe Antwort.
   if (model_ == "gpt-6-luna" || model_ == "gpt-6-sol" || !local_.empty()) request["reasoning_effort"] = "none";
+  // Lokale Server nennen damit am Ende des Datenstroms die verbrauchten Tokens.
+  if (!local_.empty()) request["stream_options"] = {{"include_usage", true}};
   if (!turn.tools.empty()) {
     json tools = json::array();
     for (auto& t : turn.tools)
@@ -156,12 +162,47 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   };
   std::map<long long, PendingCall> calls;
   ThinkFilter thoughts([&](const std::string& text) { sink({Chunk::Kind::Text, text, {}, {}}); });
+  // Verbrauch: Rechenzeit der Anfrage und Tokens laut Server (sonst aus der Textlänge geschätzt).
+  // Auch eine abgebrochene Antwort hat Strom gekostet und wird gezählt.
+  auto started = std::chrono::steady_clock::now();
+  std::optional<LocalUsage> reported;
+  size_t produced = 0;
+  auto read_usage = [&](const json& usage) {
+    if (!usage.is_object()) return;
+    LocalUsage u;
+    if (auto v = usage.find("prompt_tokens"); v != usage.end() && v->is_number_integer()) u.prompt_tokens = std::max(0LL, v->get<long long>());
+    if (auto v = usage.find("completion_tokens"); v != usage.end() && v->is_number_integer()) u.completion_tokens = std::max(0LL, v->get<long long>());
+    if (u.prompt_tokens > 0 || u.completion_tokens > 0) reported = u;
+  };
+  struct Report {
+    std::function<void()> fn;
+    ~Report() {
+      try {
+        if (fn) fn();
+      } catch (...) {
+      }
+    }
+  } report;
+  if (local && on_usage_) {
+    report.fn = [&] {
+      if (!reported && produced == 0) return;
+      LocalUsage usage = reported.value_or(LocalUsage{});
+      if (!reported) {
+        usage.estimated = true;
+        usage.prompt_tokens = estimate_tokens(request["messages"].dump().size());
+        usage.completion_tokens = estimate_tokens(produced);
+      }
+      usage.ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+      on_usage_(usage);
+    };
+  }
   auto handle = [&](const std::string& event) {
     if (event.empty() || event == "[DONE]") return;
     auto item = json::parse(event, nullptr, false);
     if (!item.is_object()) throw Error("Das Modell lieferte ungültige Daten.");
     if (item.contains("error")) throw Error(id() + ": " + error_message(item, "Unbekannter API-Fehler"));
     streamed = true;
+    if (auto usage = item.find("usage"); usage != item.end()) read_usage(*usage);
     auto choice = pointer(item, "/choices/0");
     if (!choice || !choice->is_object()) return;
     if (auto reason = choice->find("finish_reason"); reason != choice->end() && reason->is_string()) finish = reason->get<std::string>();
@@ -171,6 +212,7 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
       sink({Chunk::Kind::Text, refusal->get<std::string>(), {}, {}});
     if (auto content = delta->find("content"); content != delta->end() && content->is_string()) {
       auto text = content->get<std::string>();
+      produced += text.size();
       if (local)
         thoughts.feed(text);
       else if (!text.empty())
@@ -186,7 +228,10 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
         if (c.contains("id") && c["id"].is_string() && !c["id"].get<std::string>().empty()) pending.id = c["id"].get<std::string>();
         if (auto fn = c.find("function"); fn != c.end() && fn->is_object()) {
           if (fn->contains("name") && (*fn)["name"].is_string()) pending.name += (*fn)["name"].get<std::string>();
-          if (fn->contains("arguments") && (*fn)["arguments"].is_string()) pending.arguments += (*fn)["arguments"].get<std::string>();
+          if (fn->contains("arguments") && (*fn)["arguments"].is_string()) {
+            pending.arguments += (*fn)["arguments"].get<std::string>();
+            produced += (*fn)["arguments"].get_ref<const std::string&>().size();
+          }
         }
       }
     }
@@ -215,6 +260,7 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
     if (local_.empty() || !error.connect) throw;
     // LM Studio oder Ollama wurde seit der Einrichtung geschlossen: Server einmal starten und erneut versuchen.
     if (wake_local(local_, port_)) {
+      started = std::chrono::steady_clock::now();
       response = http(call);
     } else {
       throw Error(std::string(local_ == "lmstudio" ? "LM Studio" : "Ollama") +
@@ -227,7 +273,13 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   }
   events.finish();
   if (!streamed) {
-    deliver_message(json::parse(raw, nullptr, false), local, sink);
+    auto body = json::parse(raw, nullptr, false);
+    if (body.is_object()) {
+      if (auto usage = body.find("usage"); usage != body.end()) read_usage(*usage);
+      if (auto content = pointer(body, "/choices/0/message/content"); content && content->is_string())
+        produced += content->get_ref<const std::string&>().size();
+    }
+    deliver_message(body, local, sink);
   } else {
     thoughts.finish();
     if (finish == "length")

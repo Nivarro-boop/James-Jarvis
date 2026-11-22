@@ -8,10 +8,12 @@ import { permissionGroups, permissionsFrom } from "./security";
 import { prepareLocalVoice, useStore } from "./store";
 import { VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
 import { loadLocalStt } from "./localStt";
-import { AudioLines, Check, Plug, Trash2, X } from "lucide-react";
+import { AudioLines, Check, Cpu, FlaskConical, KeyRound, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
+import { UsageDetails } from "./LocalUsage";
+import { energyWh, formatEnergy, formatTokens, powerWatts } from "./usageLogic";
 
-export type SettingsSection = "general" | "voice" | "connections" | "privacy" | "desktop";
+export type SettingsSection = "general" | "voice" | "usage" | "connections" | "privacy" | "desktop";
 type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
@@ -28,7 +30,17 @@ const keyPages: Record<string, string> = {
   anthropic: "https://platform.claude.com/settings/keys",
   gemini: "https://aistudio.google.com/app/apikey",
 };
-const SECTIONS: [SettingsSection, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["connections", "Verbindungen"], ["privacy", "Datenschutz"], ["desktop", "Desktop"]];
+const SECTIONS: [SettingsSection, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["usage", "Verbrauch"], ["connections", "Verbindungen"], ["privacy", "Datenschutz"], ["desktop", "Desktop"]];
+/** Offizielle Download-Seiten der Programme für lokale KI. */
+const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
+/** Auswahl bei der Einrichtung: vier große Karten statt einer Liste. */
+const SETUP_CHOICES = [
+  { id: "local", icon: Cpu, title: "Auf diesem PC", text: "Kostenlos und privat. Läuft mit Ollama oder LM Studio.", badge: "Empfohlen" },
+  { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Mit deinem ChatGPT-Plan anmelden, ohne API-Schlüssel.", badge: "" },
+  { id: "api", icon: KeyRound, title: "API-Schlüssel", text: "OpenAI, Anthropic oder Gemini. Kostet je nach Nutzung.", badge: "" },
+  { id: "mock", icon: FlaskConical, title: "Nur ausprobieren", text: "Demo ohne KI und ohne Konto.", badge: "" },
+] as const;
+const choiceOf = (provider: string) => provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
 const TEST_TEXT = "Hallo, ich bin James. Wie kann ich dir heute helfen?";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -187,7 +199,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     // Der C++-Kern kennt die ChatGPT-Anmeldung noch nicht: dann startet James mit der lokalen KI.
     tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
   const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
-  const [showProviders, setShowProviders] = useState(!onboarding || !["chatgpt", "lmstudio"].includes(settings.provider));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [connected, setConnected] = useState<Record<string, boolean>>(useStore.getState().secrets);
   // Lokale Modellserver: LM Studio und Ollama werden gemeinsam gesucht, ohne Port-Eingabe.
@@ -237,7 +248,8 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     catch { setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."); }
   };
   const problems = setupProblems(draft, connected, keys);
-  const save = async () => {
+  /** `startNow` = bei der Einrichtung den Stimm-Schritt überspringen; die Stimme lädt dann im Hintergrund. */
+  const save = async (startNow = false) => {
     const accountProblems = setupProblems(draft, connected, keys, false);
     if (accountProblems.length) {
       setError(accountProblems.join(" "));
@@ -249,7 +261,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       setSection("general");
       return;
     }
-    if (onboarding && section === "general") { setSection("voice"); return; }
+    if (onboarding && section === "general" && !startNow) { setSection("voice"); return; }
     if (problems.length) {
       setError(problems.join(" "));
       setSection("voice");
@@ -276,17 +288,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       await refresh().catch(() => {});
       setError(messageOf(e));
     } finally { setWorking(false); }
-  };
-  // Onboarding shortcut: start at once with the demo; everything stays changeable later.
-  const quickStart = async () => {
-    setWorking(true); setError("");
-    try {
-      const backend = await getBackend();
-      const next = { ...draft, provider: "mock", mic_enabled: false, wake_word: false, setup_done: true };
-      await backend.saveSettings(next);
-      const boot = await backend.bootstrap();
-      onSaved(boot.settings ?? next);
-    } catch (e) { setError(messageOf(e)); } finally { setWorking(false); }
   };
 
   const choice = voiceChoice(draft);
@@ -464,9 +465,29 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     if (skipScan.current) { skipScan.current = false; return; }
     void scanLocal();
   }, [selected, section]);
+  // Nach der Installation von Ollama oder LM Studio: beim Zurückkehren ins Fenster selbst weitersuchen.
+  useEffect(() => {
+    if (section !== "general" || !isLocal) return;
+    const again = () => {
+      const scans = LOCAL_PROVIDERS.map(p => localScans[p]);
+      if (scans.some(s => !s || s.status === "loading" || s.status === "downloading")) return;
+      if (scans.some(s => s!.status === "ready" && s!.models.length > 0)) return;
+      void scanLocal();
+    };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [section, isLocal, selected, localScans]);
   const scan = isLocal ? localScans[selected as LocalProvider] : undefined;
   const localBusy = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "loading" || localScans[p]?.status === "downloading");
   const localReady = LOCAL_PROVIDERS.filter(p => localScans[p]?.status === "ready" && localScans[p]!.models.length > 0);
+  const localMissing = isLocal && LOCAL_PROVIDERS.every(p => localScans[p]?.status === "error");
+  const usage = useStore(s => s.localUsage);
+  const chooseSetup = (id: string) => {
+    if (id === choiceOf(selected)) return;
+    update("provider", id === "local" ? "lmstudio" : id === "api" ? "openai" : id);
+  };
+  const openDownload = (provider: LocalProvider) => void getBackend().then(b => b.openUrl(LOCAL_DOWNLOADS[provider]))
+    .catch(() => setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."));
   const voiceCanTest = draft.tts_engine === "qwen" ? !!qwen?.installed : local !== null ? !!piperReady : draft.tts_engine === "openai" ? !!connected.openai : voices.length > 0;
   return <dialog ref={dialog} className={onboarding ? "settings setup-dialog" : "settings preferences"}
     aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
@@ -476,15 +497,24 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     </div>
     {onboarding ? <ol className="setup-steps" aria-label="Einrichtung">
       <li aria-current={section === "general" ? "step" : undefined}>{section === "voice" ? <Check /> : <span>1</span>} KI-Anbieter</li>
-      <li aria-current={section === "voice" ? "step" : undefined}><span>2</span> Stimme</li>
+      <li aria-current={section === "voice" ? "step" : undefined}><span>2</span> Stimme <small>optional</small></li>
     </ol> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
       {SECTIONS.map(([id, label]) => <button key={id} type="button" disabled={working} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
     </nav>}
     <div key={section} className="settings-scroll"><fieldset className="settings-content" disabled={working}>
     {section === "general" && <>
       {!onboarding && <div className="settings-grid"><label>Dein Name<input value={draft.user_name ?? ""} onChange={e => update("user_name", e.target.value)} placeholder="Wie soll James dich nennen?" /></label><label>Heimatstadt<input value={draft.city ?? ""} onChange={e => update("city", e.target.value)} placeholder="Für das Wetter" /></label></div>}
-      {onboarding && <button type="button" className="link-btn provider-toggle" disabled={working} aria-expanded={showProviders} onClick={() => setShowProviders(!showProviders)}>{showProviders ? "Anbieterauswahl ausblenden" : "Anderen Anbieter auswählen"}</button>}
-      {showProviders && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
+      {onboarding && <div className="setup-choices" role="radiogroup" aria-label="Wie soll James denken?">
+        {SETUP_CHOICES.map(c => {
+          const Icon = c.icon;
+          const active = choiceOf(selected) === c.id;
+          return <button type="button" key={c.id} role="radio" aria-checked={active} className={active ? "setup-choice active" : "setup-choice"} onClick={() => chooseSetup(c.id)}>
+            <Icon aria-hidden="true" /><strong>{c.title}{c.badge && <em>{c.badge}</em>}</strong><span>{c.text}</span></button>;
+        })}
+      </div>}
+      {onboarding && choiceOf(selected) === "api" && <label>Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}>
+        {Object.entries(names).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
+      {!onboarding && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
       {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Ein berechtigter ChatGPT-Plan ist erforderlich.</p><div className="setting-actions">
         {!connected.chatgpt && <button className="primary" disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectChatgpt(); await finishChatgptLogin(); }, "ChatGPT verbunden.")}>{working ? "Warte auf Anmeldung …" : "Mit ChatGPT verbinden"}</button>}
         {connected.chatgpt && <><button disabled={working} onClick={() => void act(finishChatgptLogin, "ChatGPT-Modelle aktualisiert.")}>Verbindung prüfen</button><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectChatgpt(); setModels([]); }, "Abgemeldet.")}>Abmelden</button></>}
@@ -498,7 +528,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       </div>}
       {isLocal && <div className="setting-card local-model">
         <h4>{onboarding ? "KI auf diesem PC" : "Lokale Modelle"}{localReady.length > 0 && <span className="connection">Verbunden</span>}{!localBusy && localReady.length === 0 && <span className="connection bad">Keine Modelle</span>}</h4>
-        {onboarding && <p>Kostenlos und privat: James sucht Modelle in LM Studio und Ollama und lädt {DEFAULT_LOCAL_LABEL} selbst, falls keines da ist.</p>}
+        {onboarding && <p>James sucht Modelle in Ollama und LM Studio und lädt {DEFAULT_LOCAL_LABEL} selbst, falls noch keines da ist. Deine Fragen verlassen den PC nicht.</p>}
         <ul className="local-sources">{LOCAL_PROVIDERS.map(p => {
           const s = localScans[p];
           return <li key={p}><strong>{LOCAL_NAMES[p]}</strong>
@@ -513,13 +543,25 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           const s = localScans[provider as LocalProvider];
           if (s) chooseLocal(provider as LocalProvider, s.port, s.models, rest.join("|"));
         }}>{localReady.map(p => <optgroup key={p} label={LOCAL_NAMES[p]}>{localScans[p]!.models.map(id => <option key={id} value={`${p}|${id}`}>{id}</option>)}</optgroup>)}</select></label>}
+        {localMissing && <div className="local-install">
+          <h5>Noch kein KI-Programm bereit</h5>
+          <ol>
+            <li>Installiere <strong>Ollama</strong> (kostenlos, am einfachsten) oder LM Studio.</li>
+            <li>Komm zurück zu James. James sucht dann selbst weiter und lädt {DEFAULT_LOCAL_LABEL} (rund 3 GB, einmalig).</li>
+          </ol>
+          <div className="setting-actions">
+            <button type="button" className="primary" disabled={working} onClick={() => openDownload("ollama")}>Ollama herunterladen ↗</button>
+            <button type="button" disabled={working} onClick={() => openDownload("lmstudio")}>LM Studio herunterladen ↗</button>
+          </div>
+        </div>}
+        {!onboarding && usage && <p className="muted usage-line">Heute gerechnet: {formatTokens(usage.today.prompt_tokens + usage.today.completion_tokens)} Tokens · etwa {formatEnergy(energyWh(usage.today.ms, powerWatts(draft)))}.{" "}
+          <button type="button" className="link-btn" onClick={() => setSection("usage")}>Verbrauch ansehen</button></p>}
         {!localBusy && <div className="setting-actions">
           {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
-          <button type="button" className={localReady.length ? "link-btn" : "primary"} disabled={working} onClick={() => void scanLocal()}>{localReady.length ? "Liste aktualisieren" : "Erneut suchen"}</button>
+          <button type="button" className={localReady.length ? "link-btn" : localMissing ? "" : "primary"} disabled={working} onClick={() => void scanLocal()}>{localReady.length ? "Liste aktualisieren" : "Erneut suchen"}</button>
         </div>}
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
-      {onboarding && <div className="setup-demo"><p>Erst einmal ausprobieren? Die Demo braucht kein Konto.</p><button type="button" disabled={working} onClick={() => void quickStart()}>Demo starten</button></div>}
     </>}
     {section === "voice" && <>
       <div className="setting-card"><h4>Vorlesen</h4>
@@ -584,12 +626,13 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             <label className="check"><input type="checkbox" checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> „Hey James“ anbieten</label>
             {sttEngine !== "local" && <p>Im gestarteten Modus gehen hörbare Aufnahmen zur Erkennung an OpenAI.</p>}
             <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> Doppelklatschen anbieten</label>
-            <p>James erkennt die Klatscher lokal{sttEngine !== "local" && "; nur die anschließende Aufnahme wird übertragen"}. Beide Modi startest du über „…“ neben dem Eingabefeld.</p>
+            <p>James erkennt die Klatscher auf diesem PC. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Beide Modi findest du im Hauptfenster unter „Sprachoptionen“.</p>
             {connected.openai && <div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai", true)}>OpenAI-Schlüssel entfernen</button></div>}
           </details>
         </>}
       </div>
     </>}
+    {section === "usage" && <UsageDetails draft={draft} update={update} />}
     {section === "connections" && <Connections connected={connected} act={act} working={working} />}
     {section === "privacy" && <><h3>Datenschutz</h3><p>Du entscheidest, welche Werkzeuge James verwenden darf. Gesperrte Bereiche blockiert der Rust-Kern. Uhr und Rechner bleiben verfügbar.</p>
       <div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div>
@@ -600,6 +643,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du James wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label></>}
     </fieldset></div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
-    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}<button className="primary" disabled={working} onClick={() => void save()}>{working ? "Bitte warten …" : onboarding ? (section === "general" ? "Weiter" : "James starten") : "Speichern"}</button></div></div>
+    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}{onboarding && section === "general" && <button type="button" disabled={working} onClick={() => void save()}>Stimme einrichten</button>}<button className="primary" disabled={working || (onboarding && localBusy)} onClick={() => void save(onboarding)}>{working ? "Bitte warten …" : onboarding && localBusy ? "Suche Modelle …" : onboarding ? "James starten" : "Speichern"}</button></div></div>
   </dialog>;
 }

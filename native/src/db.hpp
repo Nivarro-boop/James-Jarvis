@@ -50,6 +50,12 @@ class Db {
   /// Einnahmen ab `since` (YYYY-MM-DD), neueste zuerst, höchstens 500.
   json list_income(const std::string& since);
 
+  /// Verbrauch lokaler KI-Modelle: eine Anfrage am Tag `day` (YYYY-MM-DD) dazuzählen.
+  void add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated);
+  /// Summen für heute, den laufenden Monat und insgesamt (Anfragen, Tokens, Rechenzeit in ms).
+  json local_usage(const std::string& today);
+  void reset_local_usage();
+
   /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
   json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);
   /// Fällige Suche: (Generation, Ende). Eine Generation kennzeichnet einen Lauf, auch nach Stopp und Neustart.

@@ -7,10 +7,33 @@ export function cancelSystemSpeech(): void {
   for (const finish of active.values()) finish();
 }
 
+/** Hide fenced blocks while preserving offsets into the original streamed answer. */
+function maskCodeBlocks(text: string): string {
+  const fenceLine = /^[ \t]*(`{3,}|~{3,})([^\r\n]*)/gm;
+  let marker = "";
+  let start = 0;
+  let copied = 0;
+  let result = "";
+  for (const match of text.matchAll(fenceLine)) {
+    const fence = match[1];
+    if (!marker) {
+      if (fence[0] === "`" && match[2].includes("`")) continue;
+      marker = fence;
+      start = match.index;
+    } else if (fence.startsWith(marker) && !match[2].trim()) {
+      const end = match.index + match[0].length;
+      result += text.slice(copied, start) + " ".repeat(end - start);
+      copied = end;
+      marker = "";
+    }
+  }
+  if (marker) return result + text.slice(copied, start) + " ".repeat(text.length - start);
+  return result + text.slice(copied);
+}
+
 /** Removes Markdown marks and links that a voice would otherwise read aloud. */
 export function speechText(text: string): string {
-  return text
-    .replace(/(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\1(?=\s|$)|$)/g, " ")
+  return maskCodeBlocks(text)
     .replace(/```[^\n]*?(?:```|$)/g, " ")
     .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/gm, "")
     .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row: string) => row.split("|").map(cell => cell.trim()).filter(Boolean).join(", "))
@@ -21,6 +44,58 @@ export function speechText(text: string): string {
     .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+}
+
+const ABBREVIATION = /(?:^|[\s(])(?:\d+|[a-zA-ZäöüÄÖÜ]|ca|bzw|usw|ggf|evtl|inkl|Nr|Dr|Std|Min|vs|etc|Mo|Di|Mi|Do|Fr|Sa|So)\.$/;
+
+/** Advances only past complete phrases in prose. Offsets still refer to Markdown. */
+function speakableEnd(text: string, from: number): number {
+  const pending = maskCodeBlocks(text.slice(from));
+  let end = from;
+  for (const match of pending.matchAll(/[.!?…:;](?=\s)|\n/g)) {
+    const cut = match.index + 1;
+    if (match[0] === "." && ABBREVIATION.test(pending.slice(Math.max(0, cut - 12), cut))) continue;
+    end = from + cut;
+  }
+  return end;
+}
+
+/** Tracks the text submitted to the voice for one answer, including its tool steps. */
+export class AnswerNarration {
+  private text = "";
+  private spoken = 0;
+  private closed = false;
+
+  stop() { this.closed = true; }
+
+  grow(text: string): string {
+    if (this.closed) return "";
+    this.text = text;
+    const end = speakableEnd(text, this.spoken);
+    if (end - this.spoken < 24) return "";
+    const passage = text.slice(this.spoken, end);
+    this.spoken = end;
+    return passage;
+  }
+
+  finish(announcement: string): string {
+    if (this.closed) return "";
+    this.closed = true;
+    // The backend can announce just the last tool step, or add a final unsent suffix.
+    const streamed = this.text.trimEnd();
+    const final = announcement.trim();
+    if (streamed.endsWith(final)) {
+      const start = Math.max(this.spoken, streamed.length - final.length);
+      return streamed.slice(start);
+    }
+    const prefix = streamed.trimStart();
+    if (final.startsWith(prefix)) {
+      const leading = streamed.length - prefix.length;
+      return final.slice(Math.max(0, this.spoken - leading));
+    }
+    // An error or limit message can have its own narration.
+    return announcement;
+  }
 }
 
 /** Neural voices (Edge/WebView2 "Natural", "Online") sound far less robotic than the old SAPI voices. */

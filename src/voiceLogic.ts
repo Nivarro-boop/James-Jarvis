@@ -30,8 +30,16 @@ export class SpeechActivity {
   private frames = 0;
   private consecutive = 0;
   private lastSpeech: number | null = null;
+  private previousFrame: number | null = null;
+  private meteredMs = 0;
+  private peakRms = 0;
 
   observe(rms: number, time: number): void {
+    // The UI normally samples every 80–100 ms. A stalled or suspended meter
+    // cannot vouch for what happened during the gap.
+    if (this.previousFrame !== null) this.meteredMs += Math.min(120, time - this.previousFrame);
+    this.previousFrame = time;
+    this.peakRms = Math.max(this.peakRms, rms);
     this.frames++;
     const threshold = this.lastSpeech === null
       ? Math.max(0.009, this.floor * 2.7)
@@ -48,6 +56,12 @@ export class SpeechActivity {
   get detected(): boolean | null {
     if (this.lastSpeech !== null) return true;
     return this.frames >= 3 ? false : null;
+  }
+
+  /** Reject a manual recording only near digital silence (−80 dBFS).
+   * The higher speech-onset threshold is for detecting pauses. */
+  measuredSilence(durationMs: number): boolean {
+    return this.frames >= 3 && this.peakRms < 0.0001 && durationMs - this.meteredMs <= 220;
   }
 
   finished(time: number, pauseMs: number): boolean {

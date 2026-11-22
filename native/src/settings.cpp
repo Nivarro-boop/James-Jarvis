@@ -39,6 +39,8 @@ json default_settings() {
       {"openai_voice", ""},
       {"hotkey", "Alt+J"},
       {"autostart", false},
+      {"power_watts", 120},
+      {"power_price", 0.3},
       {"setup_done", false},
       {"google_client_id", ""},
       {"chatgpt_client_id", ""},
@@ -108,6 +110,11 @@ void validate_settings(const json& s) {
   if (!one_of(s["voice_gender"], std::array<const char*, 3>{"", "female", "male"})) throw Error("Unbekannte Stimmwahl.");
   for (auto key : {"mic_enabled", "clap_activation", "wake_word", "speak", "save_history", "autostart", "setup_done"})
     if (!s[key].is_boolean()) throw Error("Einstellungen sind ungültig.");
+  // Verbrauchsanzeige: Leistung des PCs beim Rechnen (Watt) und Strompreis (Euro je kWh).
+  if (!s["power_watts"].is_number_integer() || s["power_watts"].get<int>() < 5 || s["power_watts"].get<int>() > 3000)
+    throw Error("Die Leistung des PCs muss zwischen 5 und 3000 Watt liegen.");
+  if (!s["power_price"].is_number() || s["power_price"].get<double>() < 0 || s["power_price"].get<double>() > 5)
+    throw Error("Der Strompreis muss zwischen 0 und 5 Euro je kWh liegen.");
   validate_permissions(s["tool_permissions"]);
   validate_connectors(s["connectors"]);
   if (s.dump().size() > 64000) throw Error("Einstellungen sind zu groß.");

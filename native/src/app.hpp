@@ -15,6 +15,7 @@
 #include "agent.hpp"
 #include "db.hpp"
 #include "mcp.hpp"
+#include "providers.hpp"
 #include "secrets.hpp"
 #include "tools.hpp"
 #include "voice_server.hpp"
@@ -28,10 +29,27 @@ struct Desktop {
   std::function<void(bool)> set_autostart = [](bool) {};
 };
 
+/// Zählt, was lokale KI-Modelle gerechnet haben. Eine abgebrochene Antwort kann nach dem Ende
+/// der App fertig werden; dann wird nichts mehr gespeichert.
+struct UsageMeter {
+  std::mutex mutex;
+  Db* db = nullptr;
+  Emitter emit;
+  json last;
+  void record(const LocalUsage& usage);
+  json summary();
+  void reset();
+  void close();
+
+ private:
+  json summary_locked();
+};
+
 class App {
  public:
   /// `dir` = Datenordner; leer = nur im Speicher (Tests).
   explicit App(const std::filesystem::path& dir, Emitter emit, Desktop desktop = {});
+  ~App();
   /// Führt einen Befehl aus und liefert sein Ergebnis. Wirft `Error` mit Meldung für die Oberfläche.
   json invoke(const std::string& command, const json& args);
   json settings();
@@ -55,6 +73,7 @@ class App {
   json settings_;
   std::unique_ptr<Secrets> secrets_;
   std::unique_ptr<Db> db_;
+  std::shared_ptr<UsageMeter> usage_ = std::make_shared<UsageMeter>();
   std::shared_ptr<McpHub> connectors_ = std::make_shared<McpHub>();
   Registry registry_ = Registry::standard().with_connectors(connectors_);
   std::vector<Msg> history_;

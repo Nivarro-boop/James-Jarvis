@@ -830,6 +830,35 @@ static void test_streaming() {
   CHECK(calls.size() == 1 && calls[0].id == "c1" && calls[0].name == "calc" && calls[0].arguments == json({{"expression", "1+1"}}) && done);
   CHECK(server.request.find("\"stream\":true") != std::string::npos);
 
+  CHECK(server.request.find("\"include_usage\":true") != std::string::npos);
+
+  // Verbrauch: Tokens laut Server, sonst aus der Textlänge geschätzt; Rechenzeit immer gemessen.
+  {
+    std::string usage_event = "data: " + json{{"choices", json::array()}, {"usage", {{"prompt_tokens", 120}, {"completion_tokens", 7}}}}.dump() + "\n\n";
+    OneShotServer counted({head, event({{"content", "Hallo"}}), event(json::object(), "stop") + usage_event + "data: [DONE]\n\n"});
+    std::vector<LocalUsage> seen;
+    OpenAiProvider meter("qwen", std::nullopt, "lmstudio", counted.port, [&](const LocalUsage& u) { seen.push_back(u); });
+    meter.run({system, history, specs}, [](Chunk) {});
+    CHECK(seen.size() == 1 && seen[0].prompt_tokens == 120 && seen[0].completion_tokens == 7 && !seen[0].estimated && seen[0].ms >= 0);
+
+    OneShotServer silent({head, event({{"content", "Eine Antwort mit genau vierzig Zeichen!!"}}), event(json::object(), "stop") + "data: [DONE]\n\n"});
+    seen.clear();
+    OpenAiProvider guess("qwen", std::nullopt, "ollama", silent.port, [&](const LocalUsage& u) { seen.push_back(u); });
+    guess.run({system, history, specs}, [](Chunk) {});
+    CHECK(seen.size() == 1 && seen[0].estimated && seen[0].completion_tokens == estimate_tokens(40) && seen[0].prompt_tokens > 0);
+    CHECK(estimate_tokens(0) == 0 && estimate_tokens(35) == 10);
+
+    Db db;
+    db.add_local_usage("2026-11-01", 100, 10, 2000, false);
+    db.add_local_usage("2026-11-22", 50, 5, 1000, true);
+    db.add_local_usage("2026-11-22", 50, 5, 500, false);
+    auto summary = db.local_usage("2026-11-22");
+    CHECK(summary["today"]["requests"] == 2 && summary["today"]["prompt_tokens"] == 100 && summary["today"]["ms"] == 1500);
+    CHECK(summary["today"]["estimated"] == 1 && summary["month"]["completion_tokens"] == 20 && summary["total"]["since"] == "2026-11-01");
+    db.reset_local_usage();
+    CHECK(db.local_usage("2026-11-22")["total"]["requests"] == 0);
+  }
+
   // Server ohne Datenstrom: gewöhnliche JSON-Antwort.
   OneShotServer plain({"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
                        R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"<think>x</think> Fertig."}}]})"});

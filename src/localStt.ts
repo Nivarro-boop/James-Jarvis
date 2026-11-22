@@ -68,14 +68,16 @@ async function decode(blob: Blob): Promise<Float32Array> {
 /** Whisper erfindet bei Stille gern Abspanntexte; solche Ergebnisse gelten als leer. */
 export function cleanTranscript(text: string): string {
   const trimmed = text.replace(/\s+/g, " ").trim();
-  if (/untertitel (im auftrag|der amara|von)|amara\.org|(danke|vielen dank) f(ü|ue)rs? zu(schauen|sehen|hören)/i.test(trimmed)) return "";
+  if (/^(?:(?:danke|vielen dank) f(?:ü|ue)rs? zu(?:schauen|sehen|hören)|(?:www\.)?amara\.org)[.!…]*$/i.test(trimmed)) return "";
+  if (/^untertitel (?:im auftrag (?:des|der) (?:zdf|ard|swr|ndr|wdr)|(?:der|von) amara(?:\.org)?(?:-community)?)(?:,? \d{4})?[.!…]*$/i.test(trimmed)) return "";
   if (/^[\s.,!?…*()[\]-]*$/.test(trimmed)) return "";
   return trimmed;
 }
 
 export async function transcribeLocally(blob: Blob): Promise<string> {
   const [run, audio] = await Promise.all([loadLocalStt(), decode(blob)]);
-  const result = await run(audio, { language: "german", task: "transcribe" });
+  // The recorder allows 45 seconds. Whisper processes 30-second windows.
+  const result = await run(audio, { language: "german", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 });
   return cleanTranscript((Array.isArray(result) ? result[0]?.text : result.text) ?? "");
 }
 

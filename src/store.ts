@@ -2,14 +2,16 @@
 
 import { create } from "zustand";
 import { getBackend } from "./backend";
+import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp } from "./localTts";
-import { localVoice, speakableEnd, type LocalVoice } from "./voiceChoice";
-import { speechPassages } from "./speech";
+import { localVoice, type LocalVoice } from "./voiceChoice";
+import { AnswerNarration, speechPassages } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import type { CaptureMode, VoicePhase } from "./voiceLogic";
+import { normalizeSummary, type UsageSummary } from "./usageLogic";
 
 let initPromise: Promise<void> | null = null;
 
@@ -43,6 +45,8 @@ interface Store {
   toggleMic: () => void;
   settings: any;
   secrets: Record<string, boolean>;
+  /** Verbrauch lokaler KI-Modelle; null, solange der Kern nichts meldet. */
+  localUsage: UsageSummary | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
   send: (text: string) => Promise<void>;
@@ -58,12 +62,13 @@ interface Store {
 
 let voiceErrorShown = false;
 
-/** Vorlesen einer wachsenden Antwort: bis zu welchem Zeichen der Runde schon gesprochen wurde. */
-let streamed = { turn: -1, spoken: 0 };
+let narration = new AnswerNarration();
 
-function stopSpeaking() {
-  streamed = { turn: -1, spoken: 0 };
+/** Stoppt auch später eintreffende Ansagen der laufenden Runde. */
+export function stopReading() {
+  narration.stop();
   stopVoice();
+  syncSpeaking();
 }
 
 /** Zustand des lokalen Stimmmodells: true = bereit, false = fehlt, null = unbekannt. */
@@ -102,6 +107,7 @@ export async function prepareLocalVoice(settings: any, force = false): Promise<v
 
 /** Liest einen Text mit der gewählten Stimme, gleicher Aussprache und gleichem Tempo vor. */
 export function readAnswer(text: string, firstPassage = 280) {
+  if (!text.trim()) return;
   const { settings, secrets } = useStore.getState();
   const voice = localVoice(settings);
   const local = voice !== null && localReady.get(voice) === true;
@@ -128,19 +134,6 @@ export function readAnswer(text: string, firstPassage = 280) {
   }
 }
 
-/** Liest fertige Sätze schon, während die Antwort noch geschrieben wird. */
-function speakGrowing(turn: number, text: string, final: boolean) {
-  if (streamed.turn !== turn) streamed = { turn, spoken: 0 };
-  const end = final ? text.length : speakableEnd(text, streamed.spoken);
-  // Ganz kurze Stücke warten auf mehr Text, damit die Stimme nicht stockt.
-  if (!final && end - streamed.spoken < 24) return;
-  const part = text.slice(streamed.spoken, end);
-  const first = streamed.spoken === 0;
-  streamed.spoken = end;
-  // Der erste Satz kommt kurz, damit die lokale Stimme schnell anfängt.
-  if (part.trim()) readAnswer(part, first ? 140 : 280);
-}
-
 export const useStore = create<Store>((set, get) => ({
   ready: false,
   submitting: false,
@@ -162,16 +155,17 @@ export const useStore = create<Store>((set, get) => ({
   toggleMic: () => {
     const { settings, secrets } = get();
     if (!settings.mic_enabled) { set({ error: "Mikrofon zuerst unter Einstellungen → Sprache aktivieren." }); return; }
-    if (!secrets.openai) { set({ error: "Für Spracheingabe unter Einstellungen → Sprache einen OpenAI API-Schlüssel hinterlegen." }); return; }
+    if (!canListen(settings, secrets)) { set({ error: "Unter Einstellungen → Sprache die lokale Erkennung wählen oder einen OpenAI-API-Schlüssel hinterlegen." }); return; }
     set({ micToggle: get().micToggle + 1 });
   },
   settings: {},
   secrets: {},
+  localUsage: null,
 
   updateSettings: (settings) => {
-    if (settings.speak === false) stopSpeaking();
+    if (settings.speak === false) stopReading();
     if (contextChanged(get().settings, settings)) {
-      stopSpeaking();
+      stopReading();
       set({ messages: [], activities: [], panels: [], focusedPanel: null, confirms: [], conversationVersion: get().conversationVersion + 1 });
     }
     set({ settings });
@@ -187,7 +181,7 @@ export const useStore = create<Store>((set, get) => ({
         unsubscribe = backend.onEvent((ev) => apply(ev, set, get));
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
-        set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, error: warnings.length ? warnings.join(" ") : null });
+        set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
         void prepareLocalVoice(boot.settings ?? {});
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();
@@ -201,14 +195,14 @@ export const useStore = create<Store>((set, get) => ({
       throw new Error("Bitte warte, bis James bereit ist.");
     }
     set({ submitting: true, error: null });
-    stopSpeaking();
+    stopReading();
     try { const backend = await getBackend(); await backend.send(text); }
     catch (e) { set({ error: String(e) }); throw e; }
     finally { set({ submitting: false }); }
   },
 
   cancel: async () => {
-    stopSpeaking();
+    stopReading();
     try { const backend = await getBackend(); await backend.cancel(); }
     catch (e) { set({ error: String(e) }); }
   },
@@ -218,7 +212,7 @@ export const useStore = create<Store>((set, get) => ({
     set({ submitting: true });
     try {
       const backend = await getBackend(); await backend.clearHistory();
-      stopSpeaking();
+      stopReading();
       set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
     } catch (e) { set({ error: String(e) }); }
     finally { set({ submitting: false }); }
@@ -230,7 +224,7 @@ export const useStore = create<Store>((set, get) => ({
     try {
       const backend = await getBackend();
       const lines = await backend.openConversation(id);
-      stopSpeaking();
+      stopReading();
       set({ messages: messagesFrom(lines), activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
     } finally { set({ submitting: false }); }
   },
@@ -287,31 +281,26 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       syncSpeaking();
       break;
     case "user_text":
+      narration = new AnswerNarration();
       set({ messages: appendMessage(get().messages, { role: "user", text: ev.text }), focusedPanel: null });
       break;
     case "assistant_delta": {
       const messages = assistantMessage(get().messages, ev.turn, (old) => old + ev.text);
       set({ messages });
-      if (get().settings.speak !== false) speakGrowing(ev.turn, messages[messages.length - 1].text, false);
+      if (get().settings.speak !== false) readAnswer(narration.grow(messages[messages.length - 1].text), 140);
       break;
     }
     case "assistant_done":
       set({ messages: assistantMessage(get().messages, ev.turn, () => ev.text) });
       break;
-    case "speak": {
-      if (get().settings.speak === false) break;
-      const last = get().messages[get().messages.length - 1];
-      // Die fertige Antwort: nur den noch nicht gesprochenen Rest vorlesen.
-      if (streamed.turn === ev.turn && last?.role === "assistant" && last.turn === ev.turn
-        && last.text.trimEnd().endsWith(ev.text.trim())) speakGrowing(ev.turn, last.text, true);
-      else readAnswer(ev.text);
+    case "speak":
+      if (get().settings.speak !== false) readAnswer(narration.finish(ev.text), 140);
       break;
-    }
     case "stop_speaking":
-      stopSpeaking();
+      stopReading();
       break;
     case "conversation_cleared":
-      stopSpeaking();
+      stopReading();
       set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
       break;
     case "activity": {
@@ -344,6 +333,9 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "error":
       set({ error: ev.message });
+      break;
+    case "local_usage":
+      set({ localUsage: normalizeSummary(ev.usage) });
       break;
     default:
       break;

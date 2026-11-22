@@ -18,6 +18,7 @@ export type UiEvent =
   | { type: "download"; name: string; progress: number; done: boolean; error: string | null }
   | { type: "auth"; provider: string; status: string; detail: string | null }
   | { type: "error"; message: string }
+  | { type: "local_usage"; usage: unknown }
   | { type: "settings_changed" };
 
 export type { ChatMessage } from "./chatLogic";

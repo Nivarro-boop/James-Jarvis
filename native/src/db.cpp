@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <sstream>
 
 #include "util.hpp"
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id INT
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
 CREATE TABLE IF NOT EXISTS earning_run (id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL, deadline INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0);
 )";
 
 // Nachrichten-IDs ordnen auch Gespräche innerhalb derselben angezeigten Minute.
@@ -371,6 +373,35 @@ void Db::finish_research(long long generation, long long now, const std::optiona
     Stmt(db_, "UPDATE earning_run SET checked=?1,issue=?2 WHERE generation=?3 AND stopped=0 AND deadline>?1")
         .bind(1, now).bind(2, issue).bind(3, generation).step();
   }
+}
+
+void Db::add_local_usage(const std::string& day, long long prompt_tokens, long long completion_tokens, long long ms, bool estimated) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_,
+       "INSERT INTO local_usage (day, requests, prompt_tokens, completion_tokens, ms, estimated) VALUES (?1, 1, ?2, ?3, ?4, ?5) "
+       "ON CONFLICT(day) DO UPDATE SET requests=requests+1, prompt_tokens=prompt_tokens+excluded.prompt_tokens, "
+       "completion_tokens=completion_tokens+excluded.completion_tokens, ms=ms+excluded.ms, estimated=estimated+excluded.estimated")
+      .bind(1, day).bind(2, std::max(0LL, prompt_tokens)).bind(3, std::max(0LL, completion_tokens)).bind(4, std::max(0LL, ms))
+      .bind(5, estimated ? 1 : 0).step();
+}
+
+json Db::local_usage(const std::string& today) {
+  std::lock_guard lock(mutex_);
+  auto sum = [&](const std::string& since) {
+    Stmt stmt(db_,
+              "SELECT COALESCE(SUM(requests),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), "
+              "COALESCE(SUM(ms),0), COALESCE(SUM(estimated),0), MIN(day) FROM local_usage WHERE day >= ?1");
+    stmt.bind(1, since);
+    stmt.step();
+    return json{{"requests", stmt.integer(0)}, {"prompt_tokens", stmt.integer(1)}, {"completion_tokens", stmt.integer(2)},
+                {"ms", stmt.integer(3)}, {"estimated", stmt.integer(4)}, {"since", stmt.text(5)}};
+  };
+  return {{"today", sum(today)}, {"month", sum(today.substr(0, 8) + "01")}, {"total", sum("")}};
+}
+
+void Db::reset_local_usage() {
+  std::lock_guard lock(mutex_);
+  exec("DELETE FROM local_usage");
 }
 
 }  // namespace james

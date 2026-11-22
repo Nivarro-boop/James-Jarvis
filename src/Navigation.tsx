@@ -3,6 +3,7 @@ import { BriefcaseBusiness, ChevronRight, Clock3, History, Plug, Plus, Settings2
 import { getBackend, type ConversationInfo } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
+import { UsageBadge } from "./LocalUsage";
 
 const providers: Record<string, string> = {
   mock: "Demo ohne KI", chatgpt: "ChatGPT", openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini",
@@ -61,6 +62,7 @@ export function Navigation({ live, historyOpen, onHistory, onSettings }: Props) 
         <Clock3 /><span>{row.title}</span></button>)}
     </nav>}
     <div className="navigation sidebar-bottom">
+      {ready && <UsageBadge onOpen={() => onSettings("usage")} />}
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /><span>Einstellungen</span></button>
       <button type="button" className="provider" onClick={() => onSettings("general")} title="KI-Anbieter auswählen" aria-label="KI-Anbieter auswählen">
         <span className="provider-symbol" aria-hidden="true">J</span>

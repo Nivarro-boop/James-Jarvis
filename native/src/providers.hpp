@@ -10,11 +10,23 @@
 
 namespace james {
 
+/// Verbrauch einer Anfrage an ein lokales Modell.
+struct LocalUsage {
+  long long prompt_tokens = 0, completion_tokens = 0, ms = 0;
+  /// true = der Server nannte keine Tokenzahlen; sie sind aus der Textlänge geschätzt.
+  bool estimated = false;
+};
+using UsageSink = std::function<void(const LocalUsage&)>;
+
+/// Tokens aus der Textlänge, wenn der Server keine Zahlen liefert (deutsch etwa 3,5 Zeichen je Token).
+long long estimate_tokens(size_t bytes);
+
 class OpenAiProvider : public Provider {
  public:
   /// `local_name` = "lmstudio" | "ollama" mit Port; sonst OpenAI mit Schlüssel.
-  OpenAiProvider(std::string model, std::optional<std::string> key, std::string local_name = {}, int port = 0)
-      : model_(std::move(model)), key_(std::move(key)), local_(std::move(local_name)), port_(port) {}
+  /// `on_usage` erfährt bei lokalen Modellen nach jeder Anfrage Tokens und Rechenzeit.
+  OpenAiProvider(std::string model, std::optional<std::string> key, std::string local_name = {}, int port = 0, UsageSink on_usage = {})
+      : model_(std::move(model)), key_(std::move(key)), local_(std::move(local_name)), port_(port), on_usage_(std::move(on_usage)) {}
   std::string id() const override { return local_.empty() ? "openai" : local_; }
   void run(const Turn& turn, const Sink& sink) override;
 
@@ -23,6 +35,7 @@ class OpenAiProvider : public Provider {
   std::optional<std::string> key_;
   std::string local_;
   int port_;
+  UsageSink on_usage_;
 };
 
 class AnthropicProvider : public Provider {

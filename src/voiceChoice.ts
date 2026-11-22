@@ -1,4 +1,4 @@
-// Welche Stimme liest vor, und ab wann darf ein noch wachsender Antworttext vorgelesen werden?
+// Welche Stimme liest vor?
 // Reine Funktionen, damit sie ohne Fenster testbar sind.
 
 import type { VoiceGender } from "./speech";
@@ -41,26 +41,4 @@ export function voiceChoice(settings: { tts_engine?: string; voice_gender?: stri
   if (engine === "piper") return settings.voice_gender === "female" ? "piper_female" : "piper_male";
   if (engine === "openai") return "openai";
   return "system";
-}
-
-const ABBREVIATION = /(?:^|[\s(])(?:\d+|[a-zA-ZäöüÄÖÜ]|ca|bzw|usw|ggf|evtl|inkl|Nr|Dr|Std|Min|vs|etc|Mo|Di|Mi|Do|Fr|Sa|So)\.$/;
-
-/**
- * Ende des Abschnitts, der schon vorgelesen werden kann: hinter dem letzten Satzende oder
- * Zeilenumbruch, nie innerhalb eines offenen Codeblocks. Liefert `from`, wenn noch nichts
- * vollständig ist.
- */
-export function speakableEnd(text: string, from: number): number {
-  let end = from;
-  const boundary = /[.!?…:;](?=\s)|\n/g;
-  boundary.lastIndex = from;
-  for (let match = boundary.exec(text); match; match = boundary.exec(text)) {
-    const cut = match.index + match[0].length;
-    // "z. B.", "Nr." oder "21. November" sind kein Satzende.
-    if (match[0] === "." && ABBREVIATION.test(text.slice(Math.max(0, cut - 8), cut))) continue;
-    // Eine gerade Zahl von Zaunzeilen davor heißt: kein Codeblock ist offen.
-    const fences = text.slice(0, cut).match(/^[ \t]*(?:`{3,}|~{3,})/gm)?.length ?? 0;
-    if (fences % 2 === 0) end = cut;
-  }
-  return end;
 }

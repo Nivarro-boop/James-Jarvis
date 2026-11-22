@@ -37,6 +37,24 @@ test("a missing meter is distinct from silence or a single impulse", () => {
   assert.equal(capture.finished(8000, 800), false);
 });
 
+test("manual capture rejects measured silence and keeps faint or unmetered recordings", () => {
+  const capture = new SpeechActivity();
+  assert.equal(capture.measuredSilence(1000), false);
+  capture.observe(0, 100);
+  capture.observe(0.00002, 200);
+  assert.equal(capture.measuredSilence(220), false);
+  capture.observe(0, 300);
+  assert.equal(capture.measuredSilence(380), true);
+  assert.equal(capture.measuredSilence(1000), false);
+  capture.observe(0, 1000);
+  assert.equal(capture.measuredSilence(1050), false);
+
+  const quietVoice = new SpeechActivity();
+  [0.00002, 0.001, 0.003, 0.00001].forEach((rms, i) => quietVoice.observe(rms, i * 95));
+  assert.equal(quietVoice.detected, false);
+  assert.equal(quietVoice.measuredSilence(360), false);
+});
+
 test("quiet speech and a resumed phrase honor the chosen pause length", () => {
   const capture = new SpeechActivity();
   for (let i = 0; i <= 5; i++) capture.observe(0.002, i * 90);
@@ -116,6 +134,9 @@ test("local speech recognition needs no OpenAI key and drops Whisper silence phr
   assert.equal(setupProblems({ ...draft, transcription_model: "whisper-1" }, {}, {}).length, 1);
   assert.equal(cleanTranscript(" Untertitel im Auftrag des ZDF, 2021 "), "");
   assert.equal(cleanTranscript("Vielen Dank fürs Zuschauen!"), "");
+  assert.equal(cleanTranscript("Untertitel der Amara.org-Community."), "");
+  assert.equal(cleanTranscript("Erklär mir den Ausdruck Danke fürs Zuhören."), "Erklär mir den Ausdruck Danke fürs Zuhören.");
+  assert.equal(cleanTranscript("Untertitel von Englisch auf Deutsch übersetzen."), "Untertitel von Englisch auf Deutsch übersetzen.");
   assert.equal(cleanTranscript(" ... "), "");
   assert.equal(cleanTranscript("  Wie wird das Wetter   morgen? "), "Wie wird das Wetter morgen?");
   assert.equal(cleanTranscript("Was läuft heute im ZDF?"), "Was läuft heute im ZDF?");

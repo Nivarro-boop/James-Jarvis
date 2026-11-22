@@ -39,7 +39,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armedUntil = useRef(0);
   const micEnabled = useStore(s => !!s.settings.mic_enabled);
-  const hasKey = useStore(s => canListen(s.settings, s.secrets));
+  const recognitionAvailable = useStore(s => canListen(s.settings, s.secrets));
   const localStt = useStore(s => s.settings.transcription_model === LOCAL_TRANSCRIPTION);
   const conversationVersion = useStore(s => s.conversationVersion);
   const micToggle = useStore(s => s.micToggle);
@@ -77,8 +77,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     return () => { document.removeEventListener("visibilitychange", onVisibility); release(); };
   }, []);
   useEffect(() => {
-    if (suspended || !micEnabled || !hasKey || (mode === "wake" && !wakeEnabled) || (mode === "clap" && !clapEnabled)) stop();
-  }, [suspended, micEnabled, hasKey, mode, wakeEnabled, clapEnabled]);
+    if (suspended || !recognitionAvailable || (mode === "wake" && !wakeEnabled) || (mode === "clap" && !clapEnabled)) stop();
+  }, [suspended, recognitionAvailable, mode, wakeEnabled, clapEnabled]);
   useEffect(() => { stop(); setError(""); }, [conversationVersion]);
   useEffect(() => {
     const cancelCapture = (event: KeyboardEvent) => {
@@ -166,6 +166,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         recorder.current = recording;
         speech = new SpeechActivity();
         const captureStart = Date.now();
+        const meterStart = performance.now();
         const chunks: Blob[] = [];
         recording.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
         recording.onerror = () => { if (active()) { setError("Die Mikrofonaufnahme ist fehlgeschlagen."); stop(); } };
@@ -174,10 +175,13 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           if (timer.current) clearTimeout(timer.current);
           timer.current = null;
           if (nextMode === "once") {
+            if (speech.measuredSilence(performance.now() - meterStart)) {
+              stop();
+              setError("Kein Mikrofonsignal erkannt. Prüfe das Mikrofon und sprich erneut.");
+              return;
+            }
             releaseInput();
             setLevel(0);
-            // Eine bewusst gestartete Aufnahme wird immer erkannt: leise Mikrofone liegen
-            // oft unter der Pegelschwelle, und OpenAI meldet Stille selbst als leeren Text.
           }
           const standby = () => {
             waitingForClap = true;
@@ -266,9 +270,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   if (!showMenu && mode === "off" && !error && !status) return null;
   return <div className="voice-area">
     {showMenu && <div className="voice-buttons">
-      {micEnabled && hasKey && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={() => mode === "wake" ? stop() : void begin("wake")}
+      {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={() => mode === "wake" ? stop() : void begin("wake")}
         disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? "Hey James beenden" : "„Hey James“ starten"}</button>}
-      {micEnabled && hasKey && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
+      {recognitionAvailable && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}
     </div>}
     {mode === "once" && <button type="button" className="chip" onClick={stop}>Aufnahme verwerfen</button>}

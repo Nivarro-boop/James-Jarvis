@@ -4,6 +4,7 @@
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
 import type { UiEvent } from "./types";
+import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus } from "./earnings";
 
 type Listener = (ev: UiEvent) => void;
@@ -28,6 +29,9 @@ interface Backend {
   /** Findet den lokalen Modellserver selbst (Port, ggf. Serverstart) und listet seine Chatmodelle. */
   /** `running: false` = Modelle von der Festplatte gelesen; der Server startet beim ersten Chat. */
   localModels(provider: string): Promise<{ port: number; models: string[]; running?: boolean }>;
+  /** Verbrauch lokaler Modelle: heute, Monat, gesamt und die letzte Antwort. */
+  localUsage(): Promise<UsageSummary | null>;
+  resetLocalUsage(): Promise<UsageSummary | null>;
   /** Lädt ein Chatmodell mit LM Studio oder Ollama herunter. */
   localDownload(provider: string, model: string): Promise<void>;
   refreshConnectors(): Promise<ConnectorStatus[]>;
@@ -129,6 +133,8 @@ async function realBackend(): Promise<Backend> {
     setSecret: (key, value) => invoke("set_secret", { key, value }),
     localModels: (provider) => invoke("local_models", { provider }),
     localDownload: (provider, model) => invoke("local_download", { provider, model }),
+    localUsage: () => invoke("local_usage"),
+    resetLocalUsage: () => invoke("reset_local_usage"),
     refreshConnectors: () => invoke("refresh_connectors"),
     checkConnector: (connector, token) => invoke("check_connector", { connector, token: token || null }),
     checkApiKey: (provider, value) => invoke("check_api_key", { provider, value }),
@@ -175,7 +181,7 @@ function mockBackend(): Backend {
   let busy = false;
   let cancelled = false;
   const confirms = new Map<string, (approved: boolean) => void>();
-  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "martin", speech_rate: 1, mic_enabled: false, wake_word: false, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
+  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "martin", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: false, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
   let secrets: Record<string, boolean> = {};
   let researchStatus: ResearchStatus = {
     state: "idle", started: null, deadline: null, checked: null, hits: [], legacy_report: "", issue: "", demo: true,
@@ -218,6 +224,16 @@ function mockBackend(): Backend {
     entry.updated = stamp();
     conversations = [entry, ...conversations.filter((row) => row !== entry)].slice(0, 200);
   };
+  // Verbrauch der Demo: so, als hätte ein lokales Modell die Antworten gerechnet.
+  let usage: UsageSummary = { today: emptyTotals(), month: emptyTotals(), total: emptyTotals(), last: null };
+  const countUsage = (question: string, reply: string, ms: number) => {
+    if (settings.provider !== "lmstudio" && settings.provider !== "ollama") return;
+    const prompt = 900 + Math.ceil(question.length / 3.5), completion = Math.ceil(reply.length / 3.5);
+    const day = new Date().toISOString().slice(0, 10);
+    const add = (t: typeof usage.today) => ({ ...t, requests: t.requests + 1, prompt_tokens: t.prompt_tokens + prompt, completion_tokens: t.completion_tokens + completion, ms: t.ms + ms, since: t.since || day });
+    usage = { today: add(usage.today), month: add(usage.month), total: add(usage.total), last: { prompt_tokens: prompt, completion_tokens: completion, ms, estimated: false } };
+    emit({ type: "local_usage", usage });
+  };
   let asked = "";
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
@@ -226,6 +242,7 @@ function mockBackend(): Backend {
   };
   // Wie ein echtes Modell: die Antwort kommt Wort für Wort.
   const answer = async (id: number, text: string) => {
+    const started = Date.now();
     for (const part of text.match(/\S+\s*/g) ?? []) {
       if (cancelled) return;
       emit({ type: "assistant_delta", turn: id, text: part });
@@ -236,6 +253,7 @@ function mockBackend(): Backend {
     emit({ type: "speak", turn: id, text });
     emit({ type: "assistant_done", turn: id, text });
     remember(asked, text);
+    countUsage(asked, text, Date.now() - started + 400);
   };
   const run = async (id: number, text: string) => {
     asked = text;
@@ -376,6 +394,7 @@ function mockBackend(): Backend {
       secrets,
       tools: ["get_weather", "clock", "add_note"],
       warnings: [],
+      local_usage: usage,
     }),
     send: async (text) => {
       if (busy) throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
@@ -400,6 +419,12 @@ function mockBackend(): Backend {
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
     localModels: async () => { throw new Error("Lokale Modellserver lassen sich in der Desktop-App prüfen."); },
     localDownload: async () => { throw new Error("Modelle lassen sich in der Desktop-App laden."); },
+    localUsage: async () => usage,
+    resetLocalUsage: async () => {
+      usage = { today: emptyTotals(), month: emptyTotals(), total: emptyTotals(), last: null };
+      emit({ type: "local_usage", usage });
+      return usage;
+    },
     refreshConnectors: async () => (settings.connectors ?? []).filter((c: Connector) => c.enabled).map((c: Connector) => ({ id: c.id, name: c.name, ok: false, tools: [], error: "Verbindungen laufen in der Desktop-App.", has_token: !!secrets[`connector_${c.id}_token`] })),
     checkConnector: async () => { throw new Error("Verbindungen lassen sich in der Desktop-App prüfen."); },
     checkApiKey: async () => { throw new Error("Die Schlüsselprüfung ist nur in der Desktop-App verfügbar."); },
