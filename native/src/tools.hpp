@@ -61,6 +61,8 @@ class Registry {
   std::shared_ptr<McpHub> connectors_;
 };
 
+/// „Mo., 23.11. 08:30“ in Ortszeit.
+std::string reminder_time_text(long long unix);
 std::string weather_text(long long code);
 std::string weather_icon(long long code);
 

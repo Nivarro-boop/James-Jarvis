@@ -18,6 +18,7 @@ export type UiEvent =
   | { type: "download"; name: string; progress: number; done: boolean; error: string | null }
   | { type: "auth"; provider: string; status: string; detail: string | null }
   | { type: "error"; message: string }
+  | { type: "reminder"; id: number; text: string; due: number; late: boolean }
   | { type: "local_usage"; usage: unknown }
   | { type: "settings_changed" };
 

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -793,7 +794,103 @@ void add_more_tools(std::vector<Tool>& t) {
                }});
 }
 
+// ---- Erinnerungen ----
+
+long long unix_now() {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+/// Ortszeit als Text, z. B. „Mo., 23.11. 08:30“.
+std::string local_stamp(long long unix) {
+  static const char* days[] = {"So.", "Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa."};
+  std::time_t time = static_cast<std::time_t>(unix);
+  std::tm tm{};
+  localtime_s(&tm, &time);
+  return std::format("{} {:02}.{:02}. {:02}:{:02}", days[tm.tm_wday], tm.tm_mday, tm.tm_mon + 1, tm.tm_hour, tm.tm_min);
+}
+
+/// „HH:MM“ (heute, sonst morgen) oder „JJJJ-MM-TT HH:MM“ in Ortszeit → Unix-Sekunden.
+long long parse_when(const std::string& text, long long now) {
+  int y = 0, mo = 0, d = 0, h = 0, mi = 0;
+  char tail = 0;
+  std::time_t base = static_cast<std::time_t>(now);
+  std::tm tm{};
+  localtime_s(&tm, &base);
+  if (sscanf_s(text.c_str(), "%d-%d-%d %d:%d%c", &y, &mo, &d, &h, &mi, &tail, 1) == 5) {
+    tm.tm_year = y - 1900, tm.tm_mon = mo - 1, tm.tm_mday = d;
+  } else if (sscanf_s(text.c_str(), "%d:%d%c", &h, &mi, &tail, 1) != 2) {
+    throw Error("Zeit bitte als HH:MM oder JJJJ-MM-TT HH:MM angeben.");
+  }
+  if (h < 0 || h > 23 || mi < 0 || mi > 59 || (y && (mo < 1 || mo > 12 || d < 1 || d > 31))) throw Error("Ungültige Uhrzeit.");
+  tm.tm_hour = h, tm.tm_min = mi, tm.tm_sec = 0, tm.tm_isdst = -1;
+  auto due = static_cast<long long>(std::mktime(&tm));
+  if (due < 0) throw Error("Ungültige Uhrzeit.");
+  // Nur eine Uhrzeit, die heute schon vorbei ist, meint morgen.
+  if (!y && due <= now) {
+    tm.tm_mday += 1;
+    tm.tm_isdst = -1;
+    due = static_cast<long long>(std::mktime(&tm));
+  }
+  return due;
+}
+
+Outcome reminders_outcome(std::string summary, ToolCtx& ctx) {
+  return with_panel(std::move(summary), "reminders", "Erinnerungen", {{"reminders", ctx.db.list_reminders()}, {"now", unix_now()}});
+}
+
+void add_reminder_tools(std::vector<Tool>& t) {
+  t.push_back({"set_reminder",
+               "Erinnert den Nutzer zu einer Zeit mit Windows-Benachrichtigung und Ansage, auch wenn das Fenster verborgen ist. "
+               "Entweder in_minutes (relativ) oder at (HH:MM heute bzw. morgen, oder JJJJ-MM-TT HH:MM).",
+               schema({{"text", string_rule("Woran erinnert wird, kurz, z. B. 'Wäsche aufhängen'")},
+                       {"in_minutes", integer_rule("In so vielen Minuten, 1 bis 525600")},
+                       {"at", string_rule("Uhrzeit HH:MM oder Datum und Uhrzeit JJJJ-MM-TT HH:MM")}},
+                      {"text"}),
+               false, [](const json& a) { return "Erinnerung: " + text_arg(a, "text"); },
+               [](const json& a, ToolCtx& ctx) {
+                 auto text = learn_text(a.value("text", json()), 200, "Der Erinnerungstext", true);
+                 auto now = unix_now();
+                 long long due = 0;
+                 if (a.contains("in_minutes") && a["in_minutes"].is_number_integer()) {
+                   auto minutes = a["in_minutes"].get<long long>();
+                   if (minutes < 1 || minutes > 525600) throw Error("Die Erinnerung muss 1 Minute bis 1 Jahr entfernt sein.");
+                   due = now + minutes * 60;
+                 } else if (auto at = text_arg(a, "at"); !at.empty()) {
+                   due = parse_when(at, now);
+                   if (due <= now) throw Error("Dieser Zeitpunkt liegt in der Vergangenheit.");
+                   if (due - now > 366LL * 86400) throw Error("Höchstens ein Jahr im Voraus.");
+                 } else {
+                   throw Error("Bitte in_minutes oder at angeben.");
+                 }
+                 auto id = ctx.db.add_reminder(text, due);
+                 return reminders_outcome(std::format("Erinnerung {} gestellt: „{}“ am {} Uhr.", id, text, local_stamp(due)), ctx);
+               }});
+
+  t.push_back({"list_reminders", "Zeigt die offenen Erinnerungen mit Nummer und Zeitpunkt.", schema({}), false,
+               [](const json&) { return std::string("Erinnerungen anzeigen"); },
+               [](const json&, ToolCtx& ctx) {
+                 auto list = ctx.db.list_reminders();
+                 if (list.empty()) return reminders_outcome("Keine offenen Erinnerungen.", ctx);
+                 std::string lines = "Offene Erinnerungen:";
+                 for (auto& r : list)
+                   lines += std::format("\n[{}] {} Uhr: {}", r["id"].get<long long>(), local_stamp(r["due"].get<long long>()),
+                                        r["text"].get<std::string>());
+                 return reminders_outcome(lines, ctx);
+               }});
+
+  t.push_back({"cancel_reminder", "Löscht eine offene Erinnerung anhand ihrer Nummer.",
+               schema({{"id", integer_rule("Nummer der Erinnerung")}}, {"id"}), false,
+               [](const json& a) { return "Erinnerung " + a.value("id", json()).dump() + " löschen"; },
+               [](const json& a, ToolCtx& ctx) {
+                 auto id = a["id"].get<long long>();
+                 if (!ctx.db.cancel_reminder(id)) throw Error("Diese Erinnerung gibt es nicht oder sie ist schon fällig gewesen.");
+                 return reminders_outcome(std::format("Erinnerung {} gelöscht.", id), ctx);
+               }});
+}
+
 }  // namespace
+
+std::string reminder_time_text(long long unix) { return local_stamp(unix); }
 
 std::string weather_text(long long code) {
   switch (code) {
@@ -1253,6 +1350,7 @@ Registry Registry::standard() {
 
   add_learning_tools(t);
   add_more_tools(t);
+  add_reminder_tools(t);
   add_google_tools(t);
   return r;
 }

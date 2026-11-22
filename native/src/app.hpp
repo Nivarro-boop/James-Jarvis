@@ -27,6 +27,8 @@ struct Desktop {
   /// Wirft `Error`, wenn die Tastenkombination ungültig oder belegt ist.
   std::function<void(const std::string& hotkey)> set_hotkey = [](const std::string&) {};
   std::function<void(bool)> set_autostart = [](bool) {};
+  /// Windows-Benachrichtigung über das Symbol im Infobereich.
+  std::function<void(const std::string& title, const std::string& text)> notify = [](const std::string&, const std::string&) {};
 };
 
 /// Zählt, was lokale KI-Modelle gerechnet haben. Eine abgebrochene Antwort kann nach dem Ende
@@ -96,11 +98,13 @@ class App {
   std::optional<json> refresh_next_;
   /// Sucht im Hintergrund nach bezahlten Aufträgen, solange eine Suche läuft. Zuletzt, damit es zuerst endet.
   std::jthread research_worker_;
+  std::jthread reminder_worker_;
   /// Verbindet eingerichtete Apps im Hintergrund neu, ohne Speichern oder Start aufzuhalten.
   std::jthread connector_refresh_;
   void refresh_connectors_later(json connectors);
   void connector_loop(std::stop_token stop);
   void research_loop(std::stop_token stop);
+  void reminder_loop(std::stop_token stop);
 };
 
 /// `today` = Datum (TT.MM.JJJJ). Ohne Uhrzeit, damit der Prompt einen ganzen Tag gleich bleibt.

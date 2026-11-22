@@ -10,6 +10,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -78,6 +79,14 @@ class Db {
   json study_stats(long long today);
   /// Löscht einen Stapel samt Karten; liefert die Zahl gelöschter Karten.
   size_t delete_deck(const std::string& deck);
+
+  /// Erinnerung zum Zeitpunkt `due` (Unix-Sekunden). Liefert die Nummer.
+  long long add_reminder(const std::string& text, long long due);
+  /// Offene Erinnerungen, früheste zuerst, höchstens 100.
+  json list_reminders();
+  /// Fällige, noch nicht gemeldete Erinnerungen (id, text, due); markiert sie zugleich als gemeldet.
+  std::vector<std::tuple<long long, std::string, long long>> take_due_reminders(long long now);
+  bool cancel_reminder(long long id);
 
   /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
   json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);

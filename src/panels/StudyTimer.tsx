@@ -3,25 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Coffee, Pause, Play, RotateCcw, Sparkles } from "lucide-react";
 import { clockText, timerPhase, timerPlan } from "../learnLogic";
-
-/** Kurzer, leiser Zweiklang über WebAudio; still, wenn das Fenster keinen Ton ausgeben darf. */
-function chime(high: boolean) {
-  try {
-    const audio = new AudioContext();
-    [0, 0.18].forEach((delay, i) => {
-      const osc = audio.createOscillator();
-      const gain = audio.createGain();
-      osc.frequency.value = (high ? 880 : 660) * (i ? 1.5 : 1);
-      gain.gain.setValueAtTime(0.0001, audio.currentTime + delay);
-      gain.gain.exponentialRampToValueAtTime(0.12, audio.currentTime + delay + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + delay + 0.5);
-      osc.connect(gain).connect(audio.destination);
-      osc.start(audio.currentTime + delay);
-      osc.stop(audio.currentTime + delay + 0.55);
-    });
-    setTimeout(() => void audio.close(), 1200);
-  } catch { /* kein Ton verfügbar */ }
-}
+import { chime } from "../chime";
 
 export function StudyTimer({ initial }: { initial: any }) {
   const plan = timerPlan(initial);

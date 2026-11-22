@@ -12,11 +12,12 @@ import { AnswerNarration, speechPassages } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import type { CaptureMode, VoicePhase } from "./voiceLogic";
 import { normalizeSummary, type UsageSummary } from "./usageLogic";
+import { chime } from "./chime";
 
 let initPromise: Promise<void> | null = null;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files", "reminders"]);
 
 interface Store {
   ready: boolean;
@@ -62,6 +63,11 @@ interface Store {
   showFlashcards: () => Promise<void>;
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
+  /** Fällige Erinnerungen, bis der Nutzer sie wegklickt. */
+  alerts: { id: number; text: string; late: boolean }[];
+  /** Nummern bereits gemeldeter Erinnerungen; das Panel blendet sie aus. */
+  firedReminders: number[];
+  dismissAlert: (id: number) => void;
 }
 
 let voiceErrorShown = false;
@@ -304,6 +310,9 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   dismissError: () => set({ error: null }),
+  alerts: [],
+  firedReminders: [],
+  dismissAlert: (id) => set({ alerts: get().alerts.filter(a => a.id !== id) }),
 }));
 
 type Set = (partial: Partial<Store>) => void;
@@ -376,6 +385,15 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     case "error":
       set({ error: ev.message });
       break;
+    case "reminder": {
+      set({
+        alerts: [...get().alerts.filter(a => a.id !== ev.id), { id: ev.id, text: ev.text, late: ev.late }].slice(-5),
+        firedReminders: [...get().firedReminders, ev.id].slice(-200),
+      });
+      chime(true, 4);
+      if (get().settings.speak !== false) readAnswer(`${ev.late ? "Verpasste Erinnerung" : "Erinnerung"}: ${ev.text}`);
+      break;
+    }
     case "local_usage":
       set({ localUsage: normalizeSummary(ev.usage) });
       break;

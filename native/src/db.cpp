@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL,
 CREATE TABLE IF NOT EXISTS local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0, gpu_mj INTEGER NOT NULL DEFAULT 0, gpu_ms INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, deck TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS cards_by_due ON cards (due, id);
+CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, due INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS reminders_open ON reminders (fired, due);
 CREATE TABLE IF NOT EXISTS study_days (day INTEGER PRIMARY KEY, reviews INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0);
 )";
 
@@ -519,6 +521,43 @@ json Db::study_stats(long long today) {
   }
   return {{"decks", decks}, {"total", total},       {"due", due},
           {"reviewed_today", reviewed}, {"correct_today", correct}, {"streak", streak}};
+}
+
+long long Db::add_reminder(const std::string& text, long long due) {
+  std::lock_guard lock(mutex_);
+  Stmt count(db_, "SELECT COUNT(*) FROM reminders WHERE fired = 0");
+  count.step();
+  if (count.integer(0) >= 100) throw Error("Es gibt schon 100 offene Erinnerungen.");
+  Stmt(db_, "INSERT INTO reminders (text, due, created) VALUES (?1, ?2, ?3)").bind(1, text).bind(2, due).bind(3, now()).step();
+  return sqlite3_last_insert_rowid(db_);
+}
+
+json Db::list_reminders() {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, text, due FROM reminders WHERE fired = 0 ORDER BY due, id LIMIT 100");
+  json out = json::array();
+  while (rows.step()) out.push_back({{"id", rows.integer(0)}, {"text", rows.text(1)}, {"due", rows.integer(2)}});
+  return out;
+}
+
+std::vector<std::tuple<long long, std::string, long long>> Db::take_due_reminders(long long now) {
+  std::lock_guard lock(mutex_);
+  Tx tx(db_);
+  std::vector<std::tuple<long long, std::string, long long>> out;
+  {
+    Stmt rows(db_, "SELECT id, text, due FROM reminders WHERE fired = 0 AND due <= ?1 ORDER BY due, id LIMIT 20");
+    rows.bind(1, now);
+    while (rows.step()) out.emplace_back(rows.integer(0), rows.text(1), rows.integer(2));
+  }
+  for (auto& [id, text, due] : out) Stmt(db_, "UPDATE reminders SET fired = 1 WHERE id = ?1").bind(1, id).step();
+  tx.commit();
+  return out;
+}
+
+bool Db::cancel_reminder(long long id) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "DELETE FROM reminders WHERE id = ?1 AND fired = 0").bind(1, id).step();
+  return sqlite3_changes(db_) > 0;
 }
 
 size_t Db::delete_deck(const std::string& deck) {

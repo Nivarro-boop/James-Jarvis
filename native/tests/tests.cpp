@@ -1320,6 +1320,40 @@ static void test_agents() {
   CHECK(subagent_prompt_text("22.11.2026").find("Heute ist der 22.11.2026.") != std::string::npos);
 }
 
+static void test_reminders() {
+  Db db;
+  auto a = db.add_reminder("Tee", 1000), b = db.add_reminder("Wäsche", 500);
+  CHECK(db.list_reminders().size() == 2 && db.list_reminders()[0]["id"] == b);
+  auto due = db.take_due_reminders(800);
+  CHECK(due.size() == 1 && std::get<1>(due[0]) == "Wäsche" && db.take_due_reminders(800).empty());
+  CHECK(db.list_reminders().size() == 1 && !db.cancel_reminder(b) && db.cancel_reminder(a) && db.list_reminders().empty());
+
+  auto registry = Registry::standard();
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  auto set = registry.get("set_reminder");
+  CHECK(set && !set->confirm);
+  auto before = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  json args = {{"text", "Nudeln abgießen"}, {"in_minutes", 10}};
+  validate_arguments(args, set->parameters);
+  auto made = set->run(args, ctx);
+  CHECK(made.summary.find("„Nudeln abgießen“ am ") != std::string::npos && made.panel && made.panel->kind == "reminders");
+  auto stored = db.list_reminders();
+  CHECK(stored.size() == 1 && stored[0]["due"].get<long long>() >= before + 600 && stored[0]["due"].get<long long>() <= before + 602);
+  // Eine Uhrzeit ohne Datum liegt immer in den nächsten 24 Stunden.
+  set->run({{"text", "Uhrzeit"}, {"at", "00:00"}}, ctx);
+  auto at = db.list_reminders().back()["due"].get<long long>();
+  CHECK(at > before && at <= before + 86400);
+  CHECK(throws([&] { set->run({{"text", "x"}, {"at", "2020-01-01 10:00"}}, ctx); }));
+  CHECK(throws([&] { set->run({{"text", "x"}, {"at", "25:00"}}, ctx); }));
+  CHECK(throws([&] { set->run({{"text", "x"}}, ctx); }));
+  auto listed = registry.get("list_reminders")->run(json::object(), ctx);
+  CHECK(listed.summary.find("Nudeln abgießen") != std::string::npos && listed.panel->data["reminders"].size() == 2);
+  CHECK(registry.get("cancel_reminder")->run({{"id", stored[0]["id"]}}, ctx).summary.find("gelöscht") != std::string::npos);
+  CHECK(!tool_allowed({{"notes", false}}, "set_reminder") && tool_allowed(default_permissions(), "set_reminder"));
+  CHECK(reminder_time_text(0).find("01.01.") != std::string::npos);
+}
+
 static void test_app() {
   // Der Prompt enthält das Datum, aber keine Uhrzeit: Lokale Modelle behalten so ihren Zwischenspeicher.
   auto prompt = system_prompt_text("Anna", "22.11.2026");
@@ -1426,6 +1460,7 @@ int main(int argc, char** argv) {
   test_speech_and_ocr();
   test_learning();
   test_agents();
+  test_reminders();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

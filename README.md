@@ -16,7 +16,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri dev
 ```
 
-`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Vergleiche zwei Laptops parallel“ (Hilfsagenten), „Nachrichten“, „26,2 Meilen in km“, „Frag meine Lernkarten ab“, „Mach mir Lernkarten“, „Quiz“, „Pomodoro“, „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
+`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Erinner mich an Tee“ (nach 15 Sekunden), „Vergleiche zwei Laptops parallel“ (Hilfsagenten), „Nachrichten“, „26,2 Meilen in km“, „Frag meine Lernkarten ab“, „Mach mir Lernkarten“, „Quiz“, „Pomodoro“, „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
 
 ### C++-Kern (James.exe)
 
@@ -79,6 +79,10 @@ Der C++-Kern arbeitet parallel; die Tauri-Version noch nicht.
 - **Mit Rückfrage (Recht „PC“):** Zwischenablage lesen und schreiben, Dateien im Benutzerordner nach Namen suchen (`find_files`, vier Ebenen tief, ohne AppData und versteckte Ordner), Textdateien bis 200 KB lesen (`read_text_file`), Dokumente und Medien mit dem passenden Programm öffnen (`open_file`; keine Programme oder Skripte) und den Bildschirm sperren (`lock_pc`). Dateien außerhalb des Benutzerordners sind gesperrt. Gelesene Inhalte gehen an den KI-Anbieter.
 - **Musik:** `media_control` kann jetzt auch lauter, leiser und stumm schalten.
 
+### Erinnerungen
+
+„Erinner mich in 20 Minuten an die Wäsche“ oder „… morgen um 8 an den Zahnarzt“ legt mit `set_reminder` eine Erinnerung in der lokalen Datenbank an (höchstens 100 offene, bis ein Jahr im Voraus). Ein Hintergrund-Thread des C++-Kerns prüft alle fünf Sekunden; zur Zeit erscheint eine Windows-Benachrichtigung am James-Symbol im Infobereich, auch wenn das Fenster verborgen ist. Ein Klick darauf öffnet James. Im Fenster erscheint ein Banner mit Ton, und James liest die Erinnerung vor. Erinnerungen, die fällig wurden, während James beendet war, kommen beim nächsten Start als „verpasst“. Das Panel „Erinnerungen“ zeigt die offenen mit Restzeit und löscht sie per Klick; im Gespräch helfen `list_reminders` und `cancel_reminder`. Die Erinnerungen hängen am Recht „Notizen, Aufgaben & Lernkarten“. Die Tauri-Version hat sie noch nicht.
+
 ### Lernen
 
 Der C++-Kern hat Lernwerkzeuge; die Tauri-Version noch nicht.
@@ -95,7 +99,7 @@ James merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Persone
 ### Antworten, Stopp und Gesprächsverlauf
 
 - **Stopp:** Während James nachdenkt, ersetzt „Stopp“ die Schaltfläche „Senden“. Ein wartender Modellaufruf endet sofort, offene Freigaben gelten als abgelehnt. Ein Werkzeug, das bereits läuft, wird nicht unterbrochen; sein Ergebnis bleibt im Verlauf, damit der Status einer Aktion bekannt ist.
-- **Bedienung:** Fragen lassen sich tippen oder sprechen. Das Eingabefeld unter dem Fenster sendet mit Enter (Umschalt+Enter für eine neue Zeile); Pfeil hoch/runter blättert durch frühere Fragen, Strg+K fokussiert das Feld. Ein Klick auf den Orb oder die Leertaste startet oder beendet die Aufnahme. Esc verwirft die Aufnahme oder stoppt die laufende Antwort und das Vorlesen. Strg+N beginnt ein neues Gespräch, Strg+, öffnet die Einstellungen. Für die Spracheingabe braucht es ein aktiviertes Mikrofon, einen OpenAI-API-Schlüssel nur für die Erkennung bei OpenAI; Tippen funktioniert ohne beides.
+- **Bedienung:** Fragen lassen sich sprechen oder tippen. „Tippen“ im Dock oder Strg+K öffnet das Eingabefeld; Enter sendet, Umschalt+Enter macht eine neue Zeile, Pfeil hoch/runter blättert durch frühere Fragen, Esc schließt das Feld. Ein Klick auf den Orb oder die Leertaste startet oder beendet die Aufnahme. Esc verwirft die Aufnahme oder stoppt die laufende Antwort und das Vorlesen. Strg+N beginnt ein neues Gespräch, Strg+, öffnet die Einstellungen. Für die Spracheingabe braucht es ein aktiviertes Mikrofon, einen OpenAI-API-Schlüssel nur für die Erkennung bei OpenAI; Tippen funktioniert ohne beides.
 - **Bildtext:** „Bildtext einfügen“ erkennt Text aus einem PNG oder JPEG (bis 8 MiB) lokal auf dem Rechner und fügt ihn ins Eingabefeld ein. Der erkannte Text sollte vor dem Senden geprüft werden.
 - **Code:** Code-Blöcke in Antworten haben einen eigenen „Kopieren“-Knopf. Während James vorliest, stoppt 🔇 in der Titelleiste die Stimme.
 - **Mitlesen:** Wer im Gespräch nach oben scrollt, bleibt dort, auch wenn die Antwort weiterwächst. „↓ Neueste“ springt zurück ans Ende.

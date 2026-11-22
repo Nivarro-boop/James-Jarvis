@@ -428,7 +428,7 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
       if (wparam == kHotkeyId) show_window();
       return 0;
     case WM_APP_TRAY:
-      if (LOWORD(lparam) == WM_LBUTTONUP || LOWORD(lparam) == WM_LBUTTONDBLCLK) show_window();
+      if (LOWORD(lparam) == WM_LBUTTONUP || LOWORD(lparam) == WM_LBUTTONDBLCLK || LOWORD(lparam) == NIN_BALLOONUSERCLICK) show_window();
       else if (LOWORD(lparam) == WM_RBUTTONUP) tray_menu();
       return 0;
     case WM_CLOSE:
@@ -490,6 +490,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR command_line, int show
       if (!request.second.empty()) throw james::Error(request.second);
     };
     desktop.set_autostart = set_autostart;
+    // Sprechblase am Symbol im Infobereich; Windows zeigt sie als Benachrichtigung, auch bei verborgenem Fenster.
+    desktop.notify = [](const std::string& title, const std::string& text) {
+      NOTIFYICONDATAW note = g_tray;
+      note.uFlags = NIF_INFO;
+      note.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+      wcsncpy_s(note.szInfoTitle, james::widen(title).c_str(), _TRUNCATE);
+      wcsncpy_s(note.szInfo, james::widen(text).c_str(), _TRUNCATE);
+      Shell_NotifyIconW(NIM_MODIFY, &note);
+    };
     g_app = std::make_unique<james::App>(james::config_dir(), [](const json& event) { post_json({{"event", "jarvis"}, {"payload", event}}); },
                                          desktop);
   } catch (const std::exception& error) {

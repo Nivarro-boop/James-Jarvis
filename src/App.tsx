@@ -11,12 +11,13 @@ import { Settings, type SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { PanelHost } from "./panels/PanelHost";
+import { ReminderAlerts } from "./panels/Reminders";
 import { readAnswer, stopReading, useStore } from "./store";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
 
-import { AudioLines, Brain, CalendarDays, Check, CircleHelp, CloudSun, Copy, Ellipsis, GraduationCap, ImagePlus, ListChecks, Mic, Minus, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Brain, CalendarDays, Check, CircleHelp, CloudSun, Copy, Ellipsis, GraduationCap, ImagePlus, Keyboard, ListChecks, Mic, Minus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -313,7 +314,60 @@ function ImageText({ disabled }: { disabled: boolean }) {
   </div>;
 }
 
+/** Tippen statt Sprechen: klappt im Dock auf (Strg+K), Enter sendet, Umschalt+Enter macht eine neue Zeile. */
+function TypeBar({ disabled, onClose }: { disabled: boolean; onClose: () => void }) {
+  const [text, setText] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const history = useRef<string[]>([]);
+  const position = useRef(-1);
+  useEffect(() => { field.current?.focus(); }, []);
+  useEffect(() => {
+    const focus = () => field.current?.focus();
+    window.addEventListener("james:type", focus);
+    return () => window.removeEventListener("james:type", focus);
+  }, []);
+  // Höhe folgt dem Text, höchstens sechs Zeilen.
+  useEffect(() => {
+    const el = field.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
+  }, [text]);
+  const submit = async () => {
+    const value = text.trim();
+    if (!value || disabled) return;
+    try {
+      await useStore.getState().send(value);
+      history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
+      position.current = -1;
+      setText("");
+    } catch { /* Fehlermeldung zeigt der Store */ }
+  };
+  return <form className="type-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder="Schreib James … (Enter sendet)" aria-label="Nachricht an James"
+      onChange={event => setText(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
+        else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+        else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !text.includes("\n")) {
+          const next = position.current + (event.key === "ArrowUp" ? 1 : -1);
+          if (next < -1 || next >= history.current.length) return;
+          event.preventDefault();
+          position.current = next;
+          setText(next === -1 ? "" : history.current[next]);
+        }
+      }} />
+    <button type="submit" className="primary type-send" disabled={disabled || !text.trim()} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>
+  </form>;
+}
+
 function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive: (active: boolean) => void; suspended: boolean; onSetup: () => void }) {
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    const open = () => setTyping(true);
+    window.addEventListener("james:type", open);
+    return () => window.removeEventListener("james:type", open);
+  }, []);
   const [menu, setMenu] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const optionsOpen = menu || live;
@@ -334,6 +388,7 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
   }}>
     {download !== null && <p className="composer-note" role="status">Lokale Stimme wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
+    {typing && !live && <TypeBar disabled={busy || suspended || confirming} onClose={() => { setTyping(false); document.getElementById("speak-button")?.focus(); }} />}
     <div className="voice-toolbar">
       {live ? <span className="live-indicator"><AudioLines />James Live</span> : <>
         <button type="button" className={`primary voice-primary${action === "finish" ? " recording" : ""}`} id="speak-button"
@@ -342,6 +397,8 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
         </button>
         {!waiting && <kbd aria-hidden="true">Leertaste</kbd>}
       </>}
+      {!live && <button type="button" className="voice-type" aria-pressed={typing} title="Tippen (Strg+K)" aria-label="Tippen"
+        onClick={() => setTyping(open => !open)}><Keyboard /><span>Tippen</span></button>}
       <button ref={menuButton} type="button" className="voice-menu" aria-controls="voice-options" aria-expanded={optionsOpen}
         aria-label="Sprachoptionen" title="Sprachoptionen" disabled={live} onClick={() => setMenu(open => !open)}>
         <Ellipsis /><span>Sprachoptionen</span>
@@ -391,7 +448,7 @@ export function App() {
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings("general"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setShowHistory(true); }
-      else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); document.getElementById("speak-button")?.focus(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); window.dispatchEvent(new Event("james:type")); }
       else if (e.key === " " && !e.ctrlKey && !e.altKey && !e.metaKey && !(e.target as HTMLElement).closest('button, input, textarea, select, a, summary, [role=button], [contenteditable=true], [tabindex="0"]')) {
         e.preventDefault();
         if (!e.repeat) activateVoice(openVoiceSettings);
@@ -449,6 +506,7 @@ export function App() {
       </div>
       {confirm && <Confirmation key={confirm.id} request={confirm} />}
       <ErrorToast />
+      <ReminderAlerts />
       {ready && (showSettings || !settings.setup_done) && <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setShowSettings(false)} onSaved={next => { updateSettings(next); setShowSettings(false); }} />}
       {ready && showHistory && <History onClose={() => setShowHistory(false)} />}
     </div>

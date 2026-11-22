@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <thread>
 
 #include "business.hpp"
@@ -199,7 +200,30 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
   usage_->db = db_.get();
   usage_->emit = emit_;
   research_worker_ = std::jthread([this](std::stop_token stop) { research_loop(stop); });
+  reminder_worker_ = std::jthread([this](std::stop_token stop) { reminder_loop(stop); });
   if (!settings_["connectors"].empty()) refresh_connectors_later(settings_["connectors"]);
+}
+
+void App::reminder_loop(std::stop_token stop) {
+  using namespace std::chrono;
+  std::mutex mutex;
+  std::condition_variable_any wake;
+  while (!stop.stop_requested()) {
+    try {
+      auto now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+      for (auto& [id, text, due] : db_->take_due_reminders(now)) {
+        // Wer James länger nicht offen hatte, erfährt, dass die Erinnerung verspätet kommt.
+        bool late = now - due > 120;
+        auto when = reminder_time_text(due);
+        emit_({{"type", "reminder"}, {"id", id}, {"text", text}, {"due", due}, {"late", late}});
+        desktop_.notify(late ? "Verpasste Erinnerung (" + when + ")" : "Erinnerung", text);
+      }
+    } catch (const std::exception&) {
+      // Datenbank kurz belegt: beim nächsten Durchlauf erneut.
+    }
+    std::unique_lock lock(mutex);
+    wake.wait_for(lock, stop, seconds(5), [] { return false; });
+  }
 }
 
 void App::research_loop(std::stop_token stop) {
@@ -555,6 +579,8 @@ json App::invoke(const std::string& command, const json& args) {
     return deleted;
   }
   if (command == "list_memory") return db_->memory_entries();
+  if (command == "list_reminders") return db_->list_reminders();
+  if (command == "cancel_reminder") return db_->cancel_reminder(arg_id(args));
   if (command == "flashcards_session" || command == "flashcards_grade") {
     // Das Lernkarten-Panel fragt direkt ab, ohne Modell; dieselben Rechte wie die Werkzeuge.
     if (!tool_allowed(settings()["tool_permissions"], "flashcards_review"))

@@ -32,7 +32,8 @@ bool tool_allowed(const json& p, const std::string& tool) {
                                          "open_link",   "web_search", "read_webpage"};
   static const std::set<std::string> notes{"add_note",         "list_notes",        "add_task_list",    "add_task",
                                            "list_tasks",       "complete_task",     "flashcards_add",   "flashcards_review",
-                                           "flashcards_grade", "flashcards_delete_deck"};
+                                           "flashcards_grade", "flashcards_delete_deck", "set_reminder", "list_reminders",
+                                           "cancel_reminder"};
   // Quiz und Lern-Timer zeigen nur an, was das Modell schickt; sie lesen und speichern nichts.
   // Ebenso reines Rechnen ohne Daten des Nutzers. Hilfsagenten prüfen jedes ihrer Werkzeuge selbst.
   static const std::set<std::string> always{"clock",     "calc",        "quiz",        "study_timer", "unit_convert",

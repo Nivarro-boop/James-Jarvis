@@ -52,6 +52,8 @@ interface Backend {
   /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht; nur im C++-Kern und in der Demo. */
   flashcardsSession(deck?: string): Promise<FlashcardSession>;
   flashcardsGrade(id: number, grade: Grade): Promise<{ card: Flashcard; stats: StudyStats }>;
+  listReminders(): Promise<{ id: number; text: string; due: number }[]>;
+  cancelReminder(id: number): Promise<boolean>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
   listConversations(): Promise<ConversationInfo[]>;
@@ -153,6 +155,8 @@ async function realBackend(): Promise<Backend> {
     voiceServerSpeak: (text, gender) => invoke("voice_server_speak", { text, gender: gender ?? null }),
     flashcardsSession: (deck) => invoke("flashcards_session", { deck: deck ?? "" }),
     flashcardsGrade: (id, grade) => invoke("flashcards_grade", { id, grade }),
+    listReminders: () => invoke("list_reminders"),
+    cancelReminder: (id) => invoke("cancel_reminder", { id }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
     listConversations: () => invoke("list_conversations"),
@@ -277,6 +281,20 @@ function mockBackend(): Backend {
     const due = cards.filter(c => c.due <= today() && (!deck || c.deck === deck)).sort((a, b) => a.due - b.due || a.id - b.id);
     return { deck, cards: due.slice(0, 30).map(cardView), stats: studyStats() };
   };
+  // Erinnerungen der Demo: wie im C++-Kern, nur mit Zeitgebern in diesem Fenster.
+  let reminderId = 0;
+  let reminders: { id: number; text: string; due: number }[] = [];
+  const reminderTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const addReminder = (text: string, seconds: number) => {
+    const reminder = { id: ++reminderId, text, due: Math.floor(Date.now() / 1000) + seconds };
+    reminders = [...reminders, reminder].sort((a, b) => a.due - b.due);
+    reminderTimers.set(reminder.id, setTimeout(() => {
+      reminders = reminders.filter(r => r.id !== reminder.id);
+      reminderTimers.delete(reminder.id);
+      emit({ type: "reminder", id: reminder.id, text, due: reminder.due, late: false });
+    }, seconds * 1000));
+    return reminder;
+  };
   let asked = "";
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
@@ -349,6 +367,14 @@ function mockBackend(): Backend {
       publish();
       emit({ type: "activity", id: "a" + id, tool: "delegate_tasks", label: "3 Hilfsagenten starten", status: "done", detail: "3 Ergebnisse" });
       if (!cancelled) await answer(id, "Drei Hilfsagenten haben gleichzeitig recherchiert:\n\n- **Laptop A** hält länger (14 h) und ist leichter (1,2 kg), kostet aber 150 € mehr.\n- **Laptop B** ist günstiger (999 €), schafft rund 11 h.\n\nFür unterwegs würde ich A nehmen.");
+    } else if (/erinner/i.test(text)) {
+      const what = text.replace(/^.*?erinner\w*( mich)?( in \d+ \w+)?( an| daran,?)?\s*/i, "").replace(/[.!?]$/, "") || "Tee ist fertig";
+      const minutes = Number(text.match(/(\d+)\s*min/i)?.[1] ?? 0);
+      // In der Demo kommt die Erinnerung nach 15 Sekunden, damit man sie gleich sieht.
+      addReminder(what, minutes ? Math.min(minutes * 60, 15) : 15);
+      emit({ type: "activity", id: "a" + id, tool: "set_reminder", label: `Erinnerung: ${what}`, status: "done", detail: null });
+      emit({ type: "panel", id: "p" + id, kind: "reminders", title: "Erinnerungen", data: { reminders, now: Math.floor(Date.now() / 1000) } });
+      if (!cancelled) await answer(id, `Mach ich. In der Demo erinnere ich dich in **15 Sekunden** an „${what}“ – mit Ton, Ansage und Windows-Benachrichtigung in der Desktop-App.`);
     } else if (/nachrichten|news|schlagzeil/i.test(text)) {
       emit({ type: "activity", id: "a" + id, tool: "news_headlines", label: "Nachrichten", status: "done", detail: "3 Schlagzeilen" });
       emit({ type: "panel", id: "p" + id, kind: "web_results", title: "Nachrichten", data: { query: "Tagesschau", hits: [
@@ -508,7 +534,7 @@ function mockBackend(): Backend {
       await pause(8000);
       if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Vergleiche zwei Laptops parallel*, *Nachrichten*, *26,2 Meilen in km*, *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Erinner mich an Tee*, *Vergleiche zwei Laptops parallel*, *Nachrichten*, *26,2 Meilen in km*, *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
   };
   return {
@@ -581,6 +607,15 @@ function mockBackend(): Backend {
       const row = studyDays.get(now) ?? { reviews: 0, correct: 0 };
       studyDays.set(now, { reviews: row.reviews + 1, correct: row.correct + (grade === "again" ? 0 : 1) });
       return { card: { ...cardView(card), next: duePhrase(next.due - now) }, stats: studyStats() };
+    },
+    listReminders: async () => reminders,
+    cancelReminder: async (id) => {
+      const timer = reminderTimers.get(id);
+      if (timer) clearTimeout(timer);
+      reminderTimers.delete(id);
+      const before = reminders.length;
+      reminders = reminders.filter(r => r.id !== id);
+      return reminders.length < before;
     },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
