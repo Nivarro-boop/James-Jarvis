@@ -147,6 +147,9 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
   if (model_ == "gpt-6-luna" || model_ == "gpt-6-sol" || !local_.empty()) request["reasoning_effort"] = "none";
   // Lokale Server nennen damit am Ende des Datenstroms die verbrauchten Tokens.
   if (!local_.empty()) request["stream_options"] = {{"include_usage", true}};
+  // OpenAI legt gleiche Anfänge (Werkzeuge, Systemprompt) zwischen; der Schlüssel bündelt James' Anfragen dafür.
+  // Zwischengespeicherte Eingabe-Tokens kosten nur einen Bruchteil.
+  else request["prompt_cache_key"] = "james-agent";
   if (!turn.tools.empty()) {
     json tools = json::array();
     for (auto& t : turn.tools)
@@ -324,10 +327,28 @@ static json anthropic_messages(const std::vector<Msg>& history) {
   return out;
 }
 
-void AnthropicProvider::run(const Turn& turn, const Sink& sink) {
+json anthropic_request(const std::string& model, const Turn& turn) {
+  // Zwischenspeicher (Prompt-Caching): Werkzeuge und Systemprompt ändern sich innerhalb eines Tages nicht, der Verlauf
+  // wächst nur hinten an. Zwei Marken lassen Anthropic beides wiederverwenden; gelesene Tokens kosten dann ein Zehntel.
+  json ephemeral = {{"type", "ephemeral"}};
   json tools = json::array();
   for (auto& t : turn.tools) tools.push_back({{"name", t.name}, {"description", t.description}, {"input_schema", t.parameters}});
-  json request = {{"model", model_}, {"max_tokens", 4096}, {"system", turn.system}, {"messages", anthropic_messages(turn.messages)}, {"tools", tools}};
+  json system = json::array();
+  if (!turn.system.empty()) system.push_back({{"type", "text"}, {"text", turn.system}, {"cache_control", ephemeral}});
+  else if (!tools.empty()) tools.back()["cache_control"] = ephemeral;
+  auto messages = anthropic_messages(turn.messages);
+  if (!messages.empty()) {
+    auto& content = messages.back()["content"];
+    if (content.is_string()) content = json::array({{{"type", "text"}, {"text", content.get<std::string>()}}});
+    if (content.is_array() && !content.empty()) content.back()["cache_control"] = ephemeral;
+  }
+  json request = {{"model", model}, {"max_tokens", 4096}, {"messages", messages}, {"tools", tools}};
+  if (!system.empty()) request["system"] = system;
+  return request;
+}
+
+void AnthropicProvider::run(const Turn& turn, const Sink& sink) {
+  auto request = anthropic_request(model_, turn);
   auto response = http({.method = "POST",
                         .url = "https://api.anthropic.com/v1/messages",
                         .headers = {{"Content-Type", "application/json"}, {"x-api-key", key_}, {"anthropic-version", "2023-06-01"}},

@@ -1184,6 +1184,142 @@ static void test_learning() {
   CHECK(throws([&] { app.invoke("flashcards_grade", {{"id", 1}, {"grade", "toll"}}); }));
 }
 
+static void test_agents() {
+  auto registry = Registry::standard();
+  Db db;
+  Secrets secrets;
+  Confirmer yes = [](const std::string&, const std::string&) { return true; };
+
+  // Mehrere Werkzeuge in einer Antwort: alle laufen, Ergebnisse in Aufrufreihenfolge.
+  {
+    ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+    auto provider = std::make_shared<FakeProvider>();
+    provider->body = [](const Turn& turn, const Sink& sink) {
+      if (turn.messages.back().role == "tool") {
+        sink(text("Fertig."));
+      } else {
+        sink(call("p1", "calc", {{"expr", "2+2"}}));
+        sink(call("p2", "clock"));
+        sink(call("p3", "calc", {{"expr", "3*3"}}));
+      }
+      sink(done());
+    };
+    Log log;
+    std::vector<Msg> history{Msg::user("Rechne")};
+    run_turn(provider, registry, ctx, log.emitter(), yes, "", history, 1);
+    CHECK(history.size() == 6 && history[2].tool_call_id == "p1" && history[3].tool_call_id == "p2" && history[4].tool_call_id == "p3");
+    CHECK(history[2].content == "2+2 = 4" && history[4].content == "3*3 = 9" && history.back().content == "Fertig.");
+  }
+
+  // Hilfsagenten: laufen gleichzeitig, sehen delegate_tasks nicht, liefern Ergebnisse und ein Live-Panel.
+  {
+    std::atomic<int> saw_delegate{0};
+    auto provider = std::make_shared<FakeProvider>();
+    provider->body = [&](const Turn& turn, const Sink& sink) {
+      if (turn.system == "SUB") {
+        for (auto& spec : turn.tools) saw_delegate += spec.name == kDelegateTool;
+        bool used_tool = turn.messages.back().role == "tool";
+        if (!used_tool) {
+          sink(call("s-" + uuid4(), "calc", {{"expr", "1+1"}}));
+        } else {
+          std::this_thread::sleep_for(std::chrono::milliseconds(300));
+          auto& task = turn.messages.front().content;
+          sink(text("Ergebnis zu " + task.substr(task.find(' ') + 1, task.find('\n') - task.find(' ') - 1)));
+        }
+      } else if (turn.messages.back().role == "tool") {
+        sink(text("Zusammenfassung"));
+      } else {
+        sink(call("d1", kDelegateTool,
+                  {{"tasks", {{{"title", "Wien"}, {"instructions", "Recherchiere Wien"}},
+                              {{"title", "Graz"}, {"instructions", "Recherchiere Graz"}},
+                              {{"title", "Linz"}, {"instructions", "Recherchiere Linz"}}}}}));
+      }
+      sink(done());
+    };
+    Log log;
+    ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+    ctx.delegate = [&, base = ctx](const std::vector<SubTask>& tasks) {
+      return run_subagents(provider, registry, base, log.emitter(), yes, "SUB", tasks);
+    };
+    std::vector<Msg> history{Msg::user("Vergleiche drei Städte")};
+    auto start = std::chrono::steady_clock::now();
+    run_turn(provider, registry, ctx, log.emitter(), yes, "MAIN", history, 1);
+    auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < std::chrono::milliseconds(800));  // drei × 300 ms nacheinander wären 900 ms
+    CHECK(saw_delegate == 0 && history.back().content == "Zusammenfassung");
+    auto& result = history[2].content;
+    CHECK(result.find("## 1. Wien\nErgebnis zu Wien") != std::string::npos && result.find("## 3. Linz\nErgebnis zu Linz") != std::string::npos);
+    bool live = false, finished = false, sub_activity = false;
+    for (auto& e : log.events) {
+      if (e["type"] == "panel" && e["kind"] == "agents") {
+        live = live || e["data"]["tasks"][0]["status"] == "running";
+        finished = finished || (e["data"]["tasks"].size() == 3 && std::ranges::all_of(e["data"]["tasks"], [](const json& t) {
+                                  return t["status"] == "done" && !t["steps"].empty();
+                                }));
+      }
+      if (e["type"] == "activity" && e["label"].get<std::string>().starts_with("Teilaufgabe 2: ")) sub_activity = true;
+    }
+    CHECK(live && finished && sub_activity && !log.has("assistant_delta", "text", "Ergebnis zu Wien"));
+
+    // Ein Hilfsagent kann delegate_tasks auch nicht direkt aufrufen.
+    auto sneaky = std::make_shared<FakeProvider>();
+    sneaky->body = [](const Turn& turn, const Sink& sink) {
+      if (turn.messages.back().role == "tool") sink(text(turn.messages.back().content));
+      else sink(call("x1", kDelegateTool, {{"tasks", json::array({{{"title", "a"}, {"instructions", "b"}}})}}));
+      sink(done());
+    };
+    auto results = run_subagents(sneaky, registry, ctx, log.emitter(), yes, "SUB", {{"a", "b"}});
+    CHECK(results.size() == 1 && results[0].text == "Unbekanntes Tool: delegate_tasks");
+  }
+
+  // Kosten: alte Werkzeugergebnisse kürzen, Anthropic-Anfrage mit Cache-Marken.
+  std::vector<Msg> long_history{Msg::user("a"), Msg::tool_result("t", std::string(5000, 'x')), Msg::tool_result("u", "kurz")};
+  compact_tool_results(long_history, kOldToolResultBytes);
+  CHECK(long_history[1].content.size() < kOldToolResultBytes + 40 && long_history[1].content.ends_with("[Ergebnis gekürzt]"));
+  auto again = long_history[1].content;
+  compact_tool_results(long_history, kOldToolResultBytes);
+  CHECK(long_history[1].content == again && long_history[2].content == "kurz");
+  std::vector<Msg> messages{Msg::user("Hallo")};
+  std::vector<ToolSpec> specs{{"clock", "Uhr", {{"type", "object"}, {"properties", json::object()}}}};
+  auto request = anthropic_request("claude-test", {"System", messages, specs});
+  CHECK(request["system"][0]["cache_control"]["type"] == "ephemeral" && request["system"][0]["text"] == "System");
+  CHECK(request["messages"][0]["content"][0]["text"] == "Hallo" && request["messages"][0]["content"][0]["cache_control"]["type"] == "ephemeral");
+  CHECK(!anthropic_request("m", {"", messages, specs}).contains("system") &&
+        anthropic_request("m", {"", messages, specs})["tools"][0].contains("cache_control"));
+
+  // Neue Werkzeuge.
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  auto run = [&](const char* name, const json& args) {
+    auto tool = registry.get(name);
+    validate_arguments(args, tool->parameters);
+    return tool->run(args, ctx);
+  };
+  CHECK(run("unit_convert", {{"value", 1}, {"from", "mi"}, {"to", "km"}}).summary == "1 mi = 1,6093 km" ||
+        run("unit_convert", {{"value", 1}, {"from", "mi"}, {"to", "km"}}).summary == "1 mi = 1.6093 km");
+  CHECK(run("unit_convert", {{"value", 100}, {"from", "°C"}, {"to", "fahrenheit"}}).summary.find("= 212") != std::string::npos);
+  CHECK(throws([&] { run("unit_convert", {{"value", 1}, {"from", "kg"}, {"to", "km"}}); }));
+  CHECK(throws([&] { run("unit_convert", {{"value", -300}, {"from", "c"}, {"to", "k"}}); }));
+  CHECK(run("date_calc", {{"action", "between"}, {"date", "2026-11-22"}, {"date2", "2026-12-24"}}).summary.find("32 Tage") != std::string::npos);
+  CHECK(run("date_calc", {{"action", "add"}, {"date", "2026-12-30"}, {"days", 3}}).summary.find("Samstag, 02.01.2027") != std::string::npos);
+  CHECK(run("date_calc", {{"action", "weekday"}, {"date", "2026-11-22"}}).summary == "Der 22.11.2026 ist ein Sonntag.");
+  auto pick = run("random_pick", {{"action", "choice"}, {"options", {"Pizza", "Sushi"}}}).summary;
+  CHECK(pick == "Gewählt: Pizza." || pick == "Gewählt: Sushi.");
+  auto dice = run("random_pick", {{"action", "dice"}}).summary;
+  CHECK(dice.starts_with("Gewürfelt: ") && dice[dice.size() - 2] >= '1' && dice[dice.size() - 2] <= '6');
+  auto timer = run("set_timer", {{"minutes", 1}, {"label", "Tee"}});
+  CHECK(timer.summary == "Timer läuft: 1 Minute für „Tee“." && timer.panel && timer.panel->data["mode"] == "timer");
+  CHECK(throws([&] { run("read_text_file", {{"path", "C:\\Windows\\win.ini"}}); }));
+  CHECK(throws([&] { run("open_file", {{"path", "C:\\Windows\\notepad.exe"}}); }));
+  CHECK(registry.get("clipboard_read")->confirm && registry.get("find_files")->confirm && registry.get("open_file")->confirm &&
+        !registry.get(kDelegateTool)->confirm);
+  json no_pc = default_permissions();
+  no_pc["pc"] = false;
+  no_pc["web"] = false;
+  CHECK(!tool_allowed(no_pc, "clipboard_read") && !tool_allowed(no_pc, "find_files") && !tool_allowed(no_pc, "news_headlines") &&
+        tool_allowed(no_pc, "unit_convert") && tool_allowed(no_pc, kDelegateTool));
+  CHECK(subagent_prompt_text("22.11.2026").find("Heute ist der 22.11.2026.") != std::string::npos);
+}
+
 static void test_app() {
   // Der Prompt enthält das Datum, aber keine Uhrzeit: Lokale Modelle behalten so ihren Zwischenspeicher.
   auto prompt = system_prompt_text("Anna", "22.11.2026");
@@ -1224,6 +1360,12 @@ static void test_live() {
   CHECK(redirected.summary.find("wikipedia.org/wiki/") != std::string::npos);
   CHECK(registry.get("search_web")->run({{"query", "Donau"}}, ctx).summary.find("curid=") != std::string::npos);
   CHECK(registry.get("read_wikipedia")->run({{"title", "Wien"}}, ctx).summary.find("Wien") != std::string::npos);
+  auto money = registry.get("currency_convert")->run({{"amount", 10}, {"from", "eur"}, {"to", "USD"}}, ctx);
+  std::printf("%s\n", money.summary.c_str());
+  CHECK(money.summary.starts_with("10.00 EUR = ") && money.summary.find("EZB-Referenzkurs") != std::string::npos);
+  auto news = registry.get("news_headlines")->run({{"count", 3}}, ctx);
+  CHECK(news.panel && news.panel->data["hits"].size() == 3);
+  std::printf("%s\n", news.summary.substr(0, 300).c_str());
 }
 
 /// Handprüfung mit echtem Ollama: `james_tests.exe --live-usage qwen3.5:4b`.
@@ -1283,6 +1425,7 @@ int main(int argc, char** argv) {
   test_mcp();
   test_speech_and_ocr();
   test_learning();
+  test_agents();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

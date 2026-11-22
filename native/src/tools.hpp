@@ -33,6 +33,10 @@ struct ToolCtx {
   std::string city;
   json permissions;
   std::string provider_name;
+  /// 0 = Hauptagent, ab 1 = Hilfsagent (darf keine weiteren starten).
+  int depth = 0;
+  /// Startet Hilfsagenten für Teilaufgaben; nur im Hauptagenten gesetzt.
+  std::function<std::vector<SubResult>(const std::vector<SubTask>&)> delegate;
 };
 
 struct Tool {

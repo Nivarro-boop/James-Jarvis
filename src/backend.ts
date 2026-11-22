@@ -319,6 +319,48 @@ function mockBackend(): Backend {
         emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: status });
         if (!cancelled) await answer(id, "Die Browservorschau zeigt dein Zeitbudget im Auftragsfenster. Die Desktop-App führt die Live-Suche aus.");
       } catch (e) { if (!cancelled) await answer(id, e instanceof Error ? e.message : String(e)); }
+    } else if (/vergleich|parallel|hilfsagent|subagent|gleichzeitig/i.test(text)) {
+      // Wie im C++-Kern: drei Hilfsagenten arbeiten gleichzeitig, das Panel zeigt ihren Stand live.
+      const plan = [
+        { title: "Laptop A: Akku und Gewicht", steps: ["Websuche: Laptop A Test Akkulaufzeit", "Wikipedia: Laptop A"], result: "**Laptop A** hält im Test rund 14 Stunden durch und wiegt 1,2 kg. Quelle: [notebookcheck.com](https://www.notebookcheck.com/)" },
+        { title: "Laptop B: Akku und Gewicht", steps: ["Websuche: Laptop B Akkulaufzeit", "Umrechnen: lb → kg"], result: "**Laptop B** schafft etwa 11 Stunden, wiegt 3,1 lb (1,4 kg). Quelle: [computerbase.de](https://www.computerbase.de/)" },
+        { title: "Preise vergleichen", steps: ["Websuche: Laptop A Preis", "Websuche: Laptop B Preis", "Wechselkurs: USD → EUR"], result: "A kostet ab **1.149 €**, B ab **999 €** (umgerechnet aus 1.099 USD)." },
+      ];
+      const tasks = plan.map(p => ({ title: p.title, status: "running", steps: [] as { id: string; label: string; status: string }[], result: "" }));
+      const panelId = "agents-" + id;
+      const publish = () => emit({ type: "panel", id: panelId, kind: "agents", title: "Hilfsagenten", data: { tasks: tasks.map(t => ({ ...t, steps: [...t.steps] })) } });
+      emit({ type: "activity", id: "a" + id, tool: "delegate_tasks", label: "3 Hilfsagenten starten", status: "running", detail: null });
+      publish();
+      for (let tick = 0; tick < 4; tick++) {
+        if (!await pause(650)) return;
+        plan.forEach((p, i) => {
+          if (tick < p.steps.length) {
+            const step = { id: `${i}-${tick}`, label: p.steps[tick], status: "done" };
+            tasks[i].steps.push(step);
+            emit({ type: "activity", id: `sub${i}-${id}-${tick}`, tool: "web_search", label: `Teilaufgabe ${i + 1}: ${step.label}`, status: "done", detail: null });
+          } else if (tasks[i].status === "running") {
+            tasks[i].status = "done";
+            tasks[i].result = p.result;
+          }
+        });
+        publish();
+      }
+      tasks.forEach((t, i) => { t.status = "done"; t.result = plan[i].result; });
+      publish();
+      emit({ type: "activity", id: "a" + id, tool: "delegate_tasks", label: "3 Hilfsagenten starten", status: "done", detail: "3 Ergebnisse" });
+      if (!cancelled) await answer(id, "Drei Hilfsagenten haben gleichzeitig recherchiert:\n\n- **Laptop A** hält länger (14 h) und ist leichter (1,2 kg), kostet aber 150 € mehr.\n- **Laptop B** ist günstiger (999 €), schafft rund 11 h.\n\nFür unterwegs würde ich A nehmen.");
+    } else if (/nachrichten|news|schlagzeil/i.test(text)) {
+      emit({ type: "activity", id: "a" + id, tool: "news_headlines", label: "Nachrichten", status: "done", detail: "3 Schlagzeilen" });
+      emit({ type: "panel", id: "p" + id, kind: "web_results", title: "Nachrichten", data: { query: "Tagesschau", hits: [
+        { title: "Wetter: Erster Schnee in den Alpen", url: "https://www.tagesschau.de/", snippet: "In höheren Lagen fallen bis zu 30 Zentimeter Neuschnee." },
+        { title: "Wirtschaft: Inflation sinkt weiter", url: "https://www.tagesschau.de/wirtschaft/", snippet: "Die Teuerung liegt im November bei 2,1 Prozent." },
+        { title: "Sport: Pokal-Überraschung in Wien", url: "https://www.tagesschau.de/sport/", snippet: "Der Zweitligist setzt sich im Elfmeterschießen durch." },
+      ] } });
+      if (!cancelled) await answer(id, "Drei aktuelle Schlagzeilen stehen rechts. In der Demo sind sie erfunden; die Desktop-App holt sie live von der Tagesschau.");
+    } else if (/umrechn|meilen|in km|fahrenheit|in euro|in dollar/i.test(text)) {
+      emit({ type: "activity", id: "a" + id, tool: "unit_convert", label: "Umrechnen: mi → km", status: "done", detail: "26,2 mi = 42,1648 km" });
+      emit({ type: "panel", id: "p" + id, kind: "calc", title: "Umrechnen", data: { expr: "26,2 mi", result: "42,1648 km" } });
+      if (!cancelled) await answer(id, "Ein Marathon, 26,2 Meilen, sind **42,2 Kilometer**.");
     } else if (/\d+ von \d+ richtig/.test(text)) {
       if (!cancelled) await answer(id, "Gut gemacht! Zu den Lücken:\n\n- **Wien** ist die Hauptstadt Österreichs; Salzburg ist Landeshauptstadt.\n- **Budapest** liegt an der Donau, Prag an der Moldau.\n\nSoll ich daraus Lernkarten machen?");
     } else if (/quiz|teste mich|test mich/i.test(text)) {
@@ -466,7 +508,7 @@ function mockBackend(): Backend {
       await pause(8000);
       if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Vergleiche zwei Laptops parallel*, *Nachrichten*, *26,2 Meilen in km*, *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
   };
   return {

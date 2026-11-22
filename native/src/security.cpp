@@ -34,9 +34,15 @@ bool tool_allowed(const json& p, const std::string& tool) {
                                            "list_tasks",       "complete_task",     "flashcards_add",   "flashcards_review",
                                            "flashcards_grade", "flashcards_delete_deck"};
   // Quiz und Lern-Timer zeigen nur an, was das Modell schickt; sie lesen und speichern nichts.
-  if (tool == "clock" || tool == "calc" || tool == "quiz" || tool == "study_timer") return true;
+  // Ebenso reines Rechnen ohne Daten des Nutzers. Hilfsagenten prüfen jedes ihrer Werkzeuge selbst.
+  static const std::set<std::string> always{"clock",     "calc",        "quiz",        "study_timer", "unit_convert",
+                                            "date_calc", "random_pick", "set_timer",   "delegate_tasks"};
+  if (always.count(tool)) return true;
+  if (tool == "currency_convert" || tool == "news_headlines") return flag(p, "web");
+  static const std::set<std::string> pc{"system_info", "open_app",  "clipboard_read", "clipboard_write",
+                                        "find_files",  "read_text_file", "open_file", "lock_pc"};
+  if (pc.count(tool)) return flag(p, "pc");
   if (web.count(tool)) return flag(p, "web");
-  if (tool == "system_info" || tool == "open_app") return flag(p, "pc");
   if (tool == "music_search" || tool == "media_control") return flag(p, "music");
   if (notes.count(tool)) return flag(p, "notes");
   if (tool == "earning_research" || tool == "plan_paid_work" || tool == "add_income" || tool == "list_income")

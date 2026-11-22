@@ -66,6 +66,9 @@ class GeminiProvider : public Provider {
   std::string model_, key_;
 };
 
+/// Anfrage an die Anthropic-API mit Marken für das Prompt-Caching.
+json anthropic_request(const std::string& model, const Turn& turn);
+
 /// Entfernt den `<think>`-Teil, den manche lokalen Modelle vor die Antwort setzen.
 std::string strip_thinking(const std::string& text);
 

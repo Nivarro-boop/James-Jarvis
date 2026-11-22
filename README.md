@@ -16,7 +16,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri dev
 ```
 
-`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Frag meine Lernkarten ab“, „Mach mir Lernkarten“, „Quiz“, „Pomodoro“, „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
+`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Vergleiche zwei Laptops parallel“ (Hilfsagenten), „Nachrichten“, „26,2 Meilen in km“, „Frag meine Lernkarten ab“, „Mach mir Lernkarten“, „Quiz“, „Pomodoro“, „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
 
 ### C++-Kern (James.exe)
 
@@ -48,7 +48,7 @@ API-Schlüssel und OAuth-Tokens werden über Windows DPAPI für das Windows-Benu
 
 ## Werkzeuge und Grenzen
 
-Uhr, Wetter (Open-Meteo), Taschenrechner, Notizen, Aufgaben, Lernkarten, Quiz, Lern-Timer, einfache Einnahmen, PC-Status und eine Wikipedia-Suche mit Artikel-Einleitungen sind verfügbar. Eine allgemeine Websuche und YouTube-Music-Suche öffnen den Browser; deren Ergebnisse werden nicht automatisch ausgelesen. Das Öffnen erlaubter Windows-Systemprogramme und von Links benötigt eine Bestätigung. Google-Abrufe und -Mailversand, Terminerstellung und Einnahmeerfassung benötigen ebenfalls eine Bestätigung, die die geplanten Angaben zeigt. Die Kalenderfunktion verwaltet aktuell den primären Kalender und erstellt Termine ohne Einladungen; Gmail liefert für Suchergebnisse Metadaten und Vorschauen. Windows-Medientasten können Wiedergabe/Pause, Titelwechsel und Stopp auslösen; der Playerzustand wird dabei nicht ausgelesen. Ein allgemeiner Computer-Control-Agent ist noch nicht implementiert.
+Uhr, Wetter (Open-Meteo), Taschenrechner, Einheiten, Wechselkurse, Nachrichten, Notizen, Aufgaben, Lernkarten, Quiz, Lern-Timer, Timer, Zwischenablage, Dateisuche, einfache Einnahmen, PC-Status und eine Wikipedia-Suche mit Artikel-Einleitungen sind verfügbar. Eine allgemeine Websuche und YouTube-Music-Suche öffnen den Browser; deren Ergebnisse werden nicht automatisch ausgelesen. Das Öffnen erlaubter Windows-Systemprogramme und von Links benötigt eine Bestätigung. Google-Abrufe und -Mailversand, Terminerstellung und Einnahmeerfassung benötigen ebenfalls eine Bestätigung, die die geplanten Angaben zeigt. Die Kalenderfunktion verwaltet aktuell den primären Kalender und erstellt Termine ohne Einladungen; Gmail liefert für Suchergebnisse Metadaten und Vorschauen. Windows-Medientasten können Wiedergabe/Pause, Titelwechsel und Stopp auslösen; der Playerzustand wird dabei nicht ausgelesen. Ein allgemeiner Computer-Control-Agent ist noch nicht implementiert.
 
 Gespräche werden lokal gespeichert: 🕘 in der Titelleiste (Strg+H) zeigt die letzten bis zu 200 Gespräche zum Öffnen oder Löschen. Gespeichert werden die Fragen und die fertigen Antworten, keine Werkzeugdaten; ein geöffnetes Gespräch geht mit diesen Zeilen weiter und sendet sie an den dann gewählten KI-Anbieter. „Neues Gespräch“ beginnt einen neuen Eintrag. Das Speichern lässt sich unter Einstellungen → Datenschutz abschalten. Notizen, Aufgaben, Einnahmen, Gedächtnis und Gespräche liegen unverschlüsselt in der lokalen SQLite-Datenbank.
 
@@ -59,6 +59,25 @@ Gespräche werden lokal gespeichert: 🕘 in der Titelleiste (Strg+H) zeigt die 
 - **Google Aufgaben und Kontakte:** `tasks_list`, `tasks_add` (braucht die Schreibfreigabe) und `contacts_search`.
 - **Verbindung:** Die Google-Anmeldung fragt jetzt zusätzlich Drive (nur lesen), Aufgaben und Kontakte (nur lesen) an. Bereits verbundene Konten müssen einmal getrennt und neu verbunden werden; bis dahin melden die neuen Werkzeuge „Berechtigung nicht erteilt“. Im Google-Projekt müssen die Drive-, Tasks- und People-API aktiviert sein. Im Testmodus des Zustimmungsbildschirms ist keine Verifizierung nötig.
 - **Apple:** Apple-Dienste (iCloud, Kalender, Erinnerungen) sind nicht angebunden. Auf Windows gibt es keine Apple-Schnittstelle; iCloud ließe sich nur über CalDAV mit einem App-spezifischen Passwort einbinden.
+
+### Hilfsagenten und gleichzeitige Aufgaben
+
+Der C++-Kern arbeitet parallel; die Tauri-Version noch nicht.
+
+- **Mehrere Werkzeuge gleichzeitig:** Ruft das Modell in einer Antwort mehrere Werkzeuge auf, fragt James nötige Freigaben nacheinander ab und führt danach alle freigegebenen Werkzeuge gleichzeitig aus. Die Ergebnisse gehen in der ursprünglichen Reihenfolge an das Modell.
+- **Hilfsagenten:** Bei großen Aufträgen mit unabhängigen Teilen („Vergleiche diese drei Laptops“, „Recherchiere A, B und C“) verteilt James die Arbeit mit `delegate_tasks` auf bis zu fünf Hilfsagenten. Jeder bekommt eine eigene, vollständige Anweisung, einen kurzen eigenen Prompt ohne Gesprächsverlauf und dieselben Werkzeuge und Rechte. Hilfsagenten starten keine weiteren Hilfsagenten. Das Panel „Hilfsagenten“ zeigt jede Teilaufgabe live mit ihren letzten Schritten und dem Ergebnis; James fasst danach alles zusammen. Freigaben von Hilfsagenten erscheinen mit „Teilaufgabe N“ im Titel. „Stopp“ beendet auch die Hilfsagenten. Jeder Hilfsagent ist eine eigene Folge von Modellaufrufen beim gewählten Anbieter und kostet entsprechend; lokale Server (Ollama, LM Studio) arbeiten die Anfragen je nach Einstellung nacheinander ab.
+
+### Kosten sparen
+
+- **Prompt-Caching:** Der Systemprompt ändert sich nur einmal am Tag. Bei Anthropic markiert James Systemprompt und Verlauf für den Zwischenspeicher; wiederholt gelesene Tokens kosten dort etwa ein Zehntel. Bei OpenAI bündelt `prompt_cache_key` die Anfragen für den automatischen Zwischenspeicher. Lokale Modelle behalten ihren Zwischenspeicher ebenfalls.
+- **Ältere Werkzeugergebnisse:** Zu Beginn jeder neuen Frage kürzt James Werkzeugergebnisse früherer Fragen auf 1.500 Bytes. Lange Webseiten oder Dateien gehen dann nicht bei jeder weiteren Frage erneut mit.
+- **Hilfsagenten** sehen nur ihre Teilaufgabe, nicht das ganze Gespräch.
+
+### Weitere Werkzeuge
+
+- **Ohne Rückfrage:** Einheiten umrechnen (`unit_convert`: Länge, Masse, Volumen, Fläche, Tempo, Zeit, Daten, Energie, Leistung, Druck, Temperatur), mit Kalenderdaten rechnen (`date_calc`), Zufall (`random_pick`: Zahl, Würfel, Münze, Auswahl) und Countdown-Timer (`set_timer`). Mit Web & Wetter: Wechselkurse (`currency_convert`, EZB-Referenzkurse über frankfurter.dev) und Schlagzeilen der Tagesschau (`news_headlines`).
+- **Mit Rückfrage (Recht „PC“):** Zwischenablage lesen und schreiben, Dateien im Benutzerordner nach Namen suchen (`find_files`, vier Ebenen tief, ohne AppData und versteckte Ordner), Textdateien bis 200 KB lesen (`read_text_file`), Dokumente und Medien mit dem passenden Programm öffnen (`open_file`; keine Programme oder Skripte) und den Bildschirm sperren (`lock_pc`). Dateien außerhalb des Benutzerordners sind gesperrt. Gelesene Inhalte gehen an den KI-Anbieter.
+- **Musik:** `media_control` kann jetzt auch lauter, leiser und stumm schalten.
 
 ### Lernen
 

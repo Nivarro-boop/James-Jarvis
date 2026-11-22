@@ -59,7 +59,8 @@ export function StudyTimer({ initial }: { initial: any }) {
 
   const share = phase.kind === "done" ? 1 : 1 - phase.remaining / phase.length;
   const radius = 54, circumference = 2 * Math.PI * radius;
-  const label = phase.kind === "focus" ? "Fokus" : phase.kind === "break" ? "Pause" : "Geschafft";
+  const plain = initial?.mode === "timer";
+  const label = phase.kind === "focus" ? (plain ? "Läuft" : "Fokus") : phase.kind === "break" ? "Pause" : plain ? "Zeit ist um" : "Geschafft";
   return <div className={`study-timer timer-${phase.kind}${running ? "" : " paused"}`}>
     <div className="timer-ring">
       <svg viewBox="0 0 128 128" aria-hidden="true">
@@ -72,7 +73,7 @@ export function StudyTimer({ initial }: { initial: any }) {
       </div>
     </div>
     <p className="panel-note timer-meta">
-      {plan.rounds > 1 ? `Runde ${phase.round} von ${plan.rounds} · ` : ""}{plan.minutes} min Fokus{plan.rounds > 1 && plan.breakMinutes ? ` · ${plan.breakMinutes} min Pause` : ""}
+      {plain ? `${plan.minutes} min${initial?.label ? ` · ${initial.label}` : ""}` : <>{plan.rounds > 1 ? `Runde ${phase.round} von ${plan.rounds} · ` : ""}{plan.minutes} min Fokus{plan.rounds > 1 && plan.breakMinutes ? ` · ${plan.breakMinutes} min Pause` : ""}</>}
     </p>
     {plan.rounds > 1 && <div className="timer-rounds" aria-hidden="true">
       {Array.from({ length: plan.rounds }, (_, i) => <i key={i} className={i + 1 < phase.round || phase.kind === "done" ? "done" : i + 1 === phase.round ? "now" : ""} />)}

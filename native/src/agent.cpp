@@ -106,6 +106,11 @@ void trim_history(std::vector<Msg>& history, size_t max_bytes) {
   }
 }
 
+void compact_tool_results(std::vector<Msg>& history, size_t max_bytes) {
+  for (auto& m : history)
+    if (m.role == "tool" && m.content.size() > max_bytes + 40) m.content = clip(std::move(m.content), max_bytes);
+}
+
 std::string clip(std::string text, size_t max_bytes) {
   if (text.size() <= max_bytes) return text;
   size_t end = max_bytes;
@@ -224,6 +229,8 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
     std::vector<ToolCall> calls;
     std::optional<json> provider_data;
     auto specs = registry.specs_for(ctx.permissions);
+    // Hilfsagenten starten keine weiteren Hilfsagenten.
+    if (ctx.depth > 0) std::erase_if(specs, [](const ToolSpec& spec) { return spec.name == kDelegateTool; });
     for (int attempt = 0;; ++attempt) {
       try {
         Turn data{system, history, specs};
@@ -274,10 +281,20 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
       return;
     }
 
-    for (auto& call : calls) {
+    // Erst alles prüfen und freigeben lassen (Freigaben nacheinander), dann die freigegebenen
+    // Werkzeuge gleichzeitig ausführen. Die Ergebnisse landen in der Reihenfolge der Aufrufe im Verlauf.
+    std::vector<std::optional<std::string>> results(calls.size());
+    struct Ready {
+      size_t index;
+      std::shared_ptr<const Tool> tool;
+      std::string label;
+    };
+    std::vector<Ready> ready;
+    for (size_t index = 0; index < calls.size(); ++index) {
+      auto& call = calls[index];
       auto tool = registry.get(call.name);
-      if (!tool) {
-        history.push_back(Msg::tool_result(call.id, "Unbekanntes Tool: " + call.name));
+      if (!tool || (ctx.depth > 0 && call.name == kDelegateTool)) {
+        results[index] = "Unbekanntes Tool: " + call.name;
         continue;
       }
       try {
@@ -285,7 +302,7 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
         validate_arguments(call.arguments, tool->parameters);
       } catch (const std::exception& error) {
         emit(activity(call, call.name, "denied", std::string(error.what())));
-        history.push_back(Msg::tool_result(call.id, error.what()));
+        results[index] = error.what();
         continue;
       }
       auto label = utf8_prefix(tool->label(call.arguments), 180);
@@ -294,7 +311,7 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
       if (tool->confirm) {
         if (denied_tools.count(call.name)) {
           emit(activity(call, label, "denied", std::string("In diesem Nutzerauftrag bereits abgelehnt.")));
-          history.push_back(Msg::tool_result(call.id, "Freigabe bereits abgelehnt. Warte auf einen neuen Nutzerauftrag."));
+          results[index] = "Freigabe bereits abgelehnt. Warte auf einen neuen Nutzerauftrag.";
           continue;
         }
         std::string arguments = call.name == "add_task_list" ? call.arguments.value("lines", "") : call.arguments.dump(2);
@@ -303,28 +320,117 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
         if (!confirm(label, detail)) {
           denied_tools.insert(call.name);
           emit(activity(call, label, "denied", std::nullopt));
-          history.push_back(Msg::tool_result(call.id, "Abgelehnt oder Freigabe abgelaufen. Nicht ohne neuen Nutzerauftrag erneut anfordern."));
+          results[index] = "Abgelehnt oder Freigabe abgelaufen. Nicht ohne neuen Nutzerauftrag erneut anfordern.";
           continue;
         }
       }
-
-      try {
-        auto outcome = tool->run(call.arguments, ctx);
-        if (outcome.panel)
-          emit({{"type", "panel"}, {"id", uuid4()}, {"kind", outcome.panel->kind}, {"title", outcome.panel->title}, {"data", outcome.panel->data}});
-        auto summary = clip(outcome.summary, kMaxToolResultBytes);
-        emit(activity(call, label, "done", summary));
-        history.push_back(Msg::tool_result(call.id, summary));
-      } catch (const std::exception& error) {
-        emit(activity(call, label, "error", std::string(error.what())));
-        history.push_back(Msg::tool_result(call.id, std::string("Fehler: ") + error.what()));
-      }
+      ready.push_back({index, tool, label});
     }
+
+    std::mutex emit_mutex;
+    auto execute = [&](const Ready& item) {
+      auto& call = calls[item.index];
+      auto locked = [&](const json& event) {
+        std::lock_guard lock(emit_mutex);
+        emit(event);
+      };
+      try {
+        auto outcome = item.tool->run(call.arguments, ctx);
+        if (outcome.panel)
+          locked({{"type", "panel"}, {"id", uuid4()}, {"kind", outcome.panel->kind}, {"title", outcome.panel->title}, {"data", outcome.panel->data}});
+        auto summary = clip(outcome.summary, kMaxToolResultBytes);
+        locked(activity(call, item.label, "done", summary));
+        results[item.index] = summary;
+      } catch (const std::exception& error) {
+        locked(activity(call, item.label, "error", std::string(error.what())));
+        results[item.index] = std::string("Fehler: ") + error.what();
+      } catch (...) {
+        locked(activity(call, item.label, "error", std::string("Interner Fehler")));
+        results[item.index] = "Fehler: Interner Fehler";
+      }
+    };
+    if (ready.size() == 1) {
+      execute(ready[0]);
+    } else if (!ready.empty()) {
+      std::vector<std::thread> workers;
+      for (auto& item : ready) workers.emplace_back([&, &item = item] { execute(item); });
+      for (auto& worker : workers) worker.join();
+    }
+    for (size_t index = 0; index < calls.size(); ++index)
+      history.push_back(Msg::tool_result(calls[index].id, results[index].value_or("Fehler: kein Ergebnis")));
   }
   std::string message = "Zu viele Schritte – abgebrochen. Bereits versuchte Aktionen bitte in der Aktivität prüfen.";
   history.push_back(Msg::assistant(message));
   emit({{"type", "error"}, {"message", message}});
   emit({{"type", "assistant_done"}, {"turn", turn}, {"text", message}});
+}
+
+// ---------- Hilfsagenten ----------
+
+std::vector<SubResult> run_subagents(const std::shared_ptr<Provider>& provider, const Registry& registry, const ToolCtx& ctx,
+                                     const Emitter& emit, const Confirmer& confirm, const std::string& system,
+                                     const std::vector<SubTask>& tasks, const std::atomic<bool>* cancel) {
+  auto panel_id = "agents-" + uuid4();
+  std::mutex mutex;
+  json state = json::array();
+  for (auto& task : tasks)
+    state.push_back({{"title", task.title}, {"status", "running"}, {"steps", json::array()}, {"result", ""}});
+  // Nur unter `mutex` aufrufen.
+  auto publish = [&] {
+    emit({{"type", "panel"}, {"id", panel_id}, {"kind", "agents"}, {"title", "Hilfsagenten"}, {"data", {{"tasks", state}}}});
+  };
+  {
+    std::lock_guard lock(mutex);
+    publish();
+  }
+  std::vector<SubResult> results(tasks.size());
+  std::vector<std::thread> workers;
+  for (size_t i = 0; i < tasks.size(); ++i) {
+    workers.emplace_back([&, i] {
+      auto prefix = "Teilaufgabe " + std::to_string(i + 1);
+      // Vom Hilfsagenten kommen nur seine Werkzeugschritte an die Oberfläche, kein Text und keine Sprachausgabe.
+      Emitter sub_emit = [&, i, prefix](const json& event) {
+        if (event.value("type", "") != "activity") return;
+        std::lock_guard lock(mutex);
+        auto copy = event;
+        copy["id"] = "sub" + std::to_string(i) + "-" + event.value("id", "");
+        copy["label"] = prefix + ": " + event.value("label", "");
+        emit(copy);
+        json step = {{"id", event.value("id", "")}, {"label", event.value("label", "")}, {"status", event.value("status", "")}};
+        auto& steps = state[i]["steps"];
+        bool replaced = false;
+        for (auto& existing : steps)
+          if (existing["id"] == step["id"]) existing = step, replaced = true;
+        if (!replaced) steps.push_back(step);
+        publish();
+      };
+      Confirmer sub_confirm = [&, prefix](const std::string& title, const std::string& detail) {
+        return confirm(prefix + " – " + title, detail);
+      };
+      ToolCtx sub = ctx;
+      sub.depth = ctx.depth + 1;
+      sub.delegate = nullptr;
+      std::vector<Msg> history{Msg::user("Teilaufgabe: " + tasks[i].title + "\n\n" + tasks[i].instructions)};
+      SubResult result{tasks[i].title, "", false};
+      try {
+        run_turn(provider, registry, sub, sub_emit, sub_confirm, system, history, 0, cancel);
+        if (!history.empty() && history.back().role == "assistant") result.text = trim(history.back().content);
+        result.ok = !result.text.empty();
+        if (!result.ok) result.text = "Kein Ergebnis.";
+      } catch (const std::exception& error) {
+        result.text = error.what();
+      } catch (...) {
+        result.text = "Interner Fehler.";
+      }
+      std::lock_guard lock(mutex);
+      state[i]["status"] = result.ok ? "done" : "error";
+      state[i]["result"] = clip(result.text, 4000);
+      publish();
+      results[i] = std::move(result);
+    });
+  }
+  for (auto& worker : workers) worker.join();
+  return results;
 }
 
 }  // namespace james

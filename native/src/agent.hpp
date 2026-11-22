@@ -97,6 +97,9 @@ struct Cancelled : std::runtime_error {
 };
 
 void trim_history(std::vector<Msg>& history, size_t max_bytes);
+/// Kürzt Werkzeugergebnisse im Verlauf auf `max_bytes`. Für Ergebnisse früherer Nutzeraufträge.
+void compact_tool_results(std::vector<Msg>& history, size_t max_bytes);
+constexpr size_t kOldToolResultBytes = 1500;
 std::string clip(std::string text, size_t max_bytes);
 bool recover_failed_turn(std::vector<Msg>& history, size_t initial_len);
 bool is_transient(const std::exception& error);
@@ -108,6 +111,26 @@ class Registry;
 void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registry, ToolCtx& ctx, const Emitter& emit, const Confirmer& confirm,
               const std::string& system, std::vector<Msg>& history, unsigned long long turn,
               const std::atomic<bool>* cancel = nullptr);
+
+/// Werkzeug, mit dem der Hauptagent Hilfsagenten startet.
+inline constexpr const char* kDelegateTool = "delegate_tasks";
+constexpr size_t kMaxSubagents = 5;
+
+struct SubTask {
+  std::string title, instructions;
+};
+
+struct SubResult {
+  std::string title, text;
+  bool ok = false;
+};
+
+/// Erledigt Teilaufgaben gleichzeitig mit je einem Hilfsagenten. Jeder hat einen eigenen, leeren Verlauf,
+/// `system` als Anweisung und dieselben Werkzeuge außer delegate_tasks. Freigaben laufen über `confirm`
+/// mit „Teilaufgabe N“ im Titel. Der Fortschritt erscheint live als Panel "agents".
+std::vector<SubResult> run_subagents(const std::shared_ptr<Provider>& provider, const Registry& registry, const ToolCtx& ctx,
+                                     const Emitter& emit, const Confirmer& confirm, const std::string& system,
+                                     const std::vector<SubTask>& tasks, const std::atomic<bool>* cancel = nullptr);
 
 /// Ruft den Anbieter in einem eigenen Thread, damit ein Stopp sofort wirkt.
 void run_cancellable(const std::shared_ptr<Provider>& provider, const Turn& turn, const Sink& sink, const std::atomic<bool>* cancel);

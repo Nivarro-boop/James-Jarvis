@@ -9,6 +9,7 @@ import { PayoutPanel } from "./PayoutPanel";
 import { FlashcardsPanel } from "./Flashcards";
 import { QuizPanel } from "./Quiz";
 import { StudyTimer } from "./StudyTimer";
+import { AgentsPanel, LocalFiles } from "./AgentsPanel";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -86,6 +87,10 @@ function Body({ panel }: { panel: Panel }) {
       return <QuizPanel initial={d} />;
     case "timer":
       return <StudyTimer initial={d} />;
+    case "agents":
+      return <AgentsPanel data={d} />;
+    case "local_files":
+      return <LocalFiles data={d} />;
     case "weather":
       return (
         <div className="weather">
