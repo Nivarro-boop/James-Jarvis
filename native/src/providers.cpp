@@ -74,8 +74,8 @@ void OpenAiProvider::run(const Turn& turn, const Sink& sink) {
     response = http(call);
   } catch (const NetError& error) {
     if (local_.empty() || !error.connect) throw;
-    // LM Studio wurde seit der Einrichtung geschlossen: Server einmal starten und erneut versuchen.
-    if (local_ == "lmstudio" && wake_lmstudio(port_)) {
+    // LM Studio oder Ollama wurde seit der Einrichtung geschlossen: Server einmal starten und erneut versuchen.
+    if (wake_local(local_, port_)) {
       response = http(call);
     } else {
       throw Error(std::string(local_ == "lmstudio" ? "LM Studio" : "Ollama") +

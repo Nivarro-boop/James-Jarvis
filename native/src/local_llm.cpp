@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <thread>
 
+#include <windows.h>
+
 #include "http.hpp"
 #include "util.hpp"
 
@@ -92,6 +94,32 @@ std::optional<std::filesystem::path> ollama_binary() {
   return find_on_path(L"ollama.exe");
 }
 
+/// Startet ein Programm ohne Fenster und ohne auf sein Ende zu warten.
+bool start_detached(const std::filesystem::path& program, const std::wstring& args) {
+  std::wstring command = quote_arg(program.wstring());
+  if (!args.empty()) command += L" " + args;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi))
+    return false;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
+/// Bevorzugt die Ollama-App (Infobereich), sonst `ollama serve` im Hintergrund.
+bool start_ollama() {
+  if (auto local = env_path(L"LOCALAPPDATA")) {
+    auto app = *local / L"Programs" / L"Ollama" / L"ollama app.exe";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(app, ec) && start_detached(app, L"")) return true;
+  }
+  auto ollama = ollama_binary();
+  return ollama && start_detached(*ollama, L"serve");
+}
+
 }  // namespace
 
 std::optional<int> parse_port(const std::string& text) {
@@ -134,18 +162,24 @@ bool valid_model_id(const std::string& model) {
   });
 }
 
-bool wake_lmstudio(int port) {
-  auto home = lmstudio_home();
-  if (!home) return false;
+bool wake_local(const std::string& provider, int port) {
   if (probe(port)) return true;
-  return start_lmstudio(*home) && wait_for({port}).has_value();
+  if (provider == "ollama") return start_ollama() && wait_for({port}).has_value();
+  if (provider != "lmstudio") return false;
+  auto home = lmstudio_home();
+  return home && start_lmstudio(*home) && wait_for({port}).has_value();
 }
 
 LocalModels discover(const std::string& provider, int saved_port) {
   std::optional<std::pair<int, Probe>> found;
   if (provider == "ollama") {
     if (auto result = probe(kOllamaPort)) found = std::pair{kOllamaPort, *result};
-    if (!found) throw Error("Ollama läuft nicht. Bitte Ollama starten.");
+    if (!found) {
+      if (!start_ollama())
+        throw Error("Ollama wurde auf diesem PC nicht gefunden. Bitte Ollama von ollama.com installieren.");
+      found = wait_for({kOllamaPort});
+    }
+    if (!found) throw Error("Ollama antwortet nicht. Bitte Ollama öffnen und erneut versuchen.");
   } else if (provider == "lmstudio") {
     auto home = lmstudio_home();
     auto ports = candidate_ports(home ? configured_port(*home) : std::nullopt, saved_port);

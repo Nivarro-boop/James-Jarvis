@@ -18,6 +18,10 @@ const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic"
 /** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
 const DEFAULT_LOCAL_MODEL = { lmstudio: "qwen/qwen3.5-4b", ollama: "qwen3.5:4b" };
 const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
+type LocalProvider = keyof typeof DEFAULT_LOCAL_MODEL;
+const LOCAL_PROVIDERS: LocalProvider[] = ["lmstudio", "ollama"];
+const LOCAL_NAMES: Record<LocalProvider, string> = { lmstudio: "LM Studio", ollama: "Ollama" };
+type LocalScan = { status: "loading" | "downloading" | "ready" | "error"; models: string[]; port: number; message: string };
 const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
   openai: "https://platform.openai.com/api-keys",
@@ -186,10 +190,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const [showProviders, setShowProviders] = useState(!onboarding || !["chatgpt", "lmstudio"].includes(settings.provider));
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [connected, setConnected] = useState<Record<string, boolean>>(useStore.getState().secrets);
-  // Lokaler Modellserver: wird beim Auswählen selbst gesucht, ohne Port-Eingabe.
-  const [localScan, setLocalScan] = useState<{ provider: string; status: "loading" | "downloading" | "ready" | "error"; models: string[]; message: string } | null>(null);
+  // Lokale Modellserver: LM Studio und Ollama werden gemeinsam gesucht, ohne Port-Eingabe.
+  const [localScans, setLocalScans] = useState<Partial<Record<LocalProvider, LocalScan>>>({});
   const autoDownloaded = useRef(new Set<string>());
   const scanGeneration = useRef(0);
+  const skipScan = useRef(false);
   const [models, setModels] = useState<Model[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -391,37 +396,75 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   };
   const selected = draft.provider as string;
   const isLocal = selected === "ollama" || selected === "lmstudio";
-  const scanLocal = async (provider: string, download = false) => {
+  const chooseLocal = (provider: LocalProvider, port: number, found: string[], model?: string) => {
+    const standard = DEFAULT_LOCAL_MODEL[provider];
+    if (provider !== selected) skipScan.current = true;
+    setDraft((s: any) => ({
+      ...s,
+      provider,
+      ...(provider === "lmstudio" ? { lmstudio_port: port } : {}),
+      models: { ...s.models, [provider]: model ?? (found.includes(s.models[provider]) ? s.models[provider] : found.includes(standard) ? standard : found[0] ?? "") },
+    }));
+  };
+  const scanLocal = async (download = false) => {
+    if (!isLocal) return;
     const generation = ++scanGeneration.current;
-    const standard = DEFAULT_LOCAL_MODEL[provider as keyof typeof DEFAULT_LOCAL_MODEL];
-    setLocalScan({ provider, status: "loading", models: [], message: "" });
-    try {
-      const backend = await getBackend();
-      let { port, models: found } = await backend.localModels(provider);
-      // Fehlt das Standardmodell, lädt James es selbst: bei der Einrichtung sofort, sonst auf Knopfdruck.
-      if (!found.includes(standard) && (download || (onboarding && !autoDownloaded.current.has(provider)))) {
-        autoDownloaded.current.add(provider);
-        if (generation !== scanGeneration.current) return;
-        setLocalScan({ provider, status: "downloading", models: [], message: "" });
-        await backend.localDownload(provider, standard);
-        ({ port, models: found } = await backend.localModels(provider));
+    const stale = () => generation !== scanGeneration.current;
+    const primary = selected as LocalProvider;
+    const setScan = (provider: LocalProvider, scan: Partial<LocalScan>) =>
+      setLocalScans(s => ({ ...s, [provider]: { status: "ready", models: [], port: 0, message: "", ...scan } }));
+    const loading: LocalScan = { status: "loading", models: [], port: 0, message: "" };
+    setLocalScans({ lmstudio: loading, ollama: loading });
+    let backend: Awaited<ReturnType<typeof getBackend>>;
+    try { backend = await getBackend(); } catch (e) { LOCAL_PROVIDERS.forEach(p => setScan(p, { status: "error", message: messageOf(e) })); return; }
+    const scanOne = async (provider: LocalProvider) => {
+      try {
+        const found = await backend.localModels(provider);
+        if (!stale()) setScan(provider, { models: found.models, port: found.port });
+        return found;
+      } catch (e) {
+        if (!stale()) setScan(provider, { status: "error", message: messageOf(e) });
+        return null;
       }
-      if (generation !== scanGeneration.current) return;
-      setLocalScan({ provider, status: "ready", models: found, message: "" });
-      setDraft((s: any) => ({
-        ...s,
-        ...(provider === "lmstudio" ? { lmstudio_port: port } : {}),
-        models: { ...s.models, [provider]: found.includes(s.models[provider]) ? s.models[provider] : found.includes(standard) ? standard : found[0] ?? "" },
-      }));
-    } catch (e) {
-      if (generation === scanGeneration.current) setLocalScan({ provider, status: "error", models: [], message: messageOf(e) });
+    };
+    const results = await Promise.all(LOCAL_PROVIDERS.map(scanOne));
+    if (stale()) return;
+    const found = (provider: LocalProvider) => results[LOCAL_PROVIDERS.indexOf(provider)];
+    // Bei der Einrichtung: vorhandene Modelle bevorzugen; erst wenn keine Quelle eines hat, Qwen herunterladen.
+    const order = [primary, ...LOCAL_PROVIDERS.filter(p => p !== primary)];
+    let target: LocalProvider = primary;
+    let wantDownload = download;
+    if (onboarding && !download) {
+      const withStandard = order.find(p => found(p)?.models.includes(DEFAULT_LOCAL_MODEL[p]));
+      const withAny = order.find(p => (found(p)?.models.length ?? 0) > 0);
+      const reachable = order.find(p => found(p));
+      target = withStandard ?? withAny ?? reachable ?? primary;
+      wantDownload = !withAny && !!reachable && !autoDownloaded.current.has(target);
     }
+    let result = found(target);
+    if (wantDownload && result && !result.models.includes(DEFAULT_LOCAL_MODEL[target])) {
+      autoDownloaded.current.add(target);
+      setScan(target, { status: "downloading", port: result.port });
+      try {
+        await backend.localDownload(target, DEFAULT_LOCAL_MODEL[target]);
+        result = await backend.localModels(target);
+        if (stale()) return;
+        setScan(target, { models: result.models, port: result.port });
+      } catch (e) {
+        if (!stale()) setScan(target, { status: "error", message: messageOf(e) });
+        return;
+      }
+    }
+    if (result) chooseLocal(target, result.port, result.models);
   };
   useEffect(() => {
-    if (section === "general" && isLocal) void scanLocal(selected);
-    else scanGeneration.current++;
+    if (section !== "general" || !isLocal) { scanGeneration.current++; return; }
+    if (skipScan.current) { skipScan.current = false; return; }
+    void scanLocal();
   }, [selected, section]);
-  const scan = localScan?.provider === selected ? localScan : null;
+  const scan = isLocal ? localScans[selected as LocalProvider] : undefined;
+  const localBusy = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "loading" || localScans[p]?.status === "downloading");
+  const localReady = LOCAL_PROVIDERS.filter(p => localScans[p]?.status === "ready" && localScans[p]!.models.length > 0);
   const voiceCanTest = draft.tts_engine === "qwen" ? !!qwen?.installed : local !== null ? !!piperReady : draft.tts_engine === "openai" ? !!connected.openai : voices.length > 0;
   return <dialog ref={dialog} className={onboarding ? "settings setup-dialog" : "settings preferences"}
     aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
@@ -452,19 +495,26 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         <details><summary>Modell ändern</summary><label>Modellname<input value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })} /></label></details>
       </div>}
       {isLocal && <div className="setting-card local-model">
-        <h4>{onboarding ? "KI auf diesem PC" : selected === "lmstudio" ? "LM Studio" : "Ollama"}{scan?.status === "ready" && <span className="connection">Verbunden</span>}{scan?.status === "error" && <span className="connection bad">Nicht erreichbar</span>}</h4>
-        {onboarding && <p>Kostenlos und privat: James nutzt {selected === "lmstudio" ? "LM Studio" : "Ollama"} und lädt {DEFAULT_LOCAL_LABEL} selbst, falls es fehlt.</p>}
-        {(!scan || scan.status === "loading") && <p className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Suche Modelle …</p>}
-        {scan?.status === "downloading" && <p className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</p>}
-        {scan?.status === "error" && <><p className="local-error" role="alert">{scan.message}</p>
-          <div className="setting-actions"><button type="button" className="primary" disabled={working} onClick={() => void scanLocal(selected)}>Erneut versuchen</button></div></>}
-        {scan?.status === "ready" && <>
-          {scan.models.length > 0 && <label>Modell<select value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })}>{scan.models.map(id => <option key={id} value={id}>{id}</option>)}</select></label>}
-          <div className="setting-actions">
-            {!scan.models.includes(DEFAULT_LOCAL_MODEL[selected as keyof typeof DEFAULT_LOCAL_MODEL]) && <button type="button" className={scan.models.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(selected, true)}>{DEFAULT_LOCAL_LABEL} herunterladen</button>}
-            <button type="button" className="link-btn" disabled={working} onClick={() => void scanLocal(selected)}>Liste aktualisieren</button>
-          </div>
-        </>}
+        <h4>{onboarding ? "KI auf diesem PC" : "Lokale Modelle"}{localReady.length > 0 && <span className="connection">Verbunden</span>}{!localBusy && localReady.length === 0 && <span className="connection bad">Keine Modelle</span>}</h4>
+        {onboarding && <p>Kostenlos und privat: James sucht Modelle in LM Studio und Ollama und lädt {DEFAULT_LOCAL_LABEL} selbst, falls keines da ist.</p>}
+        <ul className="local-sources">{LOCAL_PROVIDERS.map(p => {
+          const s = localScans[p];
+          return <li key={p}><strong>{LOCAL_NAMES[p]}</strong>
+            {!s || s.status === "loading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Suche Modelle …</span>
+              : s.status === "downloading" ? <span className="local-scan" role="status"><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</span>
+              : s.status === "error" ? <span className="local-error">{s.message}</span>
+              : <span className="muted">{s.models.length === 1 ? "1 Modell" : `${s.models.length} Modelle`}</span>}
+          </li>;
+        })}</ul>
+        {localReady.length > 0 && <label>Modell<select value={`${selected}|${draft.models[selected] ?? ""}`} onChange={e => {
+          const [provider, ...rest] = e.target.value.split("|");
+          const s = localScans[provider as LocalProvider];
+          if (s) chooseLocal(provider as LocalProvider, s.port, s.models, rest.join("|"));
+        }}>{localReady.map(p => <optgroup key={p} label={LOCAL_NAMES[p]}>{localScans[p]!.models.map(id => <option key={id} value={`${p}|${id}`}>{id}</option>)}</optgroup>)}</select></label>}
+        {!localBusy && <div className="setting-actions">
+          {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
+          <button type="button" className={localReady.length ? "link-btn" : "primary"} disabled={working} onClick={() => void scanLocal()}>{localReady.length ? "Liste aktualisieren" : "Erneut suchen"}</button>
+        </div>}
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
       {onboarding && <div className="setup-demo"><p>Erst einmal ausprobieren? Die Demo braucht kein Konto.</p><button type="button" disabled={working} onClick={() => void quickStart()}>Demo starten</button></div>}

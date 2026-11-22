@@ -313,6 +313,9 @@ dialog::backdrop, dialog.history::backdrop { background: #070e0ddb; backdrop-fil
 .local-scan { display: flex; align-items: center; gap: 10px; color: var(--muted); }
 .local-error, .settings-content p.local-error { color: var(--bad); }
 .local-model .link-btn { align-self: flex-start; }
+.local-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.local-sources li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.local-sources strong { min-width: 84px; font-weight: 550; }
 .spinner { width: 16px; height: 16px; flex: none; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .connector-list { list-style: none; margin: 0; padding: 0; }

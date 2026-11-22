@@ -25,8 +25,8 @@ bool valid_model_id(const std::string& model);
 
 /// Wirft `Error` mit verständlicher Meldung.
 LocalModels discover(const std::string& provider, int saved_port);
-/// Startet den Server von LM Studio, falls `port` nicht antwortet.
-bool wake_lmstudio(int port);
+/// Startet LM Studio oder Ollama, falls `port` nicht antwortet. true = Server antwortet jetzt.
+bool wake_local(const std::string& provider, int port);
 void download_model(const std::string& provider, const std::string& model);
 
 }  // namespace james
