@@ -38,6 +38,13 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const stream = useRef<MediaStream | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armedUntil = useRef(0);
+  /** true = der Nutzer hat „Hey James“ selbst beendet; dann startet es bis zum nächsten Start der App nicht von allein. */
+  const wakeStoppedByUser = useRef(false);
+  /** true = „Hey James“ lief, als das Fenster verborgen wurde; es läuft weiter, sobald das Fenster wieder sichtbar ist. */
+  const resumeWake = useRef(false);
+  /** Erkennung der Aufnahmen im „Hey James“-Modus, nacheinander, während schon weiter aufgenommen wird. */
+  const wakeQueue = useRef<Promise<void>>(Promise.resolve());
+  const wakePending = useRef(0);
   const micEnabled = useStore(s => !!s.settings.mic_enabled);
   const recognitionAvailable = useStore(s => canListen(s.settings, s.secrets));
   const localStt = useStore(s => s.settings.transcription_model === LOCAL_TRANSCRIPTION);
@@ -72,7 +79,15 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   }
   function stop() { release(); setPhaseState("idle"); setLevel(0); setStatus(""); }
   useEffect(() => {
-    const onVisibility = () => { if (document.hidden && current.current !== "off") stop(); };
+    const onVisibility = () => {
+      if (document.hidden && current.current !== "off") {
+        resumeWake.current = current.current === "wake";
+        stop();
+      } else if (!document.hidden && resumeWake.current) {
+        resumeWake.current = false;
+        void beginRef.current("wake");
+      }
+    };
     document.addEventListener("visibilitychange", onVisibility);
     return () => { document.removeEventListener("visibilitychange", onVisibility); release(); };
   }, []);
@@ -193,8 +208,30 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           // Wake-word mode: a recording without speech is discarded here and never uploaded.
           if (nextMode === "wake" && (speech.detected === false || responsePending())) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
-            setStatus(armedUntil.current ? "Wake-Word erkannt – bitte sprechen" : (localStt ? "Wake-Word aktiv" : "Wake-Word aktiv – erkannte Sprache wird an OpenAI gesendet"));
+            setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : (localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
             cycle();
+            return;
+          }
+          if (nextMode === "wake") {
+            // Sofort weiter zuhören: Während diese Aufnahme erkannt wird, läuft schon die nächste.
+            // Sonst gingen Worte verloren, die genau in der Erkennungszeit fallen.
+            const blob = new Blob(chunks, { type: recording.mimeType || "audio/webm" });
+            cycle();
+            if (!blob.size || wakePending.current >= 3) return;
+            wakePending.current++;
+            wakeQueue.current = wakeQueue.current.then(async () => {
+              if (!active()) return;
+              const text = await recognize(blob);
+              if (!active()) return;
+              const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
+              armedUntil.current = result.armedUntil;
+              if (result.command && !responsePending()) {
+                setStatus("Verstanden");
+                await useStore.getState().send(result.command);
+              } else if (active()) {
+                setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : "Sag „Hey James“ …");
+              }
+            }).catch(e => { if (active()) setError(String(e)); }).finally(() => { wakePending.current--; });
             return;
           }
           setPhase("transcribing");
@@ -202,14 +239,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           try {
             const blob = new Blob(chunks, { type: recording.mimeType || "audio/webm" });
             if (!blob.size) throw new Error("Keine Audiodaten aufgenommen.");
-            let text: string;
-            if (useStore.getState().settings.transcription_model === LOCAL_TRANSCRIPTION) text = await transcribeLocally(blob);
-            else {
-              const backend = await getBackend();
-              const data = await encode(blob);
-              if (!active()) return;
-              text = (await backend.transcribeAudio(data, blob.type)).trim();
-            }
+            const text = await recognize(blob);
             if (!active()) return;
             if (nextMode === "clap") {
               if (text) await useStore.getState().send(text);
@@ -219,14 +249,6 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               if (text) {
                 try { await useStore.getState().send(text); } catch (e) { setError(String(e)); }
               } else setError("Keine Sprache erkannt. Bitte erneut versuchen.");
-            } else {
-              const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
-              armedUntil.current = result.armedUntil;
-              if (result.command) await useStore.getState().send(result.command);
-              if (!active()) return;
-              setPhase("idle");
-              setStatus(armedUntil.current ? "Wake-Word erkannt – bitte sprechen" : "Wake-Word aktiv");
-              timer.current = setTimeout(cycle, 500);
             }
           } catch (e) {
             if (!active()) return;
@@ -240,7 +262,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         setPhase("recording");
         if (nextMode === "clap") setStatus("Klatschen erkannt · jetzt sprechen");
         else if (nextMode === "once") setStatus("Ich höre zu … eine Sprechpause oder ein Klick beendet die Aufnahme.");
-        else if (!armedUntil.current) setStatus((localStt ? "Wake-Word aktiv" : "Wake-Word aktiv – erkannte Sprache wird an OpenAI gesendet"));
+        else if (!armedUntil.current) setStatus((localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
         const stopRecording = () => { if (active() && recording.state === "recording") recording.stop(); };
         const firstWindow = nextMode === "wake" ? 6000 : 15000;
         timer.current = setTimeout(() => {
@@ -252,25 +274,54 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
       };
       if (nextMode === "clap") { waitingForClap = true; setPhase("idle"); setStatus("Bereit · zweimal kurz klatschen"); }
       else cycle();
-    } catch (e) { if (active()) { stop(); setError(microphoneError(e)); } }
+    } catch (e) {
+      // Ohne Mikrofon nicht endlos neu starten; „Hey James“ lässt sich unter „Sprachoptionen“ erneut starten.
+      if (nextMode === "wake") wakeStoppedByUser.current = true;
+      if (active()) { stop(); setError(microphoneError(e)); }
+    }
   }
   function finishRecording() {
     if (recorder.current?.state === "recording") recorder.current.stop();
     else stop();
   }
-  // Orb or space bar: start a recording, or end the running one.
+  async function recognize(blob: Blob): Promise<string> {
+    if (useStore.getState().settings.transcription_model === LOCAL_TRANSCRIPTION) return (await transcribeLocally(blob)).trim();
+    const backend = await getBackend();
+    return (await backend.transcribeAudio(await encode(blob), blob.type)).trim();
+  }
+  // Effekte und Ereignisse rufen immer die neueste Fassung auf, mit aktuellem Zustand.
+  const beginRef = useRef(begin);
+  beginRef.current = begin;
+
+  // Orb or space bar: start a recording, or end the running one. While „Hey James“ listens,
+  // the key starts a direct recording; „Hey James“ resumes afterwards.
   useEffect(() => {
     if (lastMicToggle.current === micToggle) return;
     lastMicToggle.current = micToggle;
     if (current.current === "once") finishRecording();
     else if (current.current === "off") void begin("once");
+    else if (current.current === "wake") { stop(); void beginRef.current("once"); }
     else stop();
   }, [micToggle]);
+
+  // „Hey James“ startet von selbst, wenn es eingeschaltet ist und die Erkennung auf diesem PC läuft.
+  // Mit Erkennung bei OpenAI bleibt der Start ausdrücklich, weil dann Aufnahmen den PC verlassen.
+  const autoWake = wakeEnabled && micEnabled && recognitionAvailable && localStt;
+  useEffect(() => {
+    if (!autoWake || suspended || busy || mode !== "off" || wakeStoppedByUser.current || document.hidden) return;
+    const timer = setTimeout(() => { if (current.current === "off") void beginRef.current("wake"); }, 900);
+    return () => clearTimeout(timer);
+  }, [autoWake, suspended, busy, mode]);
+
+  const toggleWake = () => {
+    if (mode === "wake") { wakeStoppedByUser.current = true; stop(); }
+    else { wakeStoppedByUser.current = false; void begin("wake"); }
+  };
   const showMenu = menuOpen && !suspended;
   if (!showMenu && mode === "off" && !error && !status) return null;
   return <div className="voice-area">
     {showMenu && <div className="voice-buttons">
-      {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={() => mode === "wake" ? stop() : void begin("wake")}
+      {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={toggleWake}
         disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? "Hey James beenden" : "„Hey James“ starten"}</button>}
       {recognitionAvailable && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}

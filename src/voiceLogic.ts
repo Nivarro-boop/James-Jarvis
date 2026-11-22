@@ -8,12 +8,18 @@ export class CaptureEpoch {
 
 const WAKE_WINDOW_MS = 12_000;
 
-// Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich.
-const WAKE = /(?<![\p{L}\p{N}])(?:(?:hey|hei|hi|hej|he|ey)[\s,!.]+)?(?:james|jems|jäms|jeims|jaims|jaimes|jaymes|dschejms|tschejms)(?![\p{L}\p{N}])[\s,.:!?-]*/iu;
+// Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich. Whisper hört „Hey James“
+// auf Deutsch auch als „Hey Games“ oder „Hey Chames“; diese Formen zählen nur mit Anrede davor.
+const GREETING = "(?:hey|hei|hi|hej|he|ey|hallo|okay|ok|o\\.k\\.)";
+const NAME = "(?:james|jems|jäms|jeims|jaims|jaimes|jaymes|jamez|dschejms|dschäims|tschejms|tschäms)";
+const HEARD = "(?:games|gaims|chames|schems|jamie|jim'?s)";
+const WAKE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:(?:${GREETING}[\\s,!.]+)?${NAME}|${GREETING}[\\s,!.]+${HEARD})(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
 
 /** Accept a command after the wake word, or during the short follow-up window. */
 export function interpretWake(text: string, armedUntil: number, now: number, captureStart = now): { command: string; armedUntil: number } {
-  const cleaned = text.trim();
+  // Whisper setzt gern Anführungszeichen oder Auslassungspunkte um kurze Sätze.
+  const cleaned = text.trim().replace(/^[„"'»«…\s]+|[“"'»«\s]+$/gu, "");
   const match = WAKE.exec(cleaned);
   if (match) {
     const command = cleaned.slice(match.index + match[0].length).trim();

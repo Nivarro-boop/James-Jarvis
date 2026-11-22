@@ -48,7 +48,7 @@ function voiceAction(store: ReturnType<typeof useStore.getState>): keyof typeof 
   if (store.state === "thinking") return "cancel";
   if (store.speaking) return "silence";
   if (!store.ready || store.submitting) return "wait";
-  if (store.captureMode === "wake") return "endWake";
+  // „Hey James“ hört im Hintergrund weiter; die Taste startet trotzdem sofort eine Aufnahme.
   if (store.captureMode === "clap") return "endClap";
   if (store.voice === "opening" || store.voice === "transcribing") return store.voice;
   if (store.captureMode === "once") return "finish";

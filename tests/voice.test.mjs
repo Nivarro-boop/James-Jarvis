@@ -112,6 +112,17 @@ test("double clap needs two separated short impulses", async () => {
   assert.equal(detect([[0,.4],[32,.01],[1200,.5],[1232,.02]]),false);
 });
 
+test("wake word tolerates greetings and typical Whisper spellings", () => {
+  assert.equal(interpretWake("Okay James, wie wird das Wetter?", 0, 1).command, "wie wird das Wetter?");
+  assert.equal(interpretWake("Hallo James.", 0, 1).armedUntil, 12_001);
+  assert.equal(interpretWake("Hey Games, stell einen Timer.", 0, 1).command, "stell einen Timer.");
+  assert.equal(interpretWake("„Hey, Chames.“", 0, 1).armedUntil, 12_001);
+  assert.equal(interpretWake("Hey Dschäims mach Musik leiser", 0, 1).command, "mach Musik leiser");
+  // Ohne Anrede sind „Games“ und „Jamie“ gewöhnliche Wörter.
+  assert.deepEqual(interpretWake("Ich spiele heute Games", 0, 1), { command: "", armedUntil: 0 });
+  assert.deepEqual(interpretWake("Jamie kommt morgen", 0, 1), { command: "", armedUntil: 0 });
+});
+
 test("wake follow-up survives transcription latency", () => {
   assert.equal(interpretWake("Wie spät ist es?", 12000, 20000, 10000).command, "Wie spät ist es?");
   assert.equal(interpretWake("Hey, James, lies vor.", 0, 1).command, "lies vor.");
