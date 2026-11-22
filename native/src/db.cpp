@@ -21,6 +21,9 @@ CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id
 CREATE TABLE IF NOT EXISTS earning_run (id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL, deadline INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS local_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, estimated INTEGER NOT NULL DEFAULT 0, gpu_mj INTEGER NOT NULL DEFAULT 0, gpu_ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, deck TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cards_by_due ON cards (due, id);
+CREATE TABLE IF NOT EXISTS study_days (day INTEGER PRIMARY KEY, reviews INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0);
 )";
 
 // Nachrichten-IDs ordnen auch Gespräche innerhalb derselben angezeigten Minute.
@@ -417,6 +420,111 @@ json Db::local_usage(const std::string& today) {
 void Db::reset_local_usage() {
   std::lock_guard lock(mutex_);
   exec("DELETE FROM local_usage");
+}
+
+namespace {
+
+json card_json(Stmt& row, long long today) {
+  auto reps = row.integer(4), lapses = row.integer(5), due = row.integer(6);
+  return {{"id", row.integer(0)},       {"deck", row.text(1)},      {"front", row.text(2)},
+          {"back", row.text(3)},        {"reps", reps},             {"interval", row.integer(7)},
+          {"due", day_text(due)},       {"overdue", today - due},   {"fresh", reps == 0 && lapses == 0}};
+}
+
+const char* kCardColumns = "id, deck, front, back, reps, lapses, due, interval_days";
+
+}  // namespace
+
+size_t Db::add_cards(const std::string& deck, const std::vector<NewCard>& cards, long long today) {
+  std::lock_guard lock(mutex_);
+  Tx tx(db_);
+  Stmt count(db_, "SELECT COUNT(*) FROM cards");
+  count.step();
+  auto existing = static_cast<size_t>(count.integer(0));
+  size_t added = 0;
+  auto created = now();
+  for (auto& card : cards) {
+    Stmt known(db_, "SELECT EXISTS(SELECT 1 FROM cards WHERE deck = ?1 AND lower(front) = lower(?2))");
+    known.bind(1, deck).bind(2, card.front).step();
+    if (known.integer(0)) continue;
+    if (existing + added >= kMaxCards)
+      throw Error("Es gibt schon " + std::to_string(kMaxCards) + " Lernkarten. Bitte zuerst einen Stapel löschen.");
+    Stmt(db_, "INSERT INTO cards (deck, front, back, due, created) VALUES (?1, ?2, ?3, ?4, ?5)")
+        .bind(1, deck).bind(2, card.front).bind(3, card.back).bind(4, today).bind(5, created).step();
+    ++added;
+  }
+  tx.commit();
+  return added;
+}
+
+json Db::due_cards(long long today, const std::string& deck, size_t limit) {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, std::string("SELECT ") + kCardColumns +
+                     " FROM cards WHERE due <= ?1 AND (?2 = '' OR deck = ?2) ORDER BY due, id LIMIT ?3");
+  rows.bind(1, today).bind(2, deck).bind(3, static_cast<long long>(limit));
+  json out = json::array();
+  while (rows.step()) out.push_back(card_json(rows, today));
+  return out;
+}
+
+std::optional<json> Db::grade_card(long long id, Grade grade, long long today) {
+  std::lock_guard lock(mutex_);
+  Tx tx(db_);
+  Stmt row(db_, "SELECT ease, interval_days, reps, lapses, due FROM cards WHERE id = ?1");
+  row.bind(1, id);
+  if (!row.step()) return std::nullopt;
+  CardState state{row.real(0), row.integer(1), row.integer(2), row.integer(3), row.integer(4)};
+  auto next = schedule(state, grade, today);
+  Stmt(db_, "UPDATE cards SET ease = ?2, interval_days = ?3, reps = ?4, lapses = ?5, due = ?6 WHERE id = ?1")
+      .bind(1, id).bind(2, next.ease).bind(3, next.interval).bind(4, next.reps).bind(5, next.lapses).bind(6, next.due).step();
+  Stmt(db_,
+       "INSERT INTO study_days (day, reviews, correct) VALUES (?1, 1, ?2) "
+       "ON CONFLICT(day) DO UPDATE SET reviews = reviews + 1, correct = correct + ?2")
+      .bind(1, today).bind(2, grade == Grade::Again ? 0 : 1).step();
+  Stmt card(db_, std::string("SELECT ") + kCardColumns + " FROM cards WHERE id = ?1");
+  card.bind(1, id).step();
+  auto out = card_json(card, today);
+  tx.commit();
+  out["next"] = due_phrase(next.due, today);
+  return out;
+}
+
+json Db::study_stats(long long today) {
+  std::lock_guard lock(mutex_);
+  json decks = json::array();
+  long long total = 0, due = 0;
+  Stmt rows(db_,
+            "SELECT deck, COUNT(*), SUM(due <= ?1), SUM(reps = 0 AND lapses = 0) FROM cards GROUP BY deck "
+            "ORDER BY SUM(due <= ?1) DESC, deck");
+  rows.bind(1, today);
+  while (rows.step()) {
+    decks.push_back({{"deck", rows.text(0)}, {"total", rows.integer(1)}, {"due", rows.integer(2)}, {"fresh", rows.integer(3)}});
+    total += rows.integer(1);
+    due += rows.integer(2);
+  }
+  Stmt day(db_, "SELECT reviews, correct FROM study_days WHERE day = ?1");
+  day.bind(1, today);
+  long long reviewed = 0, correct = 0;
+  if (day.step()) reviewed = day.integer(0), correct = day.integer(1);
+  // Serie: aufeinanderfolgende Lerntage bis heute. Wer heute noch nicht gelernt hat, verliert die Serie erst morgen.
+  Stmt days(db_, "SELECT day FROM study_days WHERE reviews > 0 AND day <= ?1 ORDER BY day DESC");
+  days.bind(1, today);
+  long long streak = 0, expected = today;
+  while (days.step()) {
+    auto value = days.integer(0);
+    if (streak == 0 && value == today - 1) expected = today - 1;
+    if (value != expected) break;
+    ++streak;
+    --expected;
+  }
+  return {{"decks", decks}, {"total", total},       {"due", due},
+          {"reviewed_today", reviewed}, {"correct_today", correct}, {"streak", streak}};
+}
+
+size_t Db::delete_deck(const std::string& deck) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "DELETE FROM cards WHERE deck = ?1").bind(1, deck).step();
+  return static_cast<size_t>(sqlite3_changes(db_));
 }
 
 }  // namespace james

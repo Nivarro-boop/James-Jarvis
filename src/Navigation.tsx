@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { BriefcaseBusiness, ChevronRight, Clock3, History, Plug, Plus, Settings2 } from "lucide-react";
-import { getBackend, type ConversationInfo } from "./backend";
+import { BriefcaseBusiness, ChevronRight, Clock3, GraduationCap, History, Plug, Plus, Settings2 } from "lucide-react";
+import { getBackend, isDesktop, isNative, type ConversationInfo } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
 import { UsageBadge } from "./LocalUsage";
@@ -53,6 +53,9 @@ export function Navigation({ live, historyOpen, onHistory, onSettings }: Props) 
       {settings.tool_permissions?.business !== false && <button type="button" disabled={!ready || live}
         aria-current={focused === "earning_research" ? "page" : undefined} title="Bezahlte Aufträge" aria-label="Bezahlte Aufträge"
         onClick={() => void useStore.getState().showResearch()}><BriefcaseBusiness /><span>Aufträge</span></button>}
+      {(isNative || !isDesktop) && settings.tool_permissions?.notes !== false && <button type="button" disabled={!ready || live}
+        aria-current={focused === "flashcards" ? "page" : undefined} title="Fällige Lernkarten abfragen" aria-label="Lernen"
+        onClick={() => void useStore.getState().showFlashcards()}><GraduationCap /><span>Lernen</span></button>}
       <button type="button" title="Apps und Dienste verbinden" aria-label="Verbindungen" onClick={() => onSettings("connections")}>
         <Plug /><span>Verbindungen{connectors ? ` · ${connectors}` : ""}</span></button>
     </nav>

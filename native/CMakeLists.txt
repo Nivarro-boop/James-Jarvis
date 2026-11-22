@@ -53,6 +53,7 @@ add_library(james_core STATIC
   src/security.cpp
   src/html.cpp
   src/calc.cpp
+  src/learn.cpp
   src/tools.cpp
   src/gpu.cpp
   src/providers.cpp

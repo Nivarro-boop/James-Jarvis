@@ -1098,8 +1098,9 @@ fn agent_system_prompt(settings: &Settings) -> String {
     } else {
         &settings.user_name
     };
-    // Numeric date: the model then knows "today" without calling a tool.
-    let now = chrono::Local::now().format("%d.%m.%Y, %H:%M");
+    // Numeric date only: the model knows "today" without a tool call, and the prompt stays the same
+    // all day, so local models keep their cache instead of re-reading every tool description.
+    let now = chrono::Local::now().format("%d.%m.%Y");
     format!(
         "Du bist James, ein persönlicher Sprach-Assistent auf Deutsch. \
          Antworte auf gesprochenes Deutsch wie im Gespräch, mit klarer Aussprache und kurzen, vollständigen Sätzen. \
@@ -1117,7 +1118,7 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Gibt der Nutzer konkrete bezahlte Aufträge zum Vergleich an, verwende plan_paid_work mit dem verfügbaren Zeitbudget. Beachte Fähigkeiten, Kosten, Aufwand und Bedingungen. Erfinde keine Aufträge, Beträge oder Arbeitszeiten. \
          Wenn Treffer vorliegen, nenne eine passende Option mit Quellenlink und dem nächsten Schritt. Erstelle einen Entwurf, wenn der Nutzer danach fragt. Eine ausgeschriebene Prämie wird erst nach Annahme, Lieferung und Bezahlung zur Einnahme. Erfasse nur vom Nutzer bestätigte Einnahmen. \
          Bei Auszahlungswünschen zeige payout_options. Guthaben, Bankverbindung und Zahlungsstatus stehen beim jeweiligen Anbieter. Frage im Chat niemals nach Bankzugangsdaten. \
-         Du sprichst mit {name}. Jetzt ist {now} Uhr Ortszeit."
+         Du sprichst mit {name}. Heute ist der {now}. Für die genaue Uhrzeit nutze das Werkzeug clock."
     )
 }
 

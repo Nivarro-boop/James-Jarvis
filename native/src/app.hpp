@@ -103,7 +103,8 @@ class App {
   void research_loop(std::stop_token stop);
 };
 
-std::string system_prompt_text(const std::string& name, const std::string& now);
+/// `today` = Datum (TT.MM.JJJJ). Ohne Uhrzeit, damit der Prompt einen ganzen Tag gleich bleibt.
+std::string system_prompt_text(const std::string& name, const std::string& today);
 std::string memory_prompt(const std::vector<std::pair<long long, std::string>>& facts);
 
 }  // namespace james

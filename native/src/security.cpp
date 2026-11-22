@@ -30,8 +30,11 @@ static bool flag(const json& permissions, const char* name) {
 bool tool_allowed(const json& p, const std::string& tool) {
   static const std::set<std::string> web{"get_weather", "search_web", "read_wikipedia", "open_web_search",
                                          "open_link",   "web_search", "read_webpage"};
-  static const std::set<std::string> notes{"add_note", "list_notes", "add_task_list", "add_task", "list_tasks", "complete_task"};
-  if (tool == "clock" || tool == "calc") return true;
+  static const std::set<std::string> notes{"add_note",         "list_notes",        "add_task_list",    "add_task",
+                                           "list_tasks",       "complete_task",     "flashcards_add",   "flashcards_review",
+                                           "flashcards_grade", "flashcards_delete_deck"};
+  // Quiz und Lern-Timer zeigen nur an, was das Modell schickt; sie lesen und speichern nichts.
+  if (tool == "clock" || tool == "calc" || tool == "quiz" || tool == "study_timer") return true;
   if (web.count(tool)) return flag(p, "web");
   if (tool == "system_info" || tool == "open_app") return flag(p, "pc");
   if (tool == "music_search" || tool == "media_control") return flag(p, "music");
@@ -87,6 +90,16 @@ static void validate_object(const json& args, const json& schema) {
       if (limit == rule->end() || !limit->is_number_integer() || limit->get<long long>() < 0 || value.size() > limit->get<size_t>())
         throw Error("Zu viele Einträge für " + key + ".");
       for (auto& item : value) validate_object(item, (*rule)["items"]);
+      valid = true;
+    } else if (type == "array" && rule->contains("items") && (*rule)["items"].value("type", "") == "string") {
+      auto limit = rule->find("maxItems");
+      if (!value.is_array() || limit == rule->end() || !limit->is_number_integer() || limit->get<long long>() < 0 ||
+          value.size() > limit->get<size_t>())
+        throw Error("Ungültige Liste für " + key + ".");
+      for (auto& item : value)
+        if (!item.is_string() || item.get_ref<const std::string&>().size() > 4000 ||
+            item.get_ref<const std::string&>().find('\0') != std::string::npos)
+          throw Error("Ungültiger Eintrag in " + key + ".");
       valid = true;
     }
     if (!valid) throw Error("Ungültiger Wert für " + key + ".");

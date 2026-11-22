@@ -16,7 +16,7 @@ import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
 
-import { AudioLines, Brain, CalendarDays, Check, CircleHelp, CloudSun, Copy, Ellipsis, ImagePlus, ListChecks, Mic, Minus, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Brain, CalendarDays, Check, CircleHelp, CloudSun, Copy, Ellipsis, GraduationCap, ImagePlus, ListChecks, Mic, Minus, Square, Volume2, VolumeX, X } from "lucide-react";
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -78,6 +78,7 @@ function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onA
 const shortcuts = [
   { label: "Wetter", detail: "Vorhersage abrufen", prompt: "Wie wird das Wetter?", permission: "web", Icon: CloudSun },
   { label: "Aufgaben", detail: "Offene Aufgaben ansehen", prompt: "Zeig meine Aufgaben", permission: "notes", Icon: ListChecks },
+  { label: "Lernen", detail: "Lernkarten, Quiz und Timer", prompt: "Lass uns lernen: Frag meine fälligen Lernkarten ab.", permission: "notes", Icon: GraduationCap },
   { label: "Gedächtnis", detail: "Gespeicherte Fakten ansehen", prompt: "Was weißt du über mich?", permission: "memory", Icon: Brain },
   { label: "Was kannst du?", detail: "Fähigkeiten von James", prompt: "Was kannst du alles?", permission: "", Icon: CircleHelp },
 ];

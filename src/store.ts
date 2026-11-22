@@ -16,7 +16,7 @@ import { normalizeSummary, type UsageSummary } from "./usageLogic";
 let initPromise: Promise<void> | null = null;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "timer"]);
 
 interface Store {
   ready: boolean;
@@ -58,6 +58,8 @@ interface Store {
   openConversation: (id: number) => Promise<void>;
   closePanel: (id: string) => void;
   showResearch: () => Promise<void>;
+  /** Öffnet die fälligen Lernkarten direkt, ohne das Modell zu fragen. */
+  showFlashcards: () => Promise<void>;
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
 }
@@ -254,6 +256,14 @@ export const useStore = create<Store>((set, get) => ({
         apply({ type: "panel", id: "earning_research", kind: "earning_research", title: "Bezahlte Aufträge", data }, set, get);
       }
       set({ focusedPanel: "earning_research" });
+    } catch (e) { set({ error: String(e) }); }
+  },
+
+  showFlashcards: async () => {
+    try {
+      const data = await (await getBackend()).flashcardsSession();
+      apply({ type: "panel", id: "flashcards", kind: "flashcards", title: "Lernkarten", data }, set, get);
+      set({ focusedPanel: "flashcards" });
     } catch (e) { set({ error: String(e) }); }
   },
 

@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "learn.hpp"
+
 struct sqlite3;
 
 namespace james {
@@ -22,6 +24,12 @@ using json = nlohmann::json;
 enum class Table { Notes, Tasks, Memory };
 
 constexpr int kMaxConversations = 200;
+constexpr size_t kMaxCards = 5000;
+
+/// Neue Lernkarte: Frage vorne, Antwort hinten.
+struct NewCard {
+  std::string front, back;
+};
 
 /// Titel eines Gesprächs: der Anfang der ersten Frage, einzeilig und kurz.
 std::string conversation_title(const std::string& text);
@@ -58,6 +66,18 @@ class Db {
   /// gemessene Energie `gpu_mj` und die Rechenzeit `gpu_ms` der gemessenen Anfragen).
   json local_usage(const std::string& today);
   void reset_local_usage();
+
+  /// Legt Karten im Stapel `deck` an, fällig ab `today`. Eine schon vorhandene Vorderseite im selben Stapel
+  /// wird übersprungen. Liefert die Zahl der neuen Karten.
+  size_t add_cards(const std::string& deck, const std::vector<NewCard>& cards, long long today);
+  /// Fällige Karten (bis `today`), länger fällige zuerst; leerer Stapel = alle Stapel.
+  json due_cards(long long today, const std::string& deck, size_t limit);
+  /// Bewertet eine Karte und plant die nächste Wiederholung; nullopt = Karte nicht gefunden.
+  std::optional<json> grade_card(long long id, Grade grade, long long today);
+  /// Stapel mit Karten- und Fälligkeitszahlen, heute wiederholte Karten und die Lernserie in Tagen.
+  json study_stats(long long today);
+  /// Löscht einen Stapel samt Karten; liefert die Zahl gelöschter Karten.
+  size_t delete_deck(const std::string& deck);
 
   /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
   json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);

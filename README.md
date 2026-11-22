@@ -16,7 +16,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run tauri dev
 ```
 
-`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
+`npm run dev` zeigt eine Browser-Demo mit simulierten Antworten; sie ist keine Verbindung zum Rust-Kern. Eingabefeld, Begrüßung und Vorschläge funktionieren wie in der Desktop-App. Die Demo reagiert unter anderem auf „Frag meine Lernkarten ab“, „Mach mir Lernkarten“, „Quiz“, „Pomodoro“, „Wetter“, „Notizen“, „Aufgaben“ und einfache Rechnungen wie „12 * 3,5“ (Panels), „Link öffnen“ (Freigabedialog) und „lange Antwort“ (zum Ausprobieren von „Stopp“); Antworten erscheinen Wort für Wort. Die Desktop-App wird mit `npm run tauri dev` gestartet. Wenn die Windows-Anwendungssteuerung die von Cargo erzeugten Buildprogramme blockiert (Fehler 4551), kann der Build auf diesem Rechner nicht fertiggestellt werden. Die vorhandene GitHub-Actions-Konfiguration führt die Windows-Builds und Tests ebenfalls aus.
 
 ### C++-Kern (James.exe)
 
@@ -48,7 +48,7 @@ API-Schlüssel und OAuth-Tokens werden über Windows DPAPI für das Windows-Benu
 
 ## Werkzeuge und Grenzen
 
-Uhr, Wetter (Open-Meteo), Taschenrechner, Notizen, Aufgaben, einfache Einnahmen, PC-Status und eine Wikipedia-Suche mit Artikel-Einleitungen sind verfügbar. Eine allgemeine Websuche und YouTube-Music-Suche öffnen den Browser; deren Ergebnisse werden nicht automatisch ausgelesen. Das Öffnen erlaubter Windows-Systemprogramme und von Links benötigt eine Bestätigung. Google-Abrufe und -Mailversand, Terminerstellung und Einnahmeerfassung benötigen ebenfalls eine Bestätigung, die die geplanten Angaben zeigt. Die Kalenderfunktion verwaltet aktuell den primären Kalender und erstellt Termine ohne Einladungen; Gmail liefert für Suchergebnisse Metadaten und Vorschauen. Windows-Medientasten können Wiedergabe/Pause, Titelwechsel und Stopp auslösen; der Playerzustand wird dabei nicht ausgelesen. Ein allgemeiner Computer-Control-Agent ist noch nicht implementiert.
+Uhr, Wetter (Open-Meteo), Taschenrechner, Notizen, Aufgaben, Lernkarten, Quiz, Lern-Timer, einfache Einnahmen, PC-Status und eine Wikipedia-Suche mit Artikel-Einleitungen sind verfügbar. Eine allgemeine Websuche und YouTube-Music-Suche öffnen den Browser; deren Ergebnisse werden nicht automatisch ausgelesen. Das Öffnen erlaubter Windows-Systemprogramme und von Links benötigt eine Bestätigung. Google-Abrufe und -Mailversand, Terminerstellung und Einnahmeerfassung benötigen ebenfalls eine Bestätigung, die die geplanten Angaben zeigt. Die Kalenderfunktion verwaltet aktuell den primären Kalender und erstellt Termine ohne Einladungen; Gmail liefert für Suchergebnisse Metadaten und Vorschauen. Windows-Medientasten können Wiedergabe/Pause, Titelwechsel und Stopp auslösen; der Playerzustand wird dabei nicht ausgelesen. Ein allgemeiner Computer-Control-Agent ist noch nicht implementiert.
 
 Gespräche werden lokal gespeichert: 🕘 in der Titelleiste (Strg+H) zeigt die letzten bis zu 200 Gespräche zum Öffnen oder Löschen. Gespeichert werden die Fragen und die fertigen Antworten, keine Werkzeugdaten; ein geöffnetes Gespräch geht mit diesen Zeilen weiter und sendet sie an den dann gewählten KI-Anbieter. „Neues Gespräch“ beginnt einen neuen Eintrag. Das Speichern lässt sich unter Einstellungen → Datenschutz abschalten. Notizen, Aufgaben, Einnahmen, Gedächtnis und Gespräche liegen unverschlüsselt in der lokalen SQLite-Datenbank.
 
@@ -59,6 +59,15 @@ Gespräche werden lokal gespeichert: 🕘 in der Titelleiste (Strg+H) zeigt die 
 - **Google Aufgaben und Kontakte:** `tasks_list`, `tasks_add` (braucht die Schreibfreigabe) und `contacts_search`.
 - **Verbindung:** Die Google-Anmeldung fragt jetzt zusätzlich Drive (nur lesen), Aufgaben und Kontakte (nur lesen) an. Bereits verbundene Konten müssen einmal getrennt und neu verbunden werden; bis dahin melden die neuen Werkzeuge „Berechtigung nicht erteilt“. Im Google-Projekt müssen die Drive-, Tasks- und People-API aktiviert sein. Im Testmodus des Zustimmungsbildschirms ist keine Verifizierung nötig.
 - **Apple:** Apple-Dienste (iCloud, Kalender, Erinnerungen) sind nicht angebunden. Auf Windows gibt es keine Apple-Schnittstelle; iCloud ließe sich nur über CalDAV mit einem App-spezifischen Passwort einbinden.
+
+### Lernen
+
+Der C++-Kern hat Lernwerkzeuge; die Tauri-Version noch nicht.
+
+- **Lernkarten:** „Mach mir zehn Lernkarten zu …“ legt nach deiner Freigabe einen Stapel an (`flashcards_add`, bis 50 Karten pro Aufruf, insgesamt höchstens 5.000). Gleiche Vorderseiten im selben Stapel werden übersprungen. „Lernen“ in der Seitenleiste oder „Frag meine Lernkarten ab“ öffnet die fälligen Karten: Leertaste oder Klick dreht um, 1 bis 4 bewertet (Nochmal, Schwer, Gut, Leicht). „Nochmal“ holt die Karte am Ende der Runde zurück. Der Wiederholungsplan folgt einem vereinfachten SM-2: gewusste Karten kommen nach 1, dann 3 Tagen und danach in wachsenden Abständen wieder. Das Panel zeigt Lernserie (Tage in Folge), heute wiederholte Karten und die Trefferquote. Im Gespräch fragt James die Karten auch mündlich ab und bewertet sie mit `flashcards_grade`; Abfragen und Bewerten brauchen keine Freigabe, Löschen eines Stapels schon. Karten und Lernstand liegen unverschlüsselt in der lokalen SQLite-Datenbank; bei einer Abfrage im Gespräch gehen bis zu zehn fällige Karten an den KI-Anbieter. Die Lernkarten hängen am Recht „Notizen, Aufgaben & Lernkarten“.
+- **Quiz:** „Teste mich zu …“ zeigt ein Multiple-Choice-Quiz (bis 15 Fragen). Antworten per Klick oder Zifferntaste, mit sofortiger Auflösung und Erklärung. Am Ende schickt „Lücken erklären lassen“ das Ergebnis samt falscher Antworten an James.
+- **Lern-Timer:** „Starte einen Pomodoro“ zeigt einen Timer mit Fokuszeit, Pausen und Runden (1 bis 180 Minuten, bis 8 Runden), Pause/Weiter und einem leisen Ton beim Wechsel. Er läuft, solange das Panel offen ist.
+- **Erklären:** Wer lernen will, bekommt Erklärungen Schritt für Schritt mit Beispiel und einer kurzen Rückfrage zum Verständnis.
 
 ### Gedächtnis
 
@@ -77,7 +86,7 @@ James merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Persone
 - **Gespräch im Fenster** zeigt die letzten 60 Nachrichten. Beim Schreiben nutzt der Chat die freie Fensterhöhe. Werkzeugaufrufe lassen sich unter „Aktivität“ aufklappen. Über „Kopieren“ unter einer Antwort gelangt ihr Text in die Zwischenablage. Nach einem Neustart findest du gespeicherte Gespräche im Verlauf (Strg+H) per Titel oder Datum.
 - **Panels:** Aufgaben und Einnahmen erscheinen wie Wetter, Uhr und Notizen als eigenes Panel; das Einnahmen-Panel zeigt Summe und Einträge ab dem abgefragten Datum.
 - **Wiederholung:** Meldet der Anbieter Überlastung (HTTP 500, 502, 503, 504, 529) oder scheitert die Verbindung, wiederholt James den Modellaufruf bis zu zweimal, solange noch kein Teil der Antwort angekommen ist. Ratenlimits (429) und Anmeldefehler werden nicht wiederholt.
-- **Datum:** Datum und Uhrzeit des Rechners stehen in jeder Anfrage, damit das Modell „heute“ und „morgen“ ohne Werkzeugaufruf einordnen kann.
+- **Datum:** Das Datum des Rechners steht in jeder Anfrage, damit das Modell „heute“ und „morgen“ ohne Werkzeugaufruf einordnen kann. Die Uhrzeit holt es bei Bedarf über das Werkzeug `clock`; so bleibt der Systemprompt den ganzen Tag gleich und lokale Modelle müssen die Werkzeugbeschreibungen nicht bei jeder Frage neu einlesen.
 - **Start mit defekten Dateien:** Sind `settings.json` oder `secrets.bin` nicht lesbar, legt James die Datei als `….defekt-<Zeitstempel>` im selben Ordner ab, startet mit Standardwerten und zeigt einen Hinweis. Es wird nichts gelöscht.
 
 

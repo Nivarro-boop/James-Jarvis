@@ -5,6 +5,7 @@ import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
 import type { UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
+import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type Grade, type StudyStats } from "./learnLogic";
 import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus } from "./earnings";
 
 type Listener = (ev: UiEvent) => void;
@@ -48,6 +49,9 @@ interface Backend {
   voiceServerStart(): Promise<void>;
   /** WAV als Base64. */
   voiceServerSpeak(text: string, gender?: string): Promise<string>;
+  /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht; nur im C++-Kern und in der Demo. */
+  flashcardsSession(deck?: string): Promise<FlashcardSession>;
+  flashcardsGrade(id: number, grade: Grade): Promise<{ card: Flashcard; stats: StudyStats }>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
   listConversations(): Promise<ConversationInfo[]>;
@@ -147,6 +151,8 @@ async function realBackend(): Promise<Backend> {
     voiceServerInstall: () => invoke("voice_server_install"),
     voiceServerStart: () => invoke("voice_server_start"),
     voiceServerSpeak: (text, gender) => invoke("voice_server_speak", { text, gender: gender ?? null }),
+    flashcardsSession: (deck) => invoke("flashcards_session", { deck: deck ?? "" }),
+    flashcardsGrade: (id, grade) => invoke("flashcards_grade", { id, grade }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
     listConversations: () => invoke("list_conversations"),
@@ -237,6 +243,40 @@ function mockBackend(): Backend {
     usage = { today: add(usage.today), month: add(usage.month), total: add(usage.total), last: { prompt_tokens: prompt, completion_tokens: completion, ms, estimated: false, gpu_mj: gpu } };
     emit({ type: "local_usage", usage });
   };
+  // Lernkarten der Demo: wie im C++-Kern, nur im Speicher dieses Fensters.
+  const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000);
+  type DemoCard = Omit<Flashcard, "due" | "overdue" | "fresh"> & CardState;
+  let cardId = 0;
+  let cards: DemoCard[] = [];
+  const studyDays = new Map<number, { reviews: number; correct: number }>([[today() - 1, { reviews: 6, correct: 5 }], [today() - 2, { reviews: 4, correct: 4 }]]);
+  const addCards = (deck: string, list: [string, string][]) => {
+    for (const [front, back] of list) {
+      if (cards.some(c => c.deck === deck && c.front.toLowerCase() === front.toLowerCase())) continue;
+      cards.push({ id: ++cardId, deck, front, back, reps: 0, interval: 0, ease: 2.5, lapses: 0, due: today() });
+    }
+  };
+  addCards("Spanisch A1", [["hola", "hallo"], ["gracias", "danke"], ["la casa", "das Haus"], ["el perro", "der Hund"], ["¿Dónde está …?", "Wo ist …?"]]);
+  addCards("Biologie: Zelle", [["Wofür ist das Mitochondrium zuständig?", "Zellatmung – es liefert der Zelle Energie (ATP)."], ["Was steuert der Zellkern?", "Er enthält die DNA und steuert so Wachstum und Teilung der Zelle."]]);
+  const cardView = (c: DemoCard): Flashcard => {
+    const day = new Date(c.due * 86_400_000).toISOString().slice(0, 10);
+    return { id: c.id, deck: c.deck, front: c.front, back: c.back, reps: c.reps, interval: c.interval, due: day, overdue: today() - c.due, fresh: c.reps === 0 && c.lapses === 0 };
+  };
+  const studyStats = (): StudyStats => {
+    const now = today();
+    const decks = [...new Set(cards.map(c => c.deck))].map(deck => {
+      const list = cards.filter(c => c.deck === deck);
+      return { deck, total: list.length, due: list.filter(c => c.due <= now).length, fresh: list.filter(c => c.reps === 0 && c.lapses === 0).length };
+    }).sort((a, b) => b.due - a.due || a.deck.localeCompare(b.deck));
+    let streak = 0;
+    for (let day = studyDays.get(now)?.reviews ? now : now - 1; studyDays.get(day)?.reviews; day--) streak++;
+    const todayRow = studyDays.get(now) ?? { reviews: 0, correct: 0 };
+    return { decks, total: cards.length, due: decks.reduce((sum, d) => sum + d.due, 0), reviewed_today: todayRow.reviews, correct_today: todayRow.correct, streak };
+  };
+  const flashcardsSession = async (deck = ""): Promise<FlashcardSession> => {
+    if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+    const due = cards.filter(c => c.due <= today() && (!deck || c.deck === deck)).sort((a, b) => a.due - b.due || a.id - b.id);
+    return { deck, cards: due.slice(0, 30).map(cardView), stats: studyStats() };
+  };
   let asked = "";
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
@@ -279,6 +319,46 @@ function mockBackend(): Backend {
         emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: status });
         if (!cancelled) await answer(id, "Die Browservorschau zeigt dein Zeitbudget im Auftragsfenster. Die Desktop-App führt die Live-Suche aus.");
       } catch (e) { if (!cancelled) await answer(id, e instanceof Error ? e.message : String(e)); }
+    } else if (/\d+ von \d+ richtig/.test(text)) {
+      if (!cancelled) await answer(id, "Gut gemacht! Zu den Lücken:\n\n- **Wien** ist die Hauptstadt Österreichs; Salzburg ist Landeshauptstadt.\n- **Budapest** liegt an der Donau, Prag an der Moldau.\n\nSoll ich daraus Lernkarten machen?");
+    } else if (/quiz|teste mich|test mich/i.test(text)) {
+      emit({ type: "activity", id: "a" + id, tool: "quiz", label: "Quiz: Hauptstädte Europas", status: "done", detail: null });
+      emit({ type: "panel", id: "p" + id, kind: "quiz", title: "Quiz — Hauptstädte Europas", data: { topic: "Hauptstädte Europas", questions: [
+        { question: "Was ist die Hauptstadt von Österreich?", options: ["Salzburg", "Wien", "Graz", "Innsbruck"], answer: 1, explanation: "Wien ist Hauptstadt und zugleich das größte Bundesland Österreichs." },
+        { question: "Welche Stadt ist die Hauptstadt der Schweiz?", options: ["Zürich", "Genf", "Bern", "Basel"], answer: 2, explanation: "Bern ist Bundesstadt und Sitz von Regierung und Parlament; Zürich ist nur die größte Stadt." },
+        { question: "Wie heißt die Hauptstadt von Portugal?", options: ["Porto", "Lissabon", "Faro"], answer: 1, explanation: "Lissabon liegt an der Mündung des Tejo." },
+        { question: "Welche Hauptstadt liegt an der Donau?", options: ["Prag", "Warschau", "Budapest", "Berlin"], answer: 2, explanation: "Budapest, Wien, Bratislava und Belgrad liegen an der Donau; Prag liegt an der Moldau." },
+      ] } });
+      if (!cancelled) await answer(id, "Das Quiz steht rechts. Klick dich durch, danach kannst du mir dein Ergebnis schicken und ich erkläre, was noch hakt.");
+    } else if (/timer|pomodoro|lernzeit|konzentrier/i.test(text)) {
+      const minutes = Number(text.match(/(\d+)\s*min/i)?.[1] ?? 25);
+      const unit = minutes === 1 ? "Minute" : "Minuten";
+      emit({ type: "activity", id: "a" + id, tool: "study_timer", label: `Lern-Timer: ${minutes} ${unit}`, status: "done", detail: null });
+      emit({ type: "panel", id: "p" + id, kind: "timer", title: "Lern-Timer — Fokus", data: { minutes, break_minutes: 5, rounds: 4, label: "Fokus" } });
+      if (!cancelled) await answer(id, `Der Timer läuft: **${minutes} ${unit}** Fokus, dann 5 Minuten Pause, vier Runden. Ich störe nicht.`);
+    } else if (/lernkarte|karteikarte|vokabel|abfragen|lernen/i.test(text)) {
+      if (/mach|erstell|leg.*an|neue/i.test(text)) {
+        const deck = "Englisch: Reisen";
+        const list: [string, string][] = [["the luggage", "das Gepäck"], ["the departure", "die Abfahrt"], ["to book", "buchen"], ["the receipt", "die Quittung"]];
+        const confirm = "c" + id;
+        emit({ type: "activity", id: "a" + id, tool: "flashcards_add", label: `${list.length} Lernkarten für „${deck}“`, status: "running", detail: null });
+        emit({ type: "confirm", id: confirm, title: `${list.length} Lernkarten für „${deck}“`, detail: `Werkzeug: flashcards_add\n\n${list.map(([f, b]) => `${f} → ${b}`).join("\n")}` });
+        const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
+        confirms.delete(confirm);
+        emit({ type: "confirm_resolved", id: confirm });
+        emit({ type: "activity", id: "a" + id, tool: "flashcards_add", label: `${list.length} Lernkarten für „${deck}“`, status: approved ? "done" : "denied", detail: null });
+        if (!approved) { if (!cancelled) await answer(id, "In Ordnung, ich lege keine Karten an."); return; }
+        addCards(deck, list);
+        emit({ type: "panel", id: "p" + id, kind: "flashcards", title: `Lernkarten — ${deck}`, data: await flashcardsSession(deck) });
+        if (!cancelled) await answer(id, `Vier neue Karten im Stapel **${deck}**. Dreh sie rechts um und bewerte, wie gut du sie wusstest.`);
+      } else {
+        try {
+          const session = await flashcardsSession();
+          emit({ type: "activity", id: "a" + id, tool: "flashcards_review", label: "Lernkarten abfragen", status: "done", detail: `${session.cards.length} fällig` });
+          emit({ type: "panel", id: "p" + id, kind: "flashcards", title: "Lernkarten", data: session });
+          if (!cancelled) await answer(id, session.cards.length ? `**${session.cards.length} Karten** sind fällig. Leertaste dreht um, 1 bis 4 bewertet.` : "Heute ist nichts mehr fällig. Stark!");
+        } catch (e) { if (!cancelled) await answer(id, e instanceof Error ? e.message : String(e)); }
+      }
     } else if (/wetter/i.test(text)) {
       const activity = "a" + id;
       emit({ type: "activity", id: activity, tool: "get_weather", label: "Wetter: Wien", status: "running", detail: null });
@@ -386,7 +466,7 @@ function mockBackend(): Backend {
       await pause(8000);
       if (!cancelled) await answer(id, "Das hat gedauert. Mit „Stopp“ lässt sich eine Antwort abbrechen.");
     } else if (!cancelled) {
-      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
+      await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
   };
   return {
@@ -447,6 +527,18 @@ function mockBackend(): Backend {
         emit({ type: "conversation_cleared" });
       }
       return conversations.length < before;
+    },
+    flashcardsSession,
+    flashcardsGrade: async (id, grade) => {
+      if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+      const card = cards.find(c => c.id === id);
+      if (!card) throw new Error("Lernkarte nicht gefunden.");
+      const now = today();
+      const next = schedule(card, grade, now);
+      Object.assign(card, next);
+      const row = studyDays.get(now) ?? { reviews: 0, correct: 0 };
+      studyDays.set(now, { reviews: row.reviews + 1, correct: row.correct + (grade === "again" ? 0 : 1) });
+      return { card: { ...cardView(card), next: duePhrase(next.due - now) }, stats: studyStats() };
     },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },

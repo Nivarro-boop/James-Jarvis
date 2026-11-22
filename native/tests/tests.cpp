@@ -24,6 +24,7 @@
 #include "gpu.hpp"
 #include "html.hpp"
 #include "http.hpp"
+#include "learn.hpp"
 #include "local_llm.hpp"
 #include "mcp.hpp"
 #include "oauth.hpp"
@@ -1080,7 +1081,114 @@ static void test_speech_and_ocr() {
   CHECK(png && recognize_text(*png).empty());
 }
 
+static void test_learning() {
+  // Wiederholungsplan: gut = 1, 3, dann Abstand × Leichtigkeit; nochmal setzt zurück.
+  auto day = *day_number("2026-11-22");
+  CHECK(day_text(day) == "2026-11-22" && !day_number("2026-02-30") && *day_number("1970-01-02") == 1);
+  CardState card{.due = day};
+  card = schedule(card, Grade::Good, day);
+  CHECK(card.interval == 1 && card.reps == 1 && card.due == day + 1);
+  card = schedule(card, Grade::Good, day + 1);
+  CHECK(card.interval == 3 && card.due == day + 4);
+  card = schedule(card, Grade::Good, day + 4);
+  CHECK(card.interval == 8 && card.ease == 2.5);
+  card = schedule(card, Grade::Again, day + 12);
+  CHECK(card.interval == 0 && card.reps == 0 && card.lapses == 1 && card.due == day + 12 && std::abs(card.ease - 2.3) < 1e-9);
+  CHECK(schedule({}, Grade::Easy, day).interval == 4 && schedule({}, Grade::Easy, day).ease > 2.5);
+  CardState hard{.ease = 1.35, .interval = 10, .reps = 3};
+  hard = schedule(hard, Grade::Hard, day);
+  CHECK(hard.interval == 12 && hard.ease == kMinEase);
+  CHECK(schedule({.ease = 3, .interval = 3000, .reps = 9}, Grade::Easy, day).interval == kMaxInterval);
+  CHECK(due_phrase(day, day) == "heute" && due_phrase(day + 1, day) == "morgen" && due_phrase(day + 5, day) == "in 5 Tagen");
+  CHECK(parse_grade("good") == Grade::Good && !parse_grade("super") && grade_word(Grade::Again) == "nochmal");
+
+  // Datenbank: doppelte Vorderseiten überspringen, fällige Karten, Bewertung, Serie.
+  Db db;
+  CHECK(db.add_cards("Spanisch", {{"hola", "hallo"}, {"adiós", "tschüss"}, {"HOLA", "hallo"}}, day) == 2);
+  CHECK(db.add_cards("Bio", {{"Mitochondrium", "Kraftwerk der Zelle"}}, day + 1) == 1);
+  CHECK(db.due_cards(day, "", 30).size() == 2 && db.due_cards(day + 1, "", 30).size() == 3);
+  CHECK(db.due_cards(day + 1, "Bio", 30).size() == 1 && db.due_cards(day, "Spanisch", 1).size() == 1);
+  auto first = db.due_cards(day, "Spanisch", 30)[0];
+  CHECK(first["front"] == "hola" && first["fresh"] == true && first["due"] == "2026-11-22");
+  auto graded = db.grade_card(first["id"].get<long long>(), Grade::Good, day);
+  CHECK(graded && (*graded)["next"] == "morgen" && (*graded)["fresh"] == false);
+  CHECK(!db.grade_card(999, Grade::Good, day));
+  db.grade_card(db.due_cards(day, "Spanisch", 30)[0]["id"].get<long long>(), Grade::Again, day);
+  auto stats = db.study_stats(day);
+  CHECK(stats["total"] == 3 && stats["due"] == 1 && stats["reviewed_today"] == 2 && stats["correct_today"] == 1);
+  CHECK(stats["streak"] == 1 && stats["decks"].size() == 2 && stats["decks"][0]["deck"] == "Spanisch");
+  // Serie: gestern gelernt zählt weiter, solange heute noch nicht gelernt wurde; eine Lücke beendet sie.
+  db.grade_card(first["id"].get<long long>(), Grade::Good, day + 1);
+  CHECK(db.study_stats(day + 1)["streak"] == 2 && db.study_stats(day + 2)["streak"] == 2 && db.study_stats(day + 3)["streak"] == 0);
+  CHECK(db.delete_deck("Bio") == 1 && db.delete_deck("Bio") == 0 && db.study_stats(day)["total"] == 2);
+
+  // Werkzeuge mit Schema-Prüfung wie im Agenten.
+  auto registry = Registry::standard();
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  auto add = registry.get("flashcards_add");
+  CHECK(add && add->confirm && !registry.get("flashcards_review")->confirm && !registry.get("flashcards_grade")->confirm);
+  json cards = {{"deck", " Englisch "}, {"cards", {{{"front", "dog"}, {"back", "Hund"}}, {{"front", "cat"}, {"back", "Katze"}}}}};
+  validate_arguments(cards, add->parameters);
+  CHECK(add->label(cards) == "2 Lernkarten für „Englisch“");
+  auto added = add->run(cards, ctx);
+  CHECK(added.summary.starts_with("2 neue Lernkarten im Stapel „Englisch“.") && added.panel && added.panel->kind == "flashcards" &&
+        added.panel->data["cards"].size() == 2 && added.panel->data["deck"] == "Englisch");
+  CHECK(add->run(cards, ctx).summary.find("2 schon vorhanden") != std::string::npos);
+  CHECK(throws([&] { add->run({{"deck", ""}, {"cards", cards["cards"]}}, ctx); }));
+  CHECK(throws([&] { add->run({{"deck", "X"}, {"cards", {{{"front", std::string(301, 'a')}, {"back", "b"}}}}}, ctx); }));
+  CHECK(throws([&] { validate_arguments({{"deck", "X"}, {"cards", json::array({json::object()})}}, add->parameters); }));
+  auto review = registry.get("flashcards_review")->run({{"deck", "Englisch"}}, ctx);
+  CHECK(review.summary.find("Karte(n) fällig") != std::string::npos && review.summary.find("→ Hund") != std::string::npos);
+  auto id = review.panel->data["cards"][0]["id"];
+  auto grade_tool = registry.get("flashcards_grade");
+  validate_arguments({{"id", id}, {"grade", "easy"}}, grade_tool->parameters);
+  CHECK(throws([&] { validate_arguments({{"id", id}, {"grade", "super"}}, grade_tool->parameters); }));
+  CHECK(grade_tool->run({{"id", id}, {"grade", "easy"}}, ctx).summary.find("Nächste Wiederholung in 4 Tagen") != std::string::npos);
+
+  auto quiz = registry.get("quiz");
+  json questions = {{"topic", "Hauptstädte"},
+                    {"questions", {{{"question", "Hauptstadt von Österreich?"}, {"options", {"Graz", "Wien", "Linz"}}, {"answer", 1},
+                                    {"explanation", "Wien ist seit Jahrhunderten Hauptstadt."}}}}};
+  validate_arguments(questions, quiz->parameters);
+  auto shown = quiz->run(questions, ctx);
+  CHECK(!quiz->confirm && shown.panel && shown.panel->kind == "quiz" && shown.panel->data["questions"][0]["answer"] == 1 &&
+        shown.summary.find("Verrate die Lösungen nicht") != std::string::npos);
+  auto bad = questions;
+  bad["questions"][0]["answer"] = 3;
+  CHECK(throws([&] { quiz->run(bad, ctx); }));
+  bad["questions"][0]["options"] = {"nur eine"};
+  CHECK(throws([&] { quiz->run(bad, ctx); }));
+  bad["questions"][0]["options"] = {1, 2};
+  CHECK(throws([&] { validate_arguments(bad, quiz->parameters); }));
+  bad["questions"][0]["options"] = {"a", "b", "c", "d", "e", "f", "g"};
+  CHECK(throws([&] { validate_arguments(bad, quiz->parameters); }));
+
+  auto timer = registry.get("study_timer");
+  auto started = timer->run({{"minutes", 25}, {"rounds", 4}, {"label", "Vokabeln"}}, ctx);
+  CHECK(started.panel && started.panel->kind == "timer" && started.panel->data["break_minutes"] == 5 &&
+        started.summary == "Lern-Timer läuft im Fenster: 25 Minuten, 4 Runden mit 5 Minuten Pause für „Vokabeln“.");
+  CHECK(throws([&] { timer->run({{"minutes", 0}}, ctx); }) && throws([&] { timer->run({{"minutes", 25}, {"rounds", 9}}, ctx); }));
+
+  // Rechte: Quiz und Timer immer, Lernkarten mit „Notizen & Aufgaben“.
+  json none = {{"notes", false}};
+  CHECK(tool_allowed(none, "quiz") && tool_allowed(none, "study_timer") && !tool_allowed(none, "flashcards_add") &&
+        tool_allowed(default_permissions(), "flashcards_grade"));
+
+  // Panel-Befehle der Oberfläche.
+  Log log;
+  App app({}, log.emitter());
+  auto session = app.invoke("flashcards_session", json::object());
+  CHECK(session["cards"].empty() && session["stats"]["total"] == 0);
+  CHECK(throws([&] { app.invoke("flashcards_grade", {{"id", 1}, {"grade", "good"}}); }));
+  CHECK(throws([&] { app.invoke("flashcards_grade", {{"id", 1}, {"grade", "toll"}}); }));
+}
+
 static void test_app() {
+  // Der Prompt enthält das Datum, aber keine Uhrzeit: Lokale Modelle behalten so ihren Zwischenspeicher.
+  auto prompt = system_prompt_text("Anna", "22.11.2026");
+  CHECK(prompt.find("Heute ist der 22.11.2026.") != std::string::npos && prompt.find("clock") != std::string::npos);
+  CHECK(prompt.find(" Uhr Ortszeit") == std::string::npos);
   Log log;
   App app({}, log.emitter());
   auto boot = app.invoke("get_bootstrap", json::object());
@@ -1174,6 +1282,7 @@ int main(int argc, char** argv) {
   test_google();
   test_mcp();
   test_speech_and_ocr();
+  test_learning();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

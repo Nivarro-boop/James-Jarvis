@@ -6,6 +6,9 @@ import { PanelLink as Link } from "./PanelLink";
 import { ResearchPanel } from "./ResearchPanel";
 import { WorkPlan } from "./WorkPlanner";
 import { PayoutPanel } from "./PayoutPanel";
+import { FlashcardsPanel } from "./Flashcards";
+import { QuizPanel } from "./Quiz";
+import { StudyTimer } from "./StudyTimer";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -77,6 +80,12 @@ function Body({ panel }: { panel: Panel }) {
       return <WorkPlan plan={d} />;
     case "payout_options":
       return <PayoutPanel />;
+    case "flashcards":
+      return <FlashcardsPanel initial={d} />;
+    case "quiz":
+      return <QuizPanel initial={d} />;
+    case "timer":
+      return <StudyTimer initial={d} />;
     case "weather":
       return (
         <div className="weather">

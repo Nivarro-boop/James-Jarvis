@@ -2,7 +2,7 @@ export const permissionGroups = [
   { key: "web", label: "Web & Wetter", description: "Im Hintergrund suchen (DuckDuckGo), Wikipedia und Wetter abrufen. Webseiten lesen und Browserlinks öffnen nur nach Rückfrage." },
   { key: "pc", label: "PC", description: "Systemstatus lesen und erlaubte Windows-Apps öffnen – mit Rückfrage." },
   { key: "music", label: "Musik", description: "Musiksuche und Medientasten – mit Rückfrage." },
-  { key: "notes", label: "Notizen & Aufgaben", description: "Lokale Einträge lesen und ändern. Gelesene Daten gehen an den KI-Anbieter – mit Rückfrage." },
+  { key: "notes", label: "Notizen, Aufgaben & Lernkarten", description: "Lokale Einträge lesen und ändern. Gelesene Daten gehen an den KI-Anbieter – mit Rückfrage. Lernkarten abfragen und bewerten geht ohne Rückfrage." },
   { key: "business", label: "Business", description: "Bezahlte GitHub-Aufträge mit Webzugriff suchen, Angebote vergleichen und Auszahlungswege anzeigen. Einnahmen lokal erfassen und nach Rückfrage lesen." },
   { key: "memory", label: "Gedächtnis", description: "James merkt sich Fakten über dich – jedes Speichern mit Rückfrage. Die Einträge gehen mit jeder Anfrage an den KI-Anbieter." },
   { key: "google_read", label: "Gmail & Kalender lesen", description: "Gmail, Kalender, Drive und Docs, Google-Aufgaben und Kontakte lesen – jede Abfrage mit Rückfrage; die Ergebnisse gehen an den KI-Anbieter." },
