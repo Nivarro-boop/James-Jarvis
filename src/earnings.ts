@@ -162,3 +162,9 @@ export function durationText(seconds: number): string {
   }
   return parts.join(" ") || "0 Sek.";
 }
+
+/** Euro-Eingabe wie „4,90“ in Cent; null = ungültig. */
+export function centsOf(text: string): number | null {
+  const value = Number(text.trim().replace(/\s|€/g, "").replace(",", "."));
+  return Number.isFinite(value) && value > 0 && value <= 1_000_000 ? Math.round(value * 100) : null;
+}

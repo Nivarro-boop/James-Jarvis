@@ -117,3 +117,11 @@ test("ledger keeps real amounts only and formats money", async () => {
   assert.match(moneyText(5000, "USD"), /50,00/);
   assert.match(moneyText(3000, "EUR"), /30,00/);
 });
+
+test("money engine amounts", async () => {
+  const { centsOf } = await import("../src/earnings.ts");
+  assert.equal(centsOf("4,90"), 490);
+  assert.equal(centsOf(" 12 € "), 1200);
+  assert.equal(centsOf("0"), null);
+  assert.equal(centsOf("abc"), null);
+});

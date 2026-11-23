@@ -162,7 +162,10 @@ void UsageMeter::close() {
   emit = nullptr;
 }
 
-App::~App() { usage_->close(); }
+App::~App() {
+  engine_cancel_ = true;
+  usage_->close();
+}
 
 App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit_(std::move(emit)), desktop_(std::move(desktop)) {
   autopilot_ = std::make_unique<Autopilot>(dir.empty() ? std::filesystem::path() : dir / L"autopilot.json",
@@ -174,6 +177,8 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
     db_ = std::make_unique<Db>();
     usage_->db = db_.get();
     usage_->emit = emit_;
+    engine_ = std::make_unique<MoneyEngine>(*db_, std::filesystem::temp_directory_path() / L"james-money-engine-test",
+                                            MoneyEngine::Hooks{.changed = [this](const json& s) { emit_({{"type", "money_engine"}, {"status", s}}); }});
     return;
   }
   std::filesystem::create_directories(dir);
@@ -203,6 +208,10 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
   // „auto“ stammt aus älteren Einstellungen und bedeutet die Stimme Martin; so steht es auch in der Auswahl.
   if (settings_["tts_engine"] == "auto") settings_["tts_engine"] = "martin";
   db_ = std::make_unique<Db>(dir / L"jarvis.db");
+  engine_ = std::make_unique<MoneyEngine>(
+      *db_, dir / L"Money Engine",
+      MoneyEngine::Hooks{.notify = [this](const std::string& title, const std::string& text) { desktop_.notify(title, text); },
+                         .changed = [this](const json& s) { emit_({{"type", "money_engine"}, {"status", s}}); }});
   usage_->db = db_.get();
   usage_->emit = emit_;
   research_worker_ = std::jthread([this](std::stop_token stop) { research_loop(stop); });
@@ -318,6 +327,13 @@ void App::routine_loop(std::stop_token stop) {
         run_routine(id, prompt, at, days, cancel);
       }
       autopilot_tick();
+      if (engine_->wants_daily_cycle(epoch_now())) {
+        try {
+          engine_command({{"action", "run"}});
+        } catch (const std::exception&) {
+          // Kein passender Anbieter: beim nächsten Durchlauf erneut.
+        }
+      }
     } catch (const std::exception&) {
       // Datenbank kurz belegt: beim nächsten Durchlauf erneut.
     }
@@ -560,6 +576,7 @@ void App::send(const std::string& raw) {
     local.push_back(Msg::user(text));
     ToolCtx ctx{*db_, *secrets_, current["city"].get<std::string>(), current["tool_permissions"], current["provider"].get<std::string>()};
     ctx.autopilot = [this](const std::string& action, std::optional<long long> seconds) { return autopilot_command(action, seconds); };
+    ctx.money_engine = [this](const json& args) { return engine_command(args); };
     Confirmer confirm = [this](const std::string& title, const std::string& detail) {
       if (cancel_) return false;
       return pending_.ask(title, detail, emit_, std::chrono::seconds(120));
@@ -660,6 +677,97 @@ json App::autopilot_command(const std::string& action, std::optional<long long> 
   if (!seconds) throw Error("Bitte eine Dauer angeben.");
   auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   return autopilot_->start(*seconds, pick_provider(current), *token, now, name == "chatgpt", funded);
+}
+
+EngineAI App::engine_ai(const json& current, std::shared_ptr<std::atomic<long long>> characters) {
+  auto provider = pick_provider(current);
+  auto name = current["provider"].get<std::string>();
+  EngineAI ai;
+  // Pauschale (ChatGPT-Plan) und lokale KI kosten nichts je Token; sonst gilt der Preis aus der Autopilot-Kasse.
+  ai.price_per_million = name == "chatgpt" || name == "ollama" || name == "lmstudio"
+                             ? 0.0
+                             : autopilot_->status()["ledger"].value("price_per_million", 5.0);
+  ai.characters = [characters] { return characters->load(); };
+  ai.ask = [this, provider, characters](const std::string& system, const std::string& prompt) {
+    std::vector<Msg> messages{Msg::user(prompt)};
+    std::vector<ToolSpec> none;
+    Turn turn{system, messages, none};
+    std::string out;
+    run_cancellable(provider, turn, [&](Chunk chunk) {
+      if (chunk.kind == Chunk::Kind::Text) out += chunk.text;
+    }, &engine_cancel_);
+    if (engine_cancel_) throw Cancelled();
+    *characters += static_cast<long long>(system.size() + prompt.size() + out.size());
+    return out;
+  };
+  // Recherche mit Werkzeugen, aber nur den Web-Werkzeugen; Aktionen mit Freigabe werden immer abgelehnt.
+  ai.research = [this, provider, characters, current](const std::string& system, const std::string& prompt) {
+    json permissions = {{"web", current["tool_permissions"].value("web", false)}};
+    ToolCtx ctx{*db_, *secrets_, current["city"].get<std::string>(), permissions, current["provider"].get<std::string>()};
+    Confirmer deny = [](const std::string&, const std::string&) { return false; };
+    Emitter quiet = [](const json&) {};
+    std::vector<Msg> local{Msg::user(prompt)};
+    run_turn(provider, registry_, ctx, quiet, deny, system, local, 0, &engine_cancel_);
+    if (engine_cancel_) throw Cancelled();
+    long long used = static_cast<long long>(system.size());
+    for (const auto& m : local) used += static_cast<long long>(m.content.size());
+    *characters += used;
+    return !local.empty() && local.back().role == "assistant" ? local.back().content : std::string();
+  };
+  return ai;
+}
+
+json App::engine_command(const json& args) {
+  auto action = arg_string(args, "action");
+  auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  auto id = args.contains("id") && args["id"].is_number_integer() ? args["id"].get<long long>() : 0LL;
+  auto cents = args.contains("cents") && args["cents"].is_number_integer() ? args["cents"].get<long long>() : 0LL;
+  if (action == "status") return engine_->status();
+  auto current = settings();
+  if (!current["tool_permissions"].value("business", false)) throw Error("Aktiviere Business in den Einstellungen.");
+  if (action == "approve" || action == "reject") return engine_->decide(id, action == "approve", now);
+  if (action == "published") return engine_->mark_published(id, args.value("url", ""), now);
+  if (action == "sale") return engine_->record_sale(id, cents, args.value("currency", "EUR"), args.value("note", ""), now);
+  if (action == "expense") return engine_->record_expense(cents, args.value("currency", "EUR"), args.value("note", ""), now);
+  if (action == "daily") return engine_->set_daily(args.value("daily", false), now);
+  if (action == "stop") {
+    engine_cancel_ = true;
+    return engine_->status();
+  }
+  if (action == "open_folder") {
+    std::filesystem::create_directories(engine_->folder());
+    ShellExecuteW(nullptr, L"open", engine_->folder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return nullptr;
+  }
+  if (current["provider"] == "mock") throw Error("Die Money Engine braucht eine echte KI; die Demo kann sie nicht ausführen.");
+  if (action == "support") {
+    auto chars = std::make_shared<std::atomic<long long>>(0);
+    engine_cancel_ = false;
+    return {{"reply", engine_->support_reply(engine_ai(current, chars), id, args.value("question", ""))}};
+  }
+  if (action != "run") throw Error("Unbekannte Aktion der Money Engine.");
+  if (!current["tool_permissions"].value("web", false)) throw Error("Aktiviere Web & Wetter: Die Marktforschung braucht die Websuche.");
+  if (engine_busy_.exchange(true)) throw Error("Die Money Engine arbeitet schon.");
+  EngineAI ai;
+  try {
+    ai = engine_ai(current, std::make_shared<std::atomic<long long>>(0));
+  } catch (...) {
+    engine_busy_ = false;
+    throw;
+  }
+  engine_cancel_ = false;
+  engine_worker_ = std::jthread([this, ai, now](std::stop_token) {
+    try {
+      engine_->run_cycle(ai, now, &engine_cancel_);
+    } catch (const std::exception& error) {
+      emit_({{"type", "error"}, {"message", std::string("Money Engine: ") + error.what()}});
+    }
+    engine_busy_ = false;
+  });
+  auto snapshot = engine_->status();
+  snapshot["running"] = true;
+  snapshot["step"] = "Startet …";
+  return snapshot;
 }
 
 void App::autopilot_tick() {
@@ -883,6 +991,7 @@ json App::invoke(const std::string& command, const json& args) {
     auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     return db_->research_command(arg_string(args, "action"), duration, now, permissions.value("web", false));
   }
+  if (command == "manage_money_engine") return engine_command(args);
   if (command == "manage_autopilot") {
     std::optional<long long> duration;
     if (args.contains("durationSeconds") && args["durationSeconds"].is_number_integer()) duration = args["durationSeconds"].get<long long>();

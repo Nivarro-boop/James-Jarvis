@@ -81,6 +81,20 @@ Einmalig brauchst du:
 
 Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen an höchstens 3 vorhandenen Dateien, keine Aufträge, an denen schon jemand arbeitet, und ein Hinweis auf KI-Hilfe in jedem Pull Request. Fremder Code läuft nie auf deinem PC; James liest und ändert alles über GitHub. Bezahlt wird, wenn das Projekt den Pull Request annimmt, oft erst nach Tagen. Mit **„Autopilot stoppen“** hörst du jederzeit auf.
 
+## Money Engine: dein kleines Online-Geschäft
+
+Klick links auf das **Geldbörsen-Symbol** oder sag **„Money Engine“**. Mit **Zyklus starten** arbeitet James die Pipeline ab, einen Schritt je Modul:
+
+1. **Opportunity Scanner** sucht im Web Nischen für digitale Produkte, die James komplett selbst erstellen kann (Leitfäden, Tabellen-Vorlagen, druckbare Checklisten, kleine HTML-Werkzeuge).
+2. **Market Research** prüft Nachfrage und Konkurrenz mit Quellen und verwirft schwache Ideen. Ohne Beleg gibt es kein „weiter“.
+3. **Product Creator** erstellt das Produkt im Ordner **Produktordner** und lässt es von der Qualitätsprüfung streng prüfen; bei Mängeln überarbeitet er es einmal.
+4. **Sales Manager** schreibt den Verkaufstext mit **Preisvorschlag** und fragt dich: **Veröffentlichen freigeben** oder **Ablehnen**.
+5. Nach deinem Ja lädst **du** das Produkt auf Etsy oder Gumroad hoch und trägst die Adresse ein. Verkäufe und Ausgaben trägst du ein; nur das zählt als echte Zahl.
+
+**Jeden Tag selbst arbeiten** lässt James täglich einen Zyklus laufen. **Kundenfrage beantworten** entwirft eine Antwort, die du prüfst und selbst sendest. Bericht und Protokoll stehen unten im Dashboard. Die Marktanalyse und die Begründung für digitale Produkte stehen in `docs/MONEY-ENGINE.md`.
+
+Wichtig: Veröffentlichen, Verträge, Konten und Zahlungen macht immer ein zuständiger Erwachsener. Wer regelmäßig verkauft, betreibt ein Gewerbe; Gewerbe und Steuern vorher klären lassen.
+
 ## Wo ist mein Geld?
 
 Sag **„Wo ist mein Geld?“** oder **„Wie komme ich zu meinem Geld?“**. James fragt bei GitHub nach, wie weit jeder eingereichte Auftrag ist, und zeigt es im Fenster **Bezahlte Aufträge**:

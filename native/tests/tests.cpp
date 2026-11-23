@@ -29,6 +29,7 @@
 #include "learning.hpp"
 #include "local_llm.hpp"
 #include "mcp.hpp"
+#include "money_engine.hpp"
 #include "oauth.hpp"
 #include "ocr.hpp"
 #include "providers.hpp"
@@ -1296,6 +1297,109 @@ static void test_self_learning() {
   CHECK(app.invoke("delete_skill", {{"id", 99}}) == false);
 }
 
+static void test_money_engine() {
+  // Hilfsfunktionen: Dateinamen, Recherche-Urteil, Finanzen ohne erfundene Zahlen.
+  CHECK(engine_slug("Welpen-Checkliste für Anfänger!") == "welpen-checkliste-fuer-anfaenger" && engine_slug("???") == "produkt");
+  CHECK(throws([] { parse_product_files(json::object()); }) &&
+        throws([] { parse_product_files({{"files", {{{"name", "../boese.md"}, {"content", "x"}}}}}); }) &&
+        throws([] { parse_product_files({{"files", {{{"name", "programm.exe"}, {"content", "x"}}}}}); }) &&
+        throws([] { parse_product_files({{"files", {{{"name", "leer.md"}, {"content", ""}}}}}); }));
+  auto files = parse_product_files({{"files", {{{"name", "Checkliste.html"}, {"content", "<h1>Hi</h1>"}}, {{"name", "checkliste.HTML"}, {"content", "doppelt"}},
+                                                {{"name", "LIESMICH.md"}, {"content", "Anleitung"}}}}});
+  CHECK(files.size() == 2 && files[1].first == "LIESMICH.md");
+  auto judged = judge_research({{"demand", 4}, {"competition", 3.4}, {"price_low", 3}, {"price_high", 9.99},
+                                {"evidence", {{{"url", "https://etsy.com/x"}, {"note", "12 Treffer"}}, {{"url", "ftp://x"}, {"note", "weg"}}}}});
+  CHECK(judged["verdict"] == "go" && judged["score"] == 7 && judged["evidence"].size() == 1 && judged["price_high"] == 9.99);
+  CHECK(judge_research({{"demand", 5}, {"competition", 5}})["verdict"] == "no");  // ohne Beleg kein „go“
+  CHECK(judge_research({{"demand", 9}, {"competition", -2}, {"evidence", {{{"url", "https://a.at"}}}}})["demand"] == 5);
+  auto fin = engine_finance(json::array({{{"kind", "einnahme"}, {"cents", 900}, {"currency", "EUR"}},
+                                         {{"kind", "ausgabe"}, {"cents", 300}, {"currency", "EUR"}},
+                                         {{"kind", "ausgabe"}, {"cents", 40}, {"currency", "USD"}, {"estimated", true}}}));
+  CHECK(fin["income"]["EUR"] == 900 && fin["profit"]["EUR"] == 600 && fin["estimated_costs"]["USD"] == 40 && !fin["expenses"].contains("USD"));
+
+  // Ganzer Zyklus mit simulierter KI: Ideen, Recherche, Produkt, Prüfung, Verkaufstext, Freigabe.
+  Db db;
+  auto folder = std::filesystem::temp_directory_path() / L"james-engine-cycle-test";
+  std::filesystem::remove_all(folder);
+  std::vector<std::string> notes;
+  MoneyEngine engine(db, folder, {.notify = [&](const std::string& t, const std::string&) { notes.push_back(t); }});
+  int asks = 0;
+  bool first_review = true;
+  EngineAI ai;
+  ai.research = [&](const std::string&, const std::string& prompt) -> std::string {
+    if (prompt.find("Opportunity Scanner") != std::string::npos)
+      return R"({"ideas": [{"title": "Welpen-Checkliste", "niche": "Hundebesitzer", "format": "html", "buyer": "Neue Hundebesitzer", "why": "gefragt"},
+                           {"title": "Umzugsplaner", "niche": "Umzug", "format": "csv", "buyer": "Familien", "why": "Stress"}]})";
+    if (prompt.find("Welpen") != std::string::npos)
+      return R"(Ergebnis: {"demand": 4, "competition": 4, "price_low": 3, "price_high": 8, "evidence": [{"url": "https://www.etsy.com/search?q=welpen", "note": "wenige deutsche"}], "reasons": "Nische"})";
+    return R"({"demand": 2, "competition": 1, "evidence": []})";
+  };
+  ai.ask = [&](const std::string&, const std::string& prompt) -> std::string {
+    ++asks;
+    if (prompt.find("Produktentwicklung") != std::string::npos)
+      return R"({"name": "Welpen-Start-Checkliste", "description": "Druckbare Checkliste", "files": [{"name": "checkliste.html", "content": "<h1>Welpen</h1>"}, {"name": "LIESMICH.md", "content": "Öffnen und drucken."}]})";
+    if (prompt.find("Qualitätsprüfung") != std::string::npos) {
+      bool ok = !first_review;
+      first_review = false;
+      return ok ? R"({"ok": true})" : R"({"ok": false, "problems": "Impfplan fehlt"})";
+    }
+    if (prompt.find("Überarbeite") != std::string::npos)
+      return R"({"files": [{"name": "checkliste.html", "content": "<h1>Welpen</h1><p>Impfplan</p>"}, {"name": "LIESMICH.md", "content": "Öffnen und drucken."}]})";
+    if (prompt.find("Marketing") != std::string::npos)
+      return R"({"title": "Welpen-Checkliste zum Ausdrucken", "description": "Alles für die ersten Wochen.", "tags": ["welpe", "hund"], "price_eur": 4.9, "platform": "Etsy"})";
+    return "{}";
+  };
+  ai.characters = [] { return 400000LL; };
+  ai.price_per_million = 0;
+  auto now = 1795000000LL;
+  // Zyklus 1: zwei Ideen, Welpen „go“, Produkt erstellt, Prüfung findet Problem und überarbeitet.
+  auto st = engine.run_cycle(ai, now, nullptr);
+  CHECK(st["pipeline"]["ideas"] == 2 && st["pipeline"]["researched"] == 1 && st["pipeline"]["products"] == 1 && !st["running"].get<bool>());
+  auto product = st["products"][0];
+  CHECK(product["status"] == "entwurf" && product["data"]["revisions"] == 1);
+  CHECK(read_file(folder / widen(std::format("{}-welpen-start-checkliste", product["id"].get<long long>())) / L"checkliste.html").find("Impfplan") != std::string::npos);
+  // Zyklus 2: Umzugsplaner verworfen, Prüfung bestanden, Verkaufstext und Freigabe.
+  st = engine.run_cycle(ai, now + 100, nullptr);
+  CHECK(st["pipeline"]["rejected"] == 1 && st["pipeline"]["approvals_open"] == 1 && st["approvals"][0]["data"]["price_eur"] == 4.9);
+  CHECK(std::ranges::find(notes, "Money Engine: Freigabe nötig") != notes.end() && st["report"].get<std::string>().find("1 warten auf Freigabe") != std::string::npos);
+  auto product_id = st["products"][0]["id"].get<long long>();
+  CHECK(read_file(folder / widen(std::format("{}-welpen-start-checkliste", product_id)) / L"VERKAUFSTEXT.md").find("Vorschlag der KI") != std::string::npos);
+  // Ohne Freigabe nicht veröffentlichen; nach dem Ja nur mit https-Adresse.
+  CHECK(throws([&] { engine.mark_published(product_id, "https://etsy.com/listing/1", now); }));
+  auto approval = st["approvals"][0]["id"].get<long long>();
+  st = engine.decide(approval, true, now + 200);
+  CHECK(st["pipeline"]["approvals_open"] == 0 && st["products"][0]["status"] == "freigegeben" && throws([&] { engine.decide(approval, true, now); }));
+  CHECK(throws([&] { engine.mark_published(product_id, "etsy.com", now); }));
+  st = engine.mark_published(product_id, "https://www.etsy.com/listing/123", now + 300);
+  CHECK(st["pipeline"]["published"] == 1);
+  // Echte Zahlen kommen nur vom Menschen.
+  CHECK(st["finance"]["income"].empty());
+  st = engine.record_sale(product_id, 490, "EUR", "Etsy", now + 400);
+  st = engine.record_expense(120, "EUR", "Etsy-Gebühr", now + 500);
+  CHECK(st["finance"]["profit"]["EUR"] == 370 && throws([&] { engine.record_sale(product_id, 0, "EUR", "", now); }) &&
+        throws([&] { engine.record_expense(100, "EUR", "", now); }));
+  CHECK(engine_lessons(db.engine_items("product", 10), db.engine_money_list(10)).find("Bisher verkauft") != std::string::npos);
+  // Täglich arbeiten: eingeschaltet und letzter Zyklus lange her.
+  engine.set_daily(true, now);
+  CHECK(!engine.wants_daily_cycle(now + 600) && engine.wants_daily_cycle(now + 25 * 3600));
+  // Fehler eines Moduls stoppt den Zyklus nicht; Stopp bricht ab.
+  ai.ask = [](const std::string&, const std::string&) -> std::string { throw Error("KI nicht erreichbar"); };
+  db.engine_put("idea", "recherchiert", {{"title", "X"}, {"research", {{"score", 9}}}}, now);
+  st = engine.run_cycle(ai, now + 700, nullptr);
+  CHECK(std::ranges::any_of(st["log"], [](const json& l) { return l["level"] == "fehler"; }) && !st["running"].get<bool>());
+  std::atomic<bool> stop{true};
+  st = engine.run_cycle(ai, now + 800, &stop);
+  CHECK(st["log"][0]["text"] == "Zyklus gestoppt.");
+  std::filesystem::remove_all(folder);
+
+  // App: Befehle, Rechte, Demo ohne KI.
+  Log log;
+  App app({}, log.emitter());
+  CHECK(app.invoke("manage_money_engine", {{"action", "status"}}).contains("pipeline"));
+  CHECK(throws([&] { app.invoke("manage_money_engine", {{"action", "fly"}}); }));
+  CHECK(tool_allowed(default_permissions(), "money_engine") && Registry::standard().get("money_engine"));
+}
+
 static void test_autopilot() {
   // Issue-Adressen: nur echte GitHub-Issues.
   auto ref = parse_issue_url("https://github.com/acme/web-app/issues/42");
@@ -1748,6 +1852,7 @@ int main(int argc, char** argv) {
   test_reminders();
   test_autopilot();
   test_self_learning();
+  test_money_engine();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

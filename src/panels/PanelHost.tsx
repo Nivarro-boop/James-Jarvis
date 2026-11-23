@@ -12,6 +12,7 @@ import { StudyTimer } from "./StudyTimer";
 import { AgentsPanel, LocalFiles } from "./AgentsPanel";
 import { RemindersPanel } from "./Reminders";
 import { RoutinesPanel, SkillsPanel } from "./Learned";
+import { MoneyEnginePanel } from "./MoneyEngine";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -97,6 +98,8 @@ function Body({ panel }: { panel: Panel }) {
       return <RemindersPanel data={d} />;
     case "skills":
       return <SkillsPanel data={d} />;
+    case "money_engine":
+      return <MoneyEnginePanel data={d} />;
     case "routines":
       return <RoutinesPanel data={d} />;
     case "weather":

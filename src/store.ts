@@ -19,7 +19,7 @@ import { learnedText } from "./learnedText";
 let initPromise: Promise<void> | null = null;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files", "reminders"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
 
 interface Store {
   ready: boolean;
@@ -62,6 +62,10 @@ interface Store {
   /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
   openConversation: (id: number) => Promise<void>;
   closePanel: (id: string) => void;
+  /** Öffnet ein Panel ohne Werkzeug, etwa die Money Engine aus der Seitenleiste. */
+  openPanel: (kind: string, title: string, data: unknown) => void;
+  /** Letzter Stand der Money Engine; kommt als Ereignis aus dem Kern. */
+  moneyEngine: any | null;
   showResearch: () => Promise<void>;
   /** Öffnet die fälligen Lernkarten direkt, ohne das Modell zu fragen. */
   showFlashcards: () => Promise<void>;
@@ -276,6 +280,11 @@ export const useStore = create<Store>((set, get) => ({
     } finally { set({ submitting: false }); }
   },
 
+  openPanel: (kind, title, data) => {
+    const rest = get().panels.filter(p => p.kind !== kind);
+    set({ panels: [{ id: kind, kind, title, data }, ...rest].slice(0, 8), focusedPanel: null });
+  },
+  moneyEngine: null,
   closePanel: (id) => set({
     panels: get().panels.filter((p) => p.id !== id),
     focusedPanel: get().focusedPanel === id ? null : get().focusedPanel,
@@ -369,7 +378,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     }
     case "panel": {
       const rest = get().panels.filter((p) => p.id !== ev.id && !(SINGLETON.has(ev.kind) && p.kind === ev.kind));
-      const id = ev.kind === "earning_research" ? "earning_research" : ev.id;
+      const id = ev.kind === "earning_research" || ev.kind === "money_engine" ? ev.kind : ev.id;
       const panels = [{ id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8);
       // Ein neues Werkzeugergebnis soll auch aus der Großansicht sichtbar sein.
       set({ panels, focusedPanel: get().focusedPanel === id ? id : null });
@@ -406,6 +415,9 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "autopilot":
       set({ autopilot: normalizeAutopilot(ev.status) });
+      break;
+    case "money_engine":
+      set({ moneyEngine: ev.status });
       break;
     case "learned": {
       const text = learnedText(ev.facts, ev.skills);

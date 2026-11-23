@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS reminders_open ON reminders (fired, due);
 CREATE TABLE IF NOT EXISTS skills (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, use_when TEXT NOT NULL, steps TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'agent', created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, prompt TEXT NOT NULL, at TEXT NOT NULL, days INTEGER NOT NULL, next_run INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, last_result TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS engine_items (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS engine_items_kind ON engine_items (kind, id);
+CREATE TABLE IF NOT EXISTS engine_log (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, module TEXT NOT NULL, level TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS engine_finance (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, cents INTEGER NOT NULL, currency TEXT NOT NULL, source TEXT NOT NULL, note TEXT NOT NULL, estimated INTEGER NOT NULL DEFAULT 0, product INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS study_days (day INTEGER PRIMARY KEY, reviews INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0);
 )";
 
@@ -665,6 +669,79 @@ void Db::routine_done(long long id, long long ran, long long next_run, const std
   std::lock_guard lock(mutex_);
   Stmt(db_, "UPDATE routines SET last_run = ?1, next_run = ?2, last_result = ?3 WHERE id = ?4")
       .bind(1, ran).bind(2, next_run).bind(3, result).bind(4, id).step();
+}
+
+json Db::engine_items(const std::string& kind, size_t limit) {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, kind, status, data, created, updated FROM engine_items WHERE kind = ?1 ORDER BY id DESC LIMIT ?2");
+  rows.bind(1, kind).bind(2, static_cast<long long>(limit));
+  json out = json::array();
+  while (rows.step()) {
+    auto data = json::parse(rows.text(3), nullptr, false);
+    out.push_back({{"id", rows.integer(0)}, {"kind", rows.text(1)}, {"status", rows.text(2)}, {"data", data.is_discarded() ? json::object() : data},
+                   {"created", rows.integer(4)}, {"updated", rows.integer(5)}});
+  }
+  return out;
+}
+
+long long Db::engine_put(const std::string& kind, const std::string& status, const json& data, long long now_unix) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "INSERT INTO engine_items (kind, status, data, created, updated) VALUES (?1, ?2, ?3, ?4, ?4)")
+      .bind(1, kind).bind(2, status).bind(3, data.dump()).bind(4, now_unix).step();
+  return sqlite3_last_insert_rowid(db_);
+}
+
+bool Db::engine_update(long long id, const std::string& status, const std::optional<json>& data, long long now_unix) {
+  std::lock_guard lock(mutex_);
+  if (data) Stmt(db_, "UPDATE engine_items SET status = ?1, data = ?2, updated = ?3 WHERE id = ?4").bind(1, status).bind(2, data->dump()).bind(3, now_unix).bind(4, id).step();
+  else Stmt(db_, "UPDATE engine_items SET status = ?1, updated = ?2 WHERE id = ?3").bind(1, status).bind(2, now_unix).bind(3, id).step();
+  return sqlite3_changes(db_) > 0;
+}
+
+std::optional<json> Db::engine_get(long long id) {
+  std::lock_guard lock(mutex_);
+  Stmt row(db_, "SELECT id, kind, status, data, created, updated FROM engine_items WHERE id = ?1");
+  row.bind(1, id);
+  if (!row.step()) return std::nullopt;
+  auto data = json::parse(row.text(3), nullptr, false);
+  return json{{"id", row.integer(0)}, {"kind", row.text(1)}, {"status", row.text(2)}, {"data", data.is_discarded() ? json::object() : data},
+              {"created", row.integer(4)}, {"updated", row.integer(5)}};
+}
+
+void Db::engine_log(long long time, const std::string& module, const std::string& level, const std::string& text) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "INSERT INTO engine_log (time, module, level, text) VALUES (?1, ?2, ?3, ?4)").bind(1, time).bind(2, module).bind(3, level).bind(4, text).step();
+  Stmt(db_, "DELETE FROM engine_log WHERE id <= (SELECT MAX(id) FROM engine_log) - 2000").step();
+}
+
+json Db::engine_logs(size_t limit) {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, time, module, level, text FROM engine_log ORDER BY id DESC LIMIT ?1");
+  rows.bind(1, static_cast<long long>(limit));
+  json out = json::array();
+  while (rows.step())
+    out.push_back({{"id", rows.integer(0)}, {"time", rows.integer(1)}, {"module", rows.text(2)}, {"level", rows.text(3)}, {"text", rows.text(4)}});
+  return out;
+}
+
+long long Db::engine_money(long long time, const std::string& kind, long long cents, const std::string& currency, const std::string& source,
+                           const std::string& note, bool estimated, long long product) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "INSERT INTO engine_finance (time, kind, cents, currency, source, note, estimated, product) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
+      .bind(1, time).bind(2, kind).bind(3, cents).bind(4, currency).bind(5, source).bind(6, note).bind(7, static_cast<long long>(estimated ? 1 : 0))
+      .bind(8, product).step();
+  return sqlite3_last_insert_rowid(db_);
+}
+
+json Db::engine_money_list(size_t limit) {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, time, kind, cents, currency, source, note, estimated, product FROM engine_finance ORDER BY id DESC LIMIT ?1");
+  rows.bind(1, static_cast<long long>(limit));
+  json out = json::array();
+  while (rows.step())
+    out.push_back({{"id", rows.integer(0)}, {"time", rows.integer(1)}, {"kind", rows.text(2)}, {"cents", rows.integer(3)}, {"currency", rows.text(4)},
+                   {"source", rows.text(5)}, {"note", rows.text(6)}, {"estimated", rows.integer(7) != 0}, {"product", rows.integer(8)}});
+  return out;
 }
 
 bool Db::cancel_reminder(long long id) {

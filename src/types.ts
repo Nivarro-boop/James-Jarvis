@@ -23,6 +23,7 @@ export type UiEvent =
   | { type: "autopilot"; status: unknown }
   | { type: "learned"; facts: string[]; skills: { name: string; created: boolean }[] }
   | { type: "routine"; id: number; prompt: string; text: string }
+  | { type: "money_engine"; status: unknown }
   | { type: "settings_changed" };
 
 export type { ChatMessage } from "./chatLogic";

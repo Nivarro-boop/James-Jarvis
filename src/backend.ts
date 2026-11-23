@@ -24,6 +24,8 @@ interface Backend {
   autopilot(action: "start" | "stop" | "status" | "check", durationSeconds?: number): Promise<unknown>;
   /** Selbstfinanzierte Läufe ein/aus, Anteil der Einnahmen für neue Läufe, KI-Preis je Million Tokens (USD). */
   autopilotConfig(selfFunded: boolean, percent: number, price: number): Promise<unknown>;
+  /** Jarvis Money Engine: status, run, stop, approve, reject, published, sale, expense, support, daily, open_folder. */
+  moneyEngine(args: Record<string, unknown>): Promise<any>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -139,6 +141,7 @@ async function realBackend(): Promise<Backend> {
     research: (action, durationSeconds) => invoke("manage_earning_research", { action, durationSeconds }),
     autopilot: (action, durationSeconds) => invoke("manage_autopilot", { action, durationSeconds }),
     autopilotConfig: (selfFunded, percent, price) => invoke("manage_autopilot", { action: "config", selfFunded, percent, price }),
+    moneyEngine: (args) => invoke("manage_money_engine", args),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -352,6 +355,9 @@ function mockBackend(): Backend {
         emit({ type: "panel", id: "p" + id, kind: "payout_options", title: "Geld auszahlen", data: {} });
         await answer(id, "Wähle den Anbieter, bei dem die Zahlung eingegangen ist.");
       }
+    } else if (/money engine|mein geschäft/i.test(text)) {
+      emit({ type: "panel", id: "p" + id, kind: "money_engine", title: "Money Engine", data: engine });
+      await answer(id, "Hier ist die Money Engine. In der Vorschau zeigt ein Zyklus nur Beispieldaten.");
     } else if (/gelernt|fähigkeit/i.test(text)) {
       emit({ type: "panel", id: "p" + id, kind: "skills", title: "Fähigkeiten", data: { skills: demoSkills } });
       await answer(id, demoSkills.length ? "Das habe ich bisher selbst gelernt. In der Desktop-App lerne ich nach Aufgaben mit mehreren Schritten dazu." : "Noch nichts gelernt.");
@@ -635,10 +641,80 @@ function mockBackend(): Backend {
     pilotUpdate({ ledger: { ...ledger, pool_usd: Math.floor(usd * percent / 100) - ledger.costs_usd } });
     return pilot;
   };
+  // Money Engine der Vorschau: ein Zyklus erzeugt klar markierte Beispieldaten; echte KI und Dateien gibt es nur in der Desktop-App.
+  let engine: any = { running: false, step: "", daily: false, folder: "", demo: true, report: "", log: [], ideas: [], products: [], approvals: [],
+    pipeline: { ideas: 0, researched: 0, rejected: 0, products: 0, approvals_open: 0, freigegeben: 0, published: 0 },
+    finance: { income: {}, expenses: {}, profit: {}, estimated_costs: {} } };
+  const engineUpdate = (change: object) => { engine = { ...engine, ...change }; emit({ type: "money_engine", status: engine }); };
+  const enginePipeline = () => {
+    const count = (list: any[], ...states: string[]) => list.filter(i => states.includes(i.status)).length;
+    engineUpdate({ pipeline: { ideas: engine.ideas.length, researched: count(engine.ideas, "recherchiert", "produkt"), rejected: count(engine.ideas, "verworfen"),
+      products: engine.products.length, approvals_open: engine.approvals.length, freigegeben: count(engine.products, "freigegeben"),
+      published: count(engine.products, "veröffentlicht") } });
+  };
+  const engineLog = (module: string, text: string) => engineUpdate({ log: [{ id: Date.now(), time: Math.floor(Date.now() / 1000), module, level: "info", text }, ...engine.log].slice(0, 15) });
+  const moneyEngine = async (args: Record<string, unknown>) => {
+    const now = Math.floor(Date.now() / 1000);
+    const product = engine.products.find((p: any) => p.id === args.id);
+    switch (args.action) {
+      case "run": {
+        if (engine.running) throw new Error("Die Money Engine arbeitet schon.");
+        const steps: [number, string, () => void][] = [
+          [0, "Opportunity Scanner: sucht Nischen …", () => {
+            engine.ideas = [{ id: 1, status: "neu", data: { title: "Beispiel: Welpen-Checkliste zum Ausdrucken" }, created: now, updated: now },
+              { id: 2, status: "neu", data: { title: "Beispiel: Umzugsplaner als Tabelle" }, created: now, updated: now }];
+            engineLog("Opportunity Scanner", "2 neue Ideen gefunden (Beispiel).");
+          }],
+          [1500, "Market Research: prüft „Beispiel: Welpen-Checkliste“ …", () => {
+            engine.ideas[0] = { ...engine.ideas[0], status: "produkt", data: { ...engine.ideas[0].data, research: { demand: 4, competition: 4 } } };
+            engineLog("Market Research", "„Welpen-Checkliste“: Nachfrage 4, Konkurrenz 4 → weiter (Beispiel).");
+          }],
+          [3000, "Product Creator: erstellt „Beispiel: Welpen-Checkliste“ …", () => {
+            engine.products = [{ id: 3, status: "freigabe_nötig", data: { name: "Beispiel: Welpen-Start-Checkliste", files: ["checkliste.html", "LIESMICH.md", "VERKAUFSTEXT.md"],
+              listing: { price_eur: 4.9 } }, created: now, updated: now }];
+            engine.approvals = [{ id: 4, status: "offen", data: { title: "Welpen-Checkliste zum Ausdrucken (Beispiel)", price_eur: 4.9, platform: "Etsy",
+              text: "Alles für die ersten Wochen mit Welpen: Einkaufsliste, Tierarzttermine, Erziehungsplan. Druckfertig." }, created: now, updated: now }];
+            engineLog("Sales Manager", "Freigabe angefragt (Beispiel).");
+          }],
+        ];
+        engineUpdate({ running: true, step: "Startet …" });
+        steps.forEach(([ms, step, run]) => setTimeout(() => { if (!engine.running) return; engineUpdate({ step }); run(); enginePipeline(); }, ms));
+        setTimeout(() => {
+          if (!engine.running) return;
+          engineUpdate({ running: false, step: "", report: "Bericht (Beispiel)\nIdeen: 2 gesamt, 1 geprüft.\nProdukte: 1 erstellt, 1 wartet auf Freigabe.\nEchte Einnahmen: 0.\nNächster Schritt: Offene Freigaben prüfen." });
+        }, 4500);
+        return engine;
+      }
+      case "stop": engineUpdate({ running: false, step: "" }); return engine;
+      case "daily": engineUpdate({ daily: !!args.daily }); return engine;
+      case "approve": case "reject":
+        engine.approvals = engine.approvals.filter((a: any) => a.id !== args.id);
+        engine.products = engine.products.map((p: any) => ({ ...p, status: args.action === "approve" ? "freigegeben" : "abgelehnt",
+          data: { ...p.data, todo: args.action === "approve" ? "Auf Etsy hochladen und danach die Adresse eintragen." : undefined } }));
+        engineLog("Sales Manager", args.action === "approve" ? "Freigegeben (Beispiel)." : "Abgelehnt (Beispiel).");
+        enginePipeline();
+        return engine;
+      case "published":
+        if (product) Object.assign(product, { status: "veröffentlicht", data: { ...product.data, url: args.url, todo: undefined } });
+        enginePipeline();
+        return engine;
+      case "sale": case "expense": {
+        const key = args.action === "sale" ? "income" : "expenses";
+        const finance = { ...engine.finance, [key]: { EUR: (engine.finance[key].EUR ?? 0) + Number(args.cents) } };
+        finance.profit = { EUR: (finance.income.EUR ?? 0) - (finance.expenses.EUR ?? 0) };
+        engineUpdate({ finance });
+        engineLog("Revenue Tracker", args.action === "sale" ? "Verkauf eingetragen." : "Ausgabe eingetragen.");
+        return engine;
+      }
+      case "support": return { reply: "Hallo! Danke für deine Nachricht. (Beispiel: In der Desktop-App entwirft die KI hier eine Antwort.)" };
+      default: return engine;
+    }
+  };
   return {
     research,
     autopilot,
     autopilotConfig,
+    moneyEngine,
     planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,

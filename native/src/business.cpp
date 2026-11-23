@@ -425,6 +425,10 @@ std::shared_ptr<Provider> direct_command(const std::string& text) {
     return std::make_shared<Direct>("earning_research", json{{"action", "status"}});
   if (normalized == "stoppe die auftragssuche" || normalized == "auftragssuche stoppen" || normalized == "beende die auftragssuche")
     return std::make_shared<Direct>("earning_research", json{{"action", "stop"}});
+  if (normalized == "money engine" || normalized == "zeig die money engine" || normalized == "geschäft" || normalized == "mein geschäft")
+    return std::make_shared<Direct>("money_engine", json{{"action", "status"}});
+  if (normalized == "money engine starten" || normalized == "starte die money engine" || normalized == "geschäft starten")
+    return std::make_shared<Direct>("money_engine", json{{"action", "run"}});
   if (normalized == "wo ist mein geld" || normalized == "wie komme ich zu meinem geld" || normalized == "geld status" ||
       normalized == "geldstatus" || normalized == "wie komme ich an mein geld" || normalized == "wann bekomme ich mein geld")
     return std::make_shared<Direct>("money_status", json::object());

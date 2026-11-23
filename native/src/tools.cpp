@@ -1314,6 +1314,22 @@ Registry Registry::standard() {
                                    ctx.db.research_command("status", std::nullopt, now, web));
                }});
 
+  t.push_back({"money_engine",
+               "Öffnet die Jarvis Money Engine (kleines Online-Geschäft mit digitalen Produkten) oder startet einen Arbeitszyklus: "
+               "Nischen suchen, Markt prüfen, Produkt erstellen und prüfen, Verkaufstext schreiben. Veröffentlichen und Zahlungen gibt "
+               "immer der Nutzer frei.",
+               schema({{"action", {{"type", "string"}, {"enum", {"status", "run"}}}}}, {"action"}), false,
+               [](const json& a) { return std::string(text_arg(a, "action") == "run" ? "Money Engine starten" : "Money Engine anzeigen"); },
+               [](const json& a, ToolCtx& ctx) {
+                 if (!ctx.money_engine) throw Error("Die Money Engine ist hier nicht verfügbar.");
+                 auto status = ctx.money_engine({{"action", text_arg(a, "action") == "run" ? "run" : "status"}});
+                 auto p = status.value("pipeline", json::object());
+                 auto text = std::format("Money Engine: {} Ideen, {} Produkte, {} offene Freigaben, {} veröffentlicht.{}", p.value("ideas", 0),
+                                         p.value("products", 0), p.value("approvals_open", 0), p.value("published", 0),
+                                         text_arg(a, "action") == "run" ? " Ein Zyklus läuft jetzt im Hintergrund." : "");
+                 return with_panel(text, "money_engine", "Money Engine", status);
+               }});
+
   t.push_back({"money_status",
                "Beantwortet „Wo ist mein Geld?“ und „Wie komme ich zu meinem Geld?“: prüft bei GitHub, ob eingereichte Aufträge "
                "angenommen und von Algora bezahlt wurden, und nennt den nächsten Schritt bis zum Bankkonto.",

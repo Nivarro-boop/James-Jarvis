@@ -108,6 +108,22 @@ class Db {
   std::vector<std::tuple<long long, std::string, std::string, int>> due_routines(long long now);
   void routine_done(long long id, long long ran, long long next_run, const std::string& result);
 
+  /// Money Engine: Ideen, Produkte, Freigaben, Berichte und Einstellungen als JSON je Art (`kind`) mit Status.
+  long long engine_put(const std::string& kind, const std::string& status, const json& data, long long now);
+  /// Neuer Status und optional neue Daten; false = unbekannt.
+  bool engine_update(long long id, const std::string& status, const std::optional<json>& data, long long now);
+  /// {id, kind, status, data, created, updated}; nullopt = unbekannt.
+  std::optional<json> engine_get(long long id);
+  /// Neueste zuerst, höchstens `limit`.
+  json engine_items(const std::string& kind, size_t limit);
+  /// Protokoll der Module; ältere Einträge über 2000 werden gelöscht.
+  void engine_log(long long time, const std::string& module, const std::string& level, const std::string& text);
+  json engine_logs(size_t limit);
+  /// Buchung: kind einnahme oder ausgabe, `estimated` = Schätzung (KI-Kosten), `product` = zugehöriges Produkt oder 0.
+  long long engine_money(long long time, const std::string& kind, long long cents, const std::string& currency, const std::string& source,
+                         const std::string& note, bool estimated, long long product);
+  json engine_money_list(size_t limit);
+
   /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
   json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);
   /// Fällige Suche: (Generation, Ende). Eine Generation kennzeichnet einen Lauf, auch nach Stopp und Neustart.

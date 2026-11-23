@@ -39,6 +39,8 @@ struct ToolCtx {
   std::function<std::vector<SubResult>(const std::vector<SubTask>&)> delegate;
   /// Autopilot: "start" (mit Sekunden), "status" oder "stop". Liefert seinen Zustand; nur im Hauptagenten gesetzt.
   std::function<json(const std::string& action, std::optional<long long> seconds)> autopilot;
+  /// Money Engine: {"action": "status" | "run" | …}; liefert den Zustand fürs Dashboard. Nur im Hauptagenten gesetzt.
+  std::function<json(const json& args)> money_engine;
 };
 
 struct Tool {

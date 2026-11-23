@@ -15,6 +15,7 @@
 
 #include "agent.hpp"
 #include "autopilot.hpp"
+#include "money_engine.hpp"
 #include "db.hpp"
 #include "mcp.hpp"
 #include "providers.hpp"
@@ -100,6 +101,13 @@ class App {
   std::optional<json> refresh_next_;
   /// Sucht im Hintergrund nach bezahlten Aufträgen, solange eine Suche läuft. Zuletzt, damit es zuerst endet.
   std::unique_ptr<Autopilot> autopilot_;
+  /// Jarvis Money Engine; ein Zyklus läuft im eigenen Thread und lässt sich stoppen.
+  std::unique_ptr<MoneyEngine> engine_;
+  std::atomic<bool> engine_cancel_{false};
+  /// Ein Zyklus ist gestartet und sein Thread noch nicht fertig.
+  std::atomic<bool> engine_busy_{false};
+  json engine_command(const json& args);
+  EngineAI engine_ai(const json& current, std::shared_ptr<std::atomic<long long>> characters);
   /// Startet, zeigt oder stoppt den Autopiloten. Wirft `Error` mit Meldung für die Oberfläche.
   json autopilot_command(const std::string& action, std::optional<long long> seconds, bool funded = false);
   /// Im Hintergrund: Geld-Stand regelmäßig prüfen und aus dem Topf finanzierte Läufe starten.
@@ -124,6 +132,7 @@ class App {
   std::jthread research_worker_;
   std::jthread reminder_worker_;
   std::jthread learn_worker_;
+  std::jthread engine_worker_;
   std::jthread routine_worker_;
   /// Verbindet eingerichtete Apps im Hintergrund neu, ohne Speichern oder Start aufzuhalten.
   std::jthread connector_refresh_;

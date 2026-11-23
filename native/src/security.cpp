@@ -48,7 +48,7 @@ bool tool_allowed(const json& p, const std::string& tool) {
   if (notes.count(tool)) return flag(p, "notes");
   if (tool == "earning_research" || tool == "plan_paid_work" || tool == "add_income" || tool == "list_income")
     return flag(p, "business");
-  if (tool == "payout_options" || tool == "start_autopilot" || tool == "autopilot_status" || tool == "money_status") return flag(p, "business") && flag(p, "web");
+  if (tool == "payout_options" || tool == "start_autopilot" || tool == "autopilot_status" || tool == "money_status" || tool == "money_engine") return flag(p, "business") && flag(p, "web");
   if (tool == "remember" || tool == "forget_memory" || tool == "save_skill" || tool == "use_skill" || tool == "list_skills" ||
       tool == "forget_skill" || tool == "search_conversations")
     return flag(p, "memory");
