@@ -221,6 +221,72 @@ std::vector<PaidIssue> paid_offers(const json& response) {
   return hits;
 }
 
+std::vector<PaidIssue> opire_offers(const json& response) {
+  static const std::regex issue_url(R"(^https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*$)");
+  std::vector<PaidIssue> out;
+  if (!response.is_array()) return out;
+  for (const auto& item : response) {
+    if (!item.is_object() || item.value("platform", "") != "GitHub") continue;
+    auto url = item.value("url", "");
+    auto title = trim(item.value("title", ""));
+    if (!std::regex_match(url, issue_url) || title.empty()) continue;
+    auto busy = [&](const char* key) { return item.contains(key) && item[key].is_array() && !item[key].empty(); };
+    if (busy("claimerUsers") || busy("tryingUsers")) continue;
+    auto price = item.value("pendingPrice", json::object());
+    if (!price.is_object() || price.value("unit", "") != "USD_CENT" || !price["value"].is_number_integer()) continue;
+    auto cents = price["value"].get<long long>();
+    if (cents <= 0) continue;
+    out.push_back({utf8_prefix(title, 200), url, cents % 100 ? std::format("${}.{:02}", cents / 100, cents % 100) : std::format("${}", cents / 100),
+                   "Opire", ""});
+  }
+  return out;
+}
+
+std::vector<PaidIssue> superteam_offers(const json& response, const std::string& now_iso) {
+  static const std::regex slug(R"(^[a-z0-9-]{1,120}$)");
+  std::vector<PaidIssue> out;
+  if (!response.is_array()) return out;
+  for (const auto& item : response) {
+    if (!item.is_object() || item.value("type", "") != "bounty" || item.value("status", "") != "OPEN") continue;
+    if (item.value("isWinnersAnnounced", false)) continue;
+    auto deadline = item.contains("deadline") && item["deadline"].is_string() ? item["deadline"].get<std::string>() : "";
+    if (deadline.size() < 10 || deadline <= now_iso) continue;
+    auto name = item.value("slug", "");
+    auto title = trim(item.value("title", ""));
+    if (!std::regex_match(name, slug) || title.empty() || !item["rewardAmount"].is_number()) continue;
+    auto amount = item["rewardAmount"].get<double>();
+    auto token = item.value("token", "");
+    if (amount <= 0 || token.empty() || token.size() > 12) continue;
+    long long submissions = 0;
+    if (item.contains("_count") && item["_count"].is_object() && item["_count"].contains("Submission") && item["_count"]["Submission"].is_number_integer())
+      submissions = item["_count"]["Submission"].get<long long>();
+    auto note = std::format("Wettbewerb, nur Gewinner werden bezahlt · {} Einreichungen · bis {}.{}.", submissions, deadline.substr(8, 2), deadline.substr(5, 2));
+    out.push_back({utf8_prefix(title, 200), "https://superteam.fun/earn/listing/" + name,
+                   std::format("{} {}", static_cast<long long>(std::llround(amount)), token), "Superteam Earn", note});
+  }
+  return out;
+}
+
+std::vector<PaidIssue> search_other_offers(int timeout_ms) {
+  std::vector<PaidIssue> out;
+  try {
+    auto response = http({.url = "https://superteam.fun/api/listings?type=bounty&take=40",
+                          .headers = {{"User-Agent", "James-Desktop"}, {"Accept", "application/json"}},
+                          .timeout_ms = timeout_ms});
+    if (response.ok()) {
+      std::time_t now = std::time(nullptr);
+      std::tm utc{};
+      gmtime_s(&utc, &now);
+      char iso[32];
+      std::strftime(iso, sizeof iso, "%Y-%m-%dT%H:%M:%S", &utc);
+      out = superteam_offers(json::parse(response.body, nullptr, false), iso);
+    }
+  } catch (const std::exception&) {
+    // Quelle nicht erreichbar: die übrigen Treffer bleiben.
+  }
+  return out;
+}
+
 std::vector<PaidIssue> search_paid_issues(int timeout_ms) {
   // Mehrere Kennzeichnungen: allgemeine Prämien und die von Algora („💎 Bounty“). Eine fehlgeschlagene
   // Zusatzsuche verwirft die Treffer der anderen nicht.
@@ -238,6 +304,15 @@ std::vector<PaidIssue> search_paid_issues(int timeout_ms) {
     }
     for (auto& hit : paid_offers(json::parse(response.body, nullptr, false)))
       if (seen.insert(hit.url).second) hits.push_back(std::move(hit));
+  }
+  // Opire: weitere GitHub-Prämien mit genauem Betrag, die nicht immer als „bounty“ markiert sind.
+  try {
+    auto response = http({.url = "https://api.opire.dev/rewards", .headers = {{"User-Agent", "James-Desktop"}, {"Accept", "application/json"}},
+                          .timeout_ms = timeout_ms});
+    if (response.ok())
+      for (auto& hit : opire_offers(json::parse(response.body, nullptr, false)))
+        if (seen.insert(hit.url).second) hits.push_back(std::move(hit));
+  } catch (const std::exception&) {
   }
   if (hits.empty() && failure) throw Error(*failure);
   return hits;

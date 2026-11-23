@@ -1380,6 +1380,30 @@ static void test_autopilot() {
                                            {{"status", "übersprungen"}, {"title", "Groß"}}}}});
   CHECK(money.starts_with("Eingereicht: 2. Bezahlt: 1, angenommen: 0, wartet: 1") && money.find("Typo ($50): bezahlt") != std::string::npos &&
         money.find("algora.io unter Transaktionen") != std::string::npos);
+  // Weitere Quellen: Opire (GitHub-Prämien mit Betrag) und Superteam Earn (Wettbewerbe zum Selbermachen).
+  json opire = json::array({
+      {{"platform", "GitHub"}, {"url", "https://github.com/a/b/issues/3"}, {"title", "Fix crash"}, {"claimerUsers", json::array()},
+       {"tryingUsers", json::array()}, {"pendingPrice", {{"value", 4250}, {"unit", "USD_CENT"}}}},
+      {{"platform", "GitHub"}, {"url", "https://github.com/a/b/issues/4"}, {"title", "Taken"}, {"claimerUsers", json::array({"x"})},
+       {"tryingUsers", json::array()}, {"pendingPrice", {{"value", 1000}, {"unit", "USD_CENT"}}}},
+      {{"platform", "GitLab"}, {"url", "https://gitlab.com/a/b/-/issues/1"}, {"title", "Other"}, {"pendingPrice", {{"value", 1000}, {"unit", "USD_CENT"}}}},
+      {{"platform", "GitHub"}, {"url", "https://github.com/a/b/issues/5"}, {"title", "Even"}, {"pendingPrice", {{"value", 10000}, {"unit", "USD_CENT"}}}}});
+  auto fromOpire = opire_offers(opire);
+  CHECK(fromOpire.size() == 2 && fromOpire[0].reward == "$42.50" && fromOpire[0].source == "Opire" && fromOpire[1].reward == "$100");
+  CHECK(opire_offers(json::object()).empty());
+  json superteam = json::array({
+      {{"type", "bounty"}, {"status", "OPEN"}, {"deadline", "2026-12-13T22:59:59.000Z"}, {"slug", "write-an-article"}, {"title", "Write an article"},
+       {"rewardAmount", 500}, {"token", "USDC"}, {"isWinnersAnnounced", false}, {"_count", {{"Submission", 42}}}},
+      {{"type", "bounty"}, {"status", "OPEN"}, {"deadline", "2026-11-01T00:00:00.000Z"}, {"slug", "late"}, {"title", "Too late"},
+       {"rewardAmount", 100}, {"token", "USDC"}},
+      {{"type", "project"}, {"status", "OPEN"}, {"deadline", "2026-12-13T00:00:00.000Z"}, {"slug", "job"}, {"title", "Job"}, {"rewardAmount", 100}, {"token", "USDC"}},
+      {{"type", "bounty"}, {"status", "OPEN"}, {"deadline", "2026-12-13T00:00:00.000Z"}, {"slug", "../evil"}, {"title", "Evil"}, {"rewardAmount", 100}, {"token", "USDC"}}});
+  auto fromSuperteam = superteam_offers(superteam, "2026-11-23T18:00:00");
+  CHECK(fromSuperteam.size() == 1 && fromSuperteam[0].url == "https://superteam.fun/earn/listing/write-an-article" &&
+        fromSuperteam[0].reward == "500 USDC" && fromSuperteam[0].source == "Superteam Earn" &&
+        fromSuperteam[0].note == "Wettbewerb, nur Gewinner werden bezahlt · 42 Einreichungen · bis 13.12.");
+  CHECK(!parse_issue_url(fromSuperteam[0].url));  // Der Autopilot reicht dort nichts ein.
+
   // Strategie-Gedächtnis: Was angenommen oder bezahlt wurde, kommt zuerst; reine Ablehner fallen weg.
   json history = json::array({
       {{"status", "eingereicht"}, {"url", "https://github.com/Good/app/issues/1"}, {"pay", "bezahlt"}, {"kind", "docs"}},

@@ -84,7 +84,8 @@ export interface ResearchStatus {
   started: number | null;
   deadline: number | null;
   checked: number | null;
-  hits: { title: string; url: string; reward: string }[];
+  /** `source`: GitHub, Opire oder Superteam Earn; `note`: kurzer Hinweis wie „Wettbewerb …“. Ältere Treffer haben beides nicht. */
+  hits: { title: string; url: string; reward: string; source?: string; note?: string }[];
   legacy_report: string;
   issue: string;
   demo?: boolean;

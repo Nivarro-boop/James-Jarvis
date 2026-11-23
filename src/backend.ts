@@ -204,6 +204,8 @@ function mockBackend(): Backend {
   const DEMO_HITS = [
     { title: "Beispiel: Tippfehler in einer Anleitung korrigieren", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$50" },
     { title: "Beispiel: Kleinen Fehler in einer Web-App beheben", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$150" },
+    { title: "Beispiel: Artikel über ein neues Werkzeug schreiben", url: "https://superteam.fun/earn", reward: "300 USDC", source: "Superteam Earn",
+      note: "Wettbewerb, nur Gewinner werden bezahlt · 42 Einreichungen · bis 07.12." },
   ];
   let researchStatus: ResearchStatus = {
     state: "idle", started: null, deadline: null, checked: null, hits: [], legacy_report: "", issue: "", demo: true,

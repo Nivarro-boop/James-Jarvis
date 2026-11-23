@@ -54,10 +54,11 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
   };
 
   const remaining = () => active && report.deadline ? Math.max(0, report.deadline - Math.floor(Date.now() / 1000)) : null;
-  const startWork = (url: string) => {
+  const startWork = (url: string, source?: string) => {
     const left = remaining();
     const time = left === null ? "" : ` Mir bleiben noch ${durationText(left)}.`;
-    void send(`Ich will diesen Auftrag machen: ${url} Lies die Ausschreibung und erklär mir in einfachen Worten, was zu tun ist, wie viel es bringt und wie ich bezahlt werde.${time} Dann mach einen ersten Arbeitsentwurf und sag mir, was ich als Nächstes tun muss. Entwürfe bleiben im Chat.`).catch(() => {});
+    const contest = source === "Superteam Earn" ? " Das ist ein Wettbewerb auf Superteam Earn: Hilf mir, einen starken eigenen Beitrag zu entwerfen, den ich selbst einreiche." : "";
+    void send(`Ich will diesen Auftrag machen: ${url}${contest} Lies die Ausschreibung und erklär mir in einfachen Worten, was zu tun ist, wie viel es bringt und wie ich bezahlt werde.${time} Dann mach einen ersten Arbeitsentwurf und sag mir, was ich als Nächstes tun muss. Entwürfe bleiben im Chat.`).catch(() => {});
   };
 
   return <div className="research">
@@ -85,9 +86,11 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
     {report.issue && <p role="status">{report.issue}</p>}
     {report.hits.length > 0 && <ul className="list research-hits">{report.hits.map(hit => <li key={hit.url}>
       <strong className="earn-reward">{hit.reward}</strong>
+      {hit.source && hit.source !== "GitHub" && <span className="earn-source">{hit.source}</span>}
       <span className="earn-title">{hit.title}</span>
+      {hit.note && <small className="muted">{hit.note}</small>}
       <div className="setting-actions">
-        {!report.demo && canDraft && web && <button type="button" className="primary" onClick={() => startWork(hit.url)}>Loslegen</button>}
+        {!report.demo && canDraft && web && <button type="button" className="primary" onClick={() => startWork(hit.url, hit.source)}>Loslegen</button>}
         <PanelLink href={hit.url}>Ansehen ↗</PanelLink>
       </div>
     </li>)}</ul>}

@@ -48,6 +48,8 @@ So geht's in drei Schritten:
 2. **Mit James erledigen.** Klicke bei einem Treffer auf **Loslegen**. James erklärt in einfachen Worten, was zu tun ist und wie bezahlt wird, macht einen ersten Entwurf und sagt dir den nächsten Schritt. Die Arbeit einreichen musst du selbst. Gezahlt wird, wenn der Auftraggeber sie annimmt.
 3. **Geld abholen.** Siehe unten.
 
+**Quellen:** GitHub (Prämien mit „bounty“ oder Algoras „💎 Bounty“), **Opire** (weitere GitHub-Prämien mit genauem Betrag) und **Superteam Earn** (Wettbewerbe für Artikel, Threads, Videos und Entwicklung). Superteam-Treffer sind mit einem Schild markiert: Dort gewinnt nur der beste Beitrag, und gezahlt wird in Krypto-Stablecoins wie USDC an eine Solana-Wallet, die du selbst einrichtest. Diese Beiträge reichst du selbst ein; **Loslegen** hilft dir beim Entwurf.
+
 Die Desktop-App braucht Internet und die Werkzeuge **Business** und **Web & Wetter**. **„Stoppe die Auftragssuche“** beendet die Suche. Ein Neustart behält die Endzeit.
 
 Für eigene Angebote sag zum Beispiel **„Ich habe zwei Stunden. Layout bringt 100 Euro für 90 Minuten. Korrekturlesen bringt 60 Euro für 45 Minuten. Was passt?“** Das Formular dafür steht unter **Für Profis: Aufträge durchrechnen** und speichert deine Eingaben auf diesem Gerät.

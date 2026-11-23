@@ -375,7 +375,10 @@ void App::research_loop(std::stop_token stop) {
           try {
             json list = json::array();
             for (auto& hit : search_paid_issues(std::max(timeout, 1000)))
-              list.push_back({{"title", hit.title}, {"url", hit.url}, {"reward", hit.reward}});
+              list.push_back({{"title", hit.title}, {"url", hit.url}, {"reward", hit.reward}, {"source", hit.source.empty() ? "GitHub" : hit.source}});
+            // Außer GitHub: Aufgaben zum Selbermachen, etwa Texte und Videos auf Superteam Earn.
+            for (auto& hit : search_other_offers(std::max(timeout, 1000)))
+              list.push_back({{"title", hit.title}, {"url", hit.url}, {"reward", hit.reward}, {"source", hit.source}, {"note", hit.note}});
             hits = std::move(list);
           } catch (const std::exception&) {
             issue = "GitHub-Abfrage fehlgeschlagen. Vorhandene Treffer stammen aus der letzten erfolgreichen Suche.";
