@@ -8,7 +8,7 @@ import { permissionGroups, permissionsFrom } from "./security";
 import { prepareLocalVoice, useStore } from "./store";
 import { VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
 import { loadLocalStt } from "./localStt";
-import { AudioLines, Check, Cpu, FlaskConical, KeyRound, MessageCircle, Plug, Trash2, X } from "lucide-react";
+import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
@@ -33,13 +33,12 @@ const keyPages: Record<string, string> = {
 const SECTIONS: [SettingsSection, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["usage", "Verbrauch"], ["connections", "Verbindungen"], ["privacy", "Datenschutz"], ["desktop", "Desktop"]];
 /** Offizielle Download-Seiten der Programme für lokale KI. */
 const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
-/** Auswahl bei der Einrichtung: vier große Karten statt einer Liste. */
+/** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
 const SETUP_CHOICES = [
-  { id: "local", icon: Cpu, title: "Auf diesem PC", text: "Kostenlos und privat. Läuft mit Ollama oder LM Studio.", badge: "Empfohlen" },
-  { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Mit deinem ChatGPT-Plan anmelden, ohne API-Schlüssel.", badge: "" },
-  { id: "api", icon: KeyRound, title: "API-Schlüssel", text: "OpenAI, Anthropic oder Gemini. Kostet je nach Nutzung.", badge: "" },
-  { id: "mock", icon: FlaskConical, title: "Nur ausprobieren", text: "Demo ohne KI und ohne Konto.", badge: "" },
+  { id: "local", icon: Cpu, title: "Auf diesem PC", text: "Kostenlos und privat.", badge: "Empfohlen" },
+  { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Mit deinem ChatGPT-Plan.", badge: "" },
 ] as const;
+const SETUP_EXTRAS = [{ id: "api", label: "mit API-Schlüssel" }, { id: "mock", label: "nur ausprobieren" }] as const;
 const choiceOf = (provider: string) => provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
 const TEST_TEXT = "Hallo, ich bin James. Wie kann ich dir heute helfen?";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -195,7 +194,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     return () => { speechSynthesis.removeEventListener("voiceschanged", refreshVoices); speechSynthesis.cancel(); };
   }, []);
   // Bei der Einrichtung gilt die neue Standardstimme, auch wenn noch die frühere Voreinstellung gespeichert ist.
+  // Bei der Einrichtung ist das Mikrofon an; James ist ein Sprachassistent. Abwählen bleibt möglich.
   const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "martin" } : {}),
+    ...(!settings.setup_done ? { mic_enabled: true, transcription_model: "local" } : {}),
     // Der C++-Kern kennt die ChatGPT-Anmeldung noch nicht: dann startet James mit der lokalen KI.
     tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
   const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
@@ -232,10 +233,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     setWorking(true); setError(""); setNotice("");
     try { await action(); await refresh(); setNotice(success); } catch (e) { await refresh().catch(() => {}); setError(messageOf(e)); } finally { setWorking(false); }
   };
-  const finishChatgptLogin = async () => {
-    await loadModels();
-    if (onboarding) setSection("voice");
-  };
+  const finishChatgptLogin = async () => { await loadModels(); };
   const setKey = async (provider: string, remove = false) => act(async () => {
     const value = remove ? "" : (keys[provider] ?? "").trim();
     const b = await getBackend();
@@ -248,8 +246,8 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     catch { setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."); }
   };
   const problems = setupProblems(draft, connected, keys);
-  /** `startNow` = bei der Einrichtung den Stimm-Schritt überspringen; die Stimme lädt dann im Hintergrund. */
-  const save = async (startNow = false) => {
+  /** Bei der Einrichtung lädt die Stimme nach dem Start im Hintergrund (`updateSettings`). */
+  const save = async () => {
     const accountProblems = setupProblems(draft, connected, keys, false);
     if (accountProblems.length) {
       setError(accountProblems.join(" "));
@@ -261,7 +259,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       setSection("general");
       return;
     }
-    if (onboarding && section === "general" && !startNow) { setSection("voice"); return; }
     if (problems.length) {
       setError(problems.join(" "));
       setSection("voice");
@@ -319,13 +316,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     try { await loadLocalStt(part => setSttDownload(old => old === "done" ? old : part)); setSttDownload("done"); }
     catch (e) { setSttDownload(null); setError(`Lokale Erkennung: ${messageOf(e)}`); }
   };
-  // Bei der Einrichtung lädt die gewählte Stimme sofort, damit nie die alte Windows-Stimme vorliest.
-  const autoLoaded = useRef(new Set<string>());
-  useEffect(() => {
-    if (!onboarding || section !== "voice" || local === null || piperReady !== false || download !== null || autoLoaded.current.has(local)) return;
-    autoLoaded.current.add(local);
-    void downloadVoice();
-  }, [onboarding, section, local, piperReady, download]);
   // Qwen-Stimme: null = wird geprüft; qwenBusy = laufender Schritt als Text.
   const [qwen, setQwen] = useState<VoiceServerStatus | null>(null);
   const [qwenBusy, setQwenBusy] = useState("");
@@ -506,10 +496,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <h2 id="settings-title">{onboarding ? "Willkommen bei James" : "Einstellungen"}</h2></div>
       {!onboarding && <button type="button" className="icon-btn" disabled={working} onClick={onClose} aria-label="Schließen"><X /></button>}
     </div>
-    {onboarding ? <ol className="setup-steps" aria-label="Einrichtung">
-      <li aria-current={section === "general" ? "step" : undefined}>{section === "voice" ? <Check /> : <span>1</span>} KI-Anbieter</li>
-      <li aria-current={section === "voice" ? "step" : undefined}><span>2</span> Stimme <small>optional</small></li>
-    </ol> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
+    {onboarding ? <p className="setup-intro">Wo soll James denken? Alles andere kannst du später in den Einstellungen ändern.</p> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
       {SECTIONS.map(([id, label]) => <button key={id} type="button" disabled={working} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
     </nav>}
     <div key={section} className="settings-scroll"><fieldset className="settings-content" disabled={working}>
@@ -523,6 +510,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             <Icon aria-hidden="true" /><strong>{c.title}{c.badge && <em>{c.badge}</em>}</strong><span>{c.text}</span></button>;
         })}
       </div>}
+      {onboarding && <p className="setup-more">Oder {SETUP_EXTRAS.map((c, i) => <span key={c.id}>{i > 0 && " · "}<button type="button" className="link-btn" aria-pressed={choiceOf(selected) === c.id} onClick={() => chooseSetup(c.id)}>{c.label}</button></span>)}</p>}
       {onboarding && choiceOf(selected) === "api" && <label>Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}>
         {Object.entries(names).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
       {!onboarding && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
@@ -537,9 +525,23 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage(selected)}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys[selected] ?? "").trim()} onClick={() => void setKey(selected)}>Prüfen und speichern</button>{connected[selected] && <button disabled={working} onClick={() => void setKey(selected, true)}>Entfernen</button>}</div>
         <details><summary>Modell ändern</summary><label>Modellname<input value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })} /></label></details>
       </div>}
-      {isLocal && <div className="setting-card local-model">
-        <h4>{onboarding ? "KI auf diesem PC" : "Lokale Modelle"}{localReady.length > 0 && <span className="connection">Verbunden</span>}{!localBusy && localReady.length === 0 && <span className="connection bad">Keine Modelle</span>}</h4>
-        {onboarding && <p>James sucht Modelle in Ollama und LM Studio und lädt {DEFAULT_LOCAL_LABEL} selbst, falls noch keines da ist. Deine Fragen verlassen den PC nicht.</p>}
+      {isLocal && onboarding && <div className="setting-card local-model setup-local" role="status">
+        {localDownloading ? <span className="local-scan">{modelDownload !== null
+          ? <><progress className="voice-progress" max={1} value={modelDownload} aria-label={`${DEFAULT_LOCAL_LABEL} wird geladen`} />Lade {DEFAULT_LOCAL_LABEL} · {Math.floor(modelDownload * 100)} %</>
+          : <><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} (rund 3 GB, einmalig) …</>}</span>
+          : localBusy ? <span className="local-scan"><span className="spinner" aria-hidden="true" />Suche KI auf diesem PC …</span>
+          : localReady.length > 0 ? <span className="connection">Bereit · {draft.models[selected]}</span>
+          : localMissing ? <div className="local-install">
+            <p>Dafür braucht James das kostenlose Programm Ollama. Installiere es und komm zurück, James macht dann den Rest.</p>
+            <div className="setting-actions">
+              <button type="button" className="primary" disabled={working} onClick={() => openDownload("ollama")}>Ollama herunterladen ↗</button>
+              <button type="button" className="link-btn" disabled={working} onClick={() => chooseSetup("mock")}>Erst nur ausprobieren</button>
+            </div>
+          </div>
+          : <div className="setting-actions"><span className="local-error">Kein Modell gefunden.</span><button type="button" disabled={working} onClick={() => void scanLocal()}>Erneut suchen</button></div>}
+      </div>}
+      {isLocal && !onboarding && <div className="setting-card local-model">
+        <h4>Lokale Modelle{localReady.length > 0 && <span className="connection">Verbunden</span>}{!localBusy && localReady.length === 0 && <span className="connection bad">Keine Modelle</span>}</h4>
         <ul className="local-sources">{LOCAL_PROVIDERS.map(p => {
           const s = localScans[p];
           return <li key={p}><strong>{LOCAL_NAMES[p]}</strong>
@@ -566,9 +568,8 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             <button type="button" className="primary" disabled={working} onClick={() => openDownload("ollama")}>Ollama herunterladen ↗</button>
             <button type="button" disabled={working} onClick={() => openDownload("lmstudio")}>LM Studio herunterladen ↗</button>
           </div>
-          {onboarding && <p className="muted">Erst einmal ohne Installation? Wähle oben „Nur ausprobieren“.</p>}
         </div>}
-        {!onboarding && usage && <p className="muted usage-line">Heute gerechnet: {formatTokens(usage.today.prompt_tokens + usage.today.completion_tokens)} Tokens · {formatEnergy(totalEnergyWh(usage.today, powerWatts(draft)))} {MEASUREMENT_LABEL[measurement(usage.today)]}.{" "}
+        {usage && <p className="muted usage-line">Heute gerechnet: {formatTokens(usage.today.prompt_tokens + usage.today.completion_tokens)} Tokens · {formatEnergy(totalEnergyWh(usage.today, powerWatts(draft)))} {MEASUREMENT_LABEL[measurement(usage.today)]}.{" "}
           <button type="button" className="link-btn" onClick={() => setSection("usage")}>Verbrauch ansehen</button></p>}
         {!localBusy && <div className="setting-actions">
           {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
@@ -576,6 +577,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         </div>}
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
+      {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon)</label>}
     </>}
     {section === "voice" && <>
       <div className="setting-card"><h4>Vorlesen</h4>
@@ -659,6 +661,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du James wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label></>}
     </fieldset></div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
-    <div className="settings-footer"><span className="muted">Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto.</span><div className="setting-actions">{onboarding && section === "voice" && <button type="button" disabled={working} onClick={() => { setSection("general"); setError(""); }}>Zurück</button>}{onboarding && section === "general" && <button type="button" disabled={working} onClick={() => void save()}>Stimme einrichten</button>}<button className="primary" disabled={working || startBlocked} onClick={() => void save(onboarding)}>{startLabel}</button></div></div>
+    <div className="settings-footer"><span className="muted">{onboarding && choiceOf(selected) !== "api" ? "" : "Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto."}</span><div className="setting-actions"><button className="primary" disabled={working || startBlocked} onClick={() => void save()}>{startLabel}</button></div></div>
   </dialog>;
 }

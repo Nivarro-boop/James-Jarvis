@@ -1,6 +1,6 @@
 # James einfach starten
 
-Beim ersten Start erscheint „Willkommen bei James“ mit vier Karten: **Auf diesem PC**, **ChatGPT-Konto**, **API-Schlüssel** und **Nur ausprobieren**. Wähle eine Karte und klicke auf **James starten**. Die Stimme kannst du über **Stimme einrichten** gleich oder später unter Einstellungen anpassen.
+Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage: Wo soll James denken? Wähle **Auf diesem PC** oder **ChatGPT-Konto**. Darunter stehen die Links **mit API-Schlüssel** und **nur ausprobieren**. Das Mikrofon ist schon eingeschaltet, und die Stimme Martin lädt nach dem Start von selbst. Klicke auf **James starten**. Alles andere änderst du später unter Einstellungen.
 
 ## Kostenlos auf diesem PC
 
@@ -9,7 +9,7 @@ Beim ersten Start erscheint „Willkommen bei James“ mit vier Karten: **Auf di
 3. Wechsle zurück zu James. James sucht dann automatisch weiter, startet Ollama und lädt das Modell Qwen3.5 4B (rund 3 GB, einmalig). Ein Balken zeigt, wie weit der Download ist.
 4. Sobald das Modell da ist, klicke auf **James starten**. Deine Fragen bleiben auf dem PC.
 
-Ohne installiertes Programm bleibt **James starten** gesperrt, damit die erste Frage nicht ins Leere geht. Zum Ausprobieren ohne Installation wähle **Nur ausprobieren**.
+Ohne installiertes Programm bleibt **James starten** gesperrt, damit die erste Frage nicht ins Leere geht. Zum Ausprobieren ohne Installation klicke auf **Erst nur ausprobieren**.
 
 ## Verbrauch der lokalen KI
 
@@ -21,8 +21,8 @@ Mit einer NVIDIA-Grafikkarte misst James die Energie selbst: Der Treiber zählt,
 
 1. Öffne James und wähle die Karte **ChatGPT-Konto**.
 2. Klicke auf **Mit ChatGPT verbinden**. Im Browser bei ChatGPT anmelden und die Nutzung des Plans für James erlauben.
-3. Wechsle zurück zu James. Nach der Anmeldung führt dich die Einrichtung zur Spracheingabe.
-4. Aktiviere unter **Einstellungen → Stimme** das Mikrofon. Für die Erkennung ohne API-Schlüssel wähle **Auf diesem PC**. Über **Erkennung jetzt laden** kannst du das Modell vor der ersten Aufnahme herunterladen. Speichere die Einstellungen, klicke auf die Kugel und sprich deine Frage. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
+3. Wechsle zurück zu James und klicke auf **James starten**.
+4. Klicke auf den Mikro-Knopf und sprich deine Frage. Die Spracherkennung läuft auf deinem PC und lädt bei der ersten Aufnahme einmalig ihr Modell. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
 
 Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit einem für diese Funktion berechtigten ChatGPT-Plan, zum Beispiel einem berechtigten Plus- oder Pro-Konto. Ob dein Konto und dein Nutzungslimit dafür freigeschaltet sind, entscheidet OpenAI bei der Anmeldung. Ohne Internet funktioniert die Anmeldung nicht.
 
