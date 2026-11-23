@@ -20,6 +20,7 @@ export type UiEvent =
   | { type: "error"; message: string }
   | { type: "reminder"; id: number; text: string; due: number; late: boolean }
   | { type: "local_usage"; usage: unknown }
+  | { type: "autopilot"; status: unknown }
   | { type: "settings_changed" };
 
 export type { ChatMessage } from "./chatLogic";

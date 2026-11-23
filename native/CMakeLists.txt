@@ -62,6 +62,7 @@ add_library(james_core STATIC
   src/voice_server.cpp
   src/speech.cpp
   src/business.cpp
+  src/autopilot.cpp
   src/oauth.cpp
   src/chatgpt.cpp
   src/google.cpp

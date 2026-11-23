@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getBackend } from "../backend";
 import { durationText, type ResearchStatus } from "../earnings";
 import { useStore } from "../store";
+import { AutopilotCard } from "./AutopilotCard";
 import { PanelLink } from "./PanelLink";
 import { PayoutPanel } from "./PayoutPanel";
 import { WorkPlanner } from "./WorkPlanner";
@@ -20,6 +21,8 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
   const canDraft = useStore(s => s.settings.provider !== "mock" && !s.submitting && s.state !== "thinking");
   const send = useStore(s => s.send);
   const active = report.state === "running" || report.state === "paused";
+  // Eine laufende Suche oder vorhandene Treffer zeigen die eigene Auswahl gleich offen.
+  const [manual, setManual] = useState(() => active || initial.hits.length > 0);
   useEffect(() => { setReport(initial); setNow(Math.floor(Date.now() / 1000)); }, [initial]);
   useEffect(() => {
     if (!active || changing) return;
@@ -58,6 +61,10 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
   };
 
   return <div className="research">
+    <AutopilotCard />
+    <details className="research-section" open={manual} onToggle={e => setManual((e.target as HTMLDetailsElement).open)}>
+    <summary>Lieber selbst aussuchen</summary>
+    <div className="research">
     <ol className="earn-steps" aria-label="So geht's">
       <li><span>1</span>Auftrag aussuchen</li>
       <li><span>2</span>Mit James erledigen</li>
@@ -87,6 +94,8 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
     {report.legacy_report && <p className="research-legacy">{report.legacy_report}</p>}
     {!report.demo && report.state !== "idle" && !report.issue && !report.legacy_report && !report.hits.length &&
       <p className="panel-note">{report.checked === null ? "James sucht gerade die ersten Aufträge …" : "Gerade nichts Passendes. James sucht alle 15 Minuten weiter."}</p>}
+    </div>
+    </details>
     <details className="research-section"><summary>Geld abholen</summary><PayoutPanel /></details>
     {!report.demo && <details className="research-section"><summary>Für Profis: Aufträge durchrechnen</summary>
       <WorkPlanner report={report} active={active} />

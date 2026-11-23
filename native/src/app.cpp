@@ -76,6 +76,8 @@ std::string system_prompt_text(const std::string& name, const std::string& today
          "open_web_search und open_link nur, wenn der Nutzer die Seite selbst sehen will. "
          "Sollst du bezahlte Arbeit finden, starte earning_research für die genannte Dauer, in Sekunden umgerechnet. Bei fehlender "
          "Dauer frage nach. Für Status und Stopp nutze dieselbe Funktion. "
+         "Will der Nutzer, dass du allein arbeitest und einreichst, während er weg ist (Autopilot), nutze start_autopilot mit der "
+         "Dauer; Stand und Stopp über autopilot_status. "
          "Gibt der Nutzer konkrete bezahlte Aufträge zum Vergleich an, verwende plan_paid_work mit dem verfügbaren Zeitbudget. "
          "Beachte Fähigkeiten, Kosten, Aufwand und Bedingungen. Erfinde keine Aufträge, Beträge oder Arbeitszeiten. "
          "Wenn Treffer vorliegen, nenne eine passende Option mit Quellenlink und dem nächsten Schritt. Erstelle einen Entwurf, wenn "
@@ -162,6 +164,9 @@ void UsageMeter::close() {
 App::~App() { usage_->close(); }
 
 App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit_(std::move(emit)), desktop_(std::move(desktop)) {
+  autopilot_ = std::make_unique<Autopilot>(dir.empty() ? std::filesystem::path() : dir / L"autopilot.json",
+                                           Autopilot::Hooks{.notify = [this](const std::string& title, const std::string& text) { desktop_.notify(title, text); },
+                                                            .changed = [this](const json& status) { emit_({{"type", "autopilot"}, {"status", status}}); }});
   if (dir.empty()) {
     settings_ = default_settings();
     secrets_ = std::make_unique<Secrets>();
@@ -276,7 +281,8 @@ json App::bootstrap() {
             {"gemini", secrets_->has("gemini_api_key")},
             {"elevenlabs", secrets_->has("elevenlabs_api_key")},
             {"chatgpt", secrets_->has("chatgpt_session")},
-            {"google", secrets_->has("google_session")}}},
+            {"google", secrets_->has("google_session")},
+            {"github", secrets_->has("github_api_key")}}},
           {"tools", tools},
           {"connectors", connectors_->status()},
           {"connector_tokens",
@@ -418,6 +424,7 @@ void App::send(const std::string& raw) {
     size_t initial = local.size();
     local.push_back(Msg::user(text));
     ToolCtx ctx{*db_, *secrets_, current["city"].get<std::string>(), current["tool_permissions"], current["provider"].get<std::string>()};
+    ctx.autopilot = [this](const std::string& action, std::optional<long long> seconds) { return autopilot_command(action, seconds); };
     Confirmer confirm = [this](const std::string& title, const std::string& detail) {
       if (cancel_) return false;
       return pending_.ask(title, detail, emit_, std::chrono::seconds(120));
@@ -479,12 +486,39 @@ void App::check_api_key(const std::string& provider, const std::string& value) {
   } else if (provider == "gemini") {
     request.url = "https://generativelanguage.googleapis.com/v1beta/models";
     request.headers = {{"x-goog-api-key", key}};
+  } else if (provider == "github") {
+    request.url = "https://api.github.com/user";
+    request.headers = {{"Authorization", "Bearer " + key}, {"User-Agent", "James-Desktop"}, {"Accept", "application/vnd.github+json"}};
   } else {
     throw Error("Unbekannter Anbieter.");
   }
   auto response = http(request);
   if (response.status == 401 || response.status == 403) throw Error("Der Schlüssel wurde abgelehnt.");
   if (!response.ok()) throw Error("Der Schlüssel konnte nicht geprüft werden (HTTP " + std::to_string(response.status) + ").");
+  // Klassische GitHub-Schlüssel nennen ihre Rechte; ohne „public_repo“ kann der Autopilot nichts einreichen.
+  if (provider == "github") {
+    auto scopes = response.headers.find("x-oauth-scopes");
+    if (scopes != response.headers.end() && scopes->second.find("repo") == std::string::npos)
+      throw Error("Der GitHub-Schlüssel braucht das Recht „public_repo“.");
+  }
+}
+
+json App::autopilot_command(const std::string& action, std::optional<long long> seconds) {
+  if (action == "status") return autopilot_->status();
+  if (action == "stop") return autopilot_->stop();
+  if (action != "start") throw Error("Unbekannte Autopilot-Aktion.");
+  auto current = settings();
+  auto permissions = current["tool_permissions"];
+  if (!permissions.value("business", false) || !permissions.value("web", false))
+    throw Error("Aktiviere Business und Web & Wetter in den Einstellungen.");
+  auto name = current["provider"].get<std::string>();
+  if (name == "mock" || name == "ollama" || name == "lmstudio")
+    throw Error("Der Autopilot braucht ChatGPT oder einen API-Schlüssel. Die KI auf diesem PC ist für echte Aufträge zu schwach.");
+  auto token = secrets_->get("github_api_key");
+  if (!token) throw Error("Bitte zuerst einen GitHub-Schlüssel hinterlegen.");
+  if (!seconds) throw Error("Bitte eine Dauer angeben.");
+  auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  return autopilot_->start(*seconds, pick_provider(current), *token, now);
 }
 
 json App::invoke(const std::string& command, const json& args) {
@@ -504,7 +538,8 @@ json App::invoke(const std::string& command, const json& args) {
   if (command == "set_secret") {
     auto key = arg_string(args, "key");
     auto value = trim(arg_string(args, "value"));
-    static const std::vector<std::string> allowed{"anthropic_api_key", "openai_api_key", "gemini_api_key", "elevenlabs_api_key"};
+    static const std::vector<std::string> allowed{"anthropic_api_key", "openai_api_key", "gemini_api_key", "elevenlabs_api_key",
+                                                  "github_api_key"};
     // Zugangsschlüssel gehören zu einer eingerichteten Verbindung.
     auto owner = connector_token_owner(key);
     bool connector_token = !owner.empty() && std::ranges::any_of(settings()["connectors"], [&](const json& c) { return c.value("id", "") == owner; });
@@ -673,6 +708,11 @@ json App::invoke(const std::string& command, const json& args) {
     if (args.contains("durationSeconds") && args["durationSeconds"].is_number_integer()) duration = args["durationSeconds"].get<long long>();
     auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     return db_->research_command(arg_string(args, "action"), duration, now, permissions.value("web", false));
+  }
+  if (command == "manage_autopilot") {
+    std::optional<long long> duration;
+    if (args.contains("durationSeconds") && args["durationSeconds"].is_number_integer()) duration = args["durationSeconds"].get<long long>();
+    return autopilot_command(arg_string(args, "action"), duration);
   }
   if (command == "refresh_connectors") return connectors_->refresh(settings()["connectors"], *secrets_);
   if (command == "check_connector") {

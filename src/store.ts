@@ -10,6 +10,7 @@ import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceW
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, speechPassages } from "./speech";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
+import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earnings";
 import type { CaptureMode, VoicePhase } from "./voiceLogic";
 import { normalizeSummary, type UsageSummary } from "./usageLogic";
 import { chime } from "./chime";
@@ -48,6 +49,8 @@ interface Store {
   secrets: Record<string, boolean>;
   /** Verbrauch lokaler KI-Modelle; null, solange der Kern nichts meldet. */
   localUsage: UsageSummary | null;
+  /** Stand des Autopiloten; kommt als Ereignis aus dem Kern. */
+  autopilot: AutopilotStatus;
   /** Fortschritt des Modell-Downloads (0 bis 1); null, wenn keiner läuft oder der Anbieter keinen meldet. */
   modelDownload: number | null;
   updateSettings: (settings: any) => void;
@@ -201,6 +204,7 @@ export const useStore = create<Store>((set, get) => ({
   settings: {},
   secrets: {},
   localUsage: null,
+  autopilot: AUTOPILOT_IDLE,
   modelDownload: null,
 
   updateSettings: (settings) => {
@@ -397,6 +401,9 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     }
     case "local_usage":
       set({ localUsage: normalizeSummary(ev.usage) });
+      break;
+    case "autopilot":
+      set({ autopilot: normalizeAutopilot(ev.status) });
       break;
     case "download":
       if (ev.name === "model") set({ modelDownload: ev.done ? null : Math.min(1, Math.max(0, Number(ev.progress) || 0)) });

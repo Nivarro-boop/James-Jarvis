@@ -27,9 +27,38 @@ export function moneyCents(text: string): number | null {
 
 export function earningIntent(text: string): "research" | "payout" | null {
   if (/auszahl|\bzahl\w*\b.*\bgeld\b.*\baus\b/i.test(text)) return "payout";
-  if (/auftragssuche|auftragsrecherche|bezahlte[nr]? aufträge|geld.{0,40}(?:verdien|ran\s*hol)|verdien.{0,60}geld|so viel geld wie möglich/i.test(text)) return "research";
+  if (/autopilot|auftragssuche|auftragsrecherche|bezahlte[nr]? aufträge|geld.{0,40}(?:verdien|ran\s*hol)|verdien.{0,60}geld|so viel geld wie möglich/i.test(text)) return "research";
   return null;
 }
+/** Ein Ergebnis des Autopiloten: eingereicht, übersprungen oder fehlgeschlagen. */
+export interface AutopilotResult { title: string; url: string; reward: string; status: string; detail: string; pr: string }
+export interface AutopilotStatus {
+  state: "idle" | "running" | "stopped" | "finished";
+  started: number | null;
+  deadline: number | null;
+  step: string;
+  submitted: number;
+  limit: number;
+  results: AutopilotResult[];
+  demo?: boolean;
+}
+export const AUTOPILOT_IDLE: AutopilotStatus = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [] };
+
+/** Nur bekannte Felder übernehmen; was der Kern nicht liefert, bleibt leer. */
+export function normalizeAutopilot(value: unknown): AutopilotStatus {
+  if (!value || typeof value !== "object") return AUTOPILOT_IDLE;
+  const v = value as Record<string, unknown>;
+  const state = ["idle", "running", "stopped", "finished"].includes(v.state as string) ? v.state as AutopilotStatus["state"] : "idle";
+  const num = (x: unknown) => typeof x === "number" && Number.isFinite(x) ? x : null;
+  const str = (x: unknown) => typeof x === "string" ? x : "";
+  const results = Array.isArray(v.results) ? v.results.filter(r => r && typeof r === "object").map(r => {
+    const o = r as Record<string, unknown>;
+    return { title: str(o.title), url: str(o.url), reward: str(o.reward), status: str(o.status), detail: str(o.detail), pr: str(o.pr) };
+  }) : [];
+  return { state, started: num(v.started), deadline: num(v.deadline), step: str(v.step), submitted: num(v.submitted) ?? 0,
+    limit: num(v.limit) ?? 3, results, demo: v.demo === true };
+}
+
 export interface ResearchStatus {
   state: "idle" | "running" | "paused" | "stopped" | "finished";
   generation?: number | null;

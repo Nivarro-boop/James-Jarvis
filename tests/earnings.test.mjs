@@ -72,3 +72,20 @@ test("planner converts entered decimal amounts to exact minor units", () => {
     assert.equal(moneyCents(invalid), null);
   }
 });
+
+test("autopilot status keeps only known fields", async () => {
+  const { normalizeAutopilot, AUTOPILOT_IDLE } = await import("../src/earnings.ts");
+  assert.deepEqual(normalizeAutopilot(null), AUTOPILOT_IDLE);
+  const s = normalizeAutopilot({ state: "running", started: 10, deadline: 20, step: "Arbeitet", submitted: 1, limit: 3,
+    results: [{ title: "Typo", url: "https://github.com/a/b/issues/1", reward: "$50", status: "eingereicht", pr: "https://github.com/a/b/pull/2", extra: 1 }, null, "x"] });
+  assert.equal(s.state, "running");
+  assert.equal(s.results.length, 1);
+  assert.deepEqual(s.results[0], { title: "Typo", url: "https://github.com/a/b/issues/1", reward: "$50", status: "eingereicht", detail: "", pr: "https://github.com/a/b/pull/2" });
+  assert.equal(normalizeAutopilot({ state: "hacked" }).state, "idle");
+  assert.equal(normalizeAutopilot({ state: "finished", submitted: "3" }).submitted, 0);
+});
+
+test("autopilot phrases open the earning panel", async () => {
+  const { earningIntent } = await import("../src/earnings.ts");
+  assert.equal(earningIntent("Autopilot 2h"), "research");
+});

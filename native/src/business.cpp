@@ -339,6 +339,14 @@ std::shared_ptr<Provider> direct_command(const std::string& text) {
     return std::make_shared<Direct>("earning_research", json{{"action", "stop"}});
   if (normalized == "wie kann ich mein geld auszahlen" || normalized == "zahl mein geld aus" || normalized == "zahle mein geld aus")
     return std::make_shared<Direct>("payout_options", json::object());
+  // „Autopilot 2h“, „Starte den Autopilot für 20 Minuten“: Start mit Freigabe, sonst Stand oder Stopp.
+  if (normalized.find("autopilot") != std::string::npos) {
+    if (normalized.find("stopp") != std::string::npos || normalized.find("beende") != std::string::npos)
+      return std::make_shared<Direct>("autopilot_status", json{{"action", "stop"}});
+    if (auto seconds = spoken_duration(normalized)) return std::make_shared<Direct>("start_autopilot", json{{"duration_seconds", *seconds}});
+    if (normalized == "autopilot" || normalized.starts_with("status") || normalized.starts_with("wie läuft"))
+      return std::make_shared<Direct>("autopilot_status", json{{"action", "status"}});
+  }
   if (std::regex_match(normalized, two_hours))
     return std::make_shared<Direct>("earning_research", json{{"action", "start"}, {"duration_seconds", 7200}});
   return nullptr;

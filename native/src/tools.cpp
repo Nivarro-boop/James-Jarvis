@@ -16,6 +16,7 @@
 #include <mutex>
 #include <random>
 
+#include "autopilot.hpp"
 #include "business.hpp"
 #include "calc.hpp"
 #include "db.hpp"
@@ -1163,6 +1164,41 @@ Registry Registry::standard() {
                  if (action == "start" && status["started"] != now)
                    text = "Es läuft bereits eine Suche. Die neue Dauer wurde nicht übernommen; zum Ändern zuerst stoppen.\n" + text;
                  return with_panel(text, "earning_research", "Bezahlte Aufträge", status);
+               }});
+
+  t.push_back({"start_autopilot",
+               "Startet den Autopilot: James sucht für die genannte Dauer allein bezahlte GitHub-Aufträge, löst kleine davon und "
+               "reicht höchstens 3 als Pull Request unter dem GitHub-Konto des Nutzers ein. Nur auf ausdrücklichen Wunsch, etwa "
+               "„mach allein Geld, während ich joggen gehe“.",
+               schema({{"duration_seconds", {{"type", "integer"}, {"description", "Laufzeit in Sekunden, 60 bis 28800."}}}}, {"duration_seconds"}),
+               true,
+               [](const json& a) {
+                 auto seconds = a.contains("duration_seconds") && a["duration_seconds"].is_number_integer() ? a["duration_seconds"].get<long long>() : 0;
+                 return std::format("Autopilot für {} Minuten starten: James reicht bis zu 3 Pull Requests unter deinem GitHub-Namen ein",
+                                    (seconds + 59) / 60);
+               },
+               [](const json& a, ToolCtx& ctx) {
+                 if (!ctx.autopilot) throw Error("Der Autopilot ist hier nicht verfügbar.");
+                 if (!a.contains("duration_seconds") || !a["duration_seconds"].is_number_integer()) throw Error("Bitte eine Dauer angeben.");
+                 auto status = ctx.autopilot("start", a["duration_seconds"].get<long long>());
+                 auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                 bool web = ctx.permissions.is_object() && ctx.permissions.value("web", false);
+                 return with_panel(autopilot_summary(status), "earning_research", "Bezahlte Aufträge",
+                                   ctx.db.research_command("status", std::nullopt, now, web));
+               }});
+
+  t.push_back({"autopilot_status",
+               "Zeigt den Stand des Autopiloten mit den eingereichten Pull Requests oder stoppt ihn.",
+               schema({{"action", {{"type", "string"}, {"enum", {"status", "stop"}}}}}, {"action"}),
+               false,
+               [](const json& a) { return std::string(text_arg(a, "action") == "stop" ? "Autopilot stoppen" : "Autopilot anzeigen"); },
+               [](const json& a, ToolCtx& ctx) {
+                 if (!ctx.autopilot) throw Error("Der Autopilot ist hier nicht verfügbar.");
+                 auto status = ctx.autopilot(text_arg(a, "action") == "stop" ? "stop" : "status", std::nullopt);
+                 auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                 bool web = ctx.permissions.is_object() && ctx.permissions.value("web", false);
+                 return with_panel(autopilot_summary(status), "earning_research", "Bezahlte Aufträge",
+                                   ctx.db.research_command("status", std::nullopt, now, web));
                }});
 
   t.push_back({"plan_paid_work",

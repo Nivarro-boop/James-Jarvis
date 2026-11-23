@@ -255,6 +255,23 @@ button.voice-primary.recording { background: var(--bad); color: #2a1210; }
 .research .research-hits li { display: grid; gap: 6px; justify-items: start; }
 .research-hits strong { color: var(--ok); }
 .research-legacy { white-space: pre-line; }
+.autopilot { display: grid; gap: 12px; padding: 16px; border-radius: 14px; border: 1px solid #efc49640; background: radial-gradient(ellipse at 0 0,#efc4961a,transparent 70%),#ffffff05; }
+.autopilot-head { display: flex; gap: 12px; align-items: flex-start; }
+.autopilot-head > svg { width: 28px; height: 28px; color: var(--accent); flex: none; margin-top: 2px; }
+.autopilot-head h4 { margin: 0 0 3px; font-size: 16px; }
+.autopilot-head p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.autopilot-step { color: var(--text); font-size: 13px; }
+.autopilot-key { display: grid; gap: 9px; }
+.autopilot-key label { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
+.autopilot-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.autopilot-results li { display: grid; gap: 4px; justify-items: start; padding: 10px 12px; border-radius: 10px; background: #ffffff05; border-left: 3px solid var(--line); }
+.autopilot-results li.result-ok { border-left-color: var(--ok); }
+.autopilot-results li.result-bad { border-left-color: #e0786f; }
+.autopilot-badge { font-size: 11px; font-weight: 650; letter-spacing: .02em; color: var(--muted); text-transform: uppercase; }
+.result-ok .autopilot-badge { color: var(--ok); }
+.autopilot-title strong { color: var(--ok); margin-right: 4px; }
+.autopilot-results small { color: var(--muted); }
+.research-section > .research { margin-top: 4px; }
 .earn-steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 8px; flex-wrap: wrap; }
 .earn-steps li { flex: 1 1 120px; display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 10px; background: #ffffff06; color: var(--muted); font-size: 13px; }
 .earn-steps span { width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: #efc4962b; color: var(--accent); font-size: 11px; font-weight: 650; }

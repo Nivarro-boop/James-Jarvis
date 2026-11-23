@@ -20,6 +20,8 @@ export interface ConnectorStatus { id: string; name: string; ok: boolean; tools:
 interface Backend {
   planWork(request: PlanRequest): Promise<PaidPlan>;
   research(action: ResearchAction, durationSeconds?: number): Promise<ResearchStatus>;
+  /** Autopilot: arbeitet allein und reicht höchstens drei Pull Requests ein. */
+  autopilot(action: "start" | "stop" | "status", durationSeconds?: number): Promise<unknown>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -130,6 +132,7 @@ async function realBackend(): Promise<Backend> {
   return {
     planWork: request => invoke("calculate_paid_work", { request }),
     research: (action, durationSeconds) => invoke("manage_earning_research", { action, durationSeconds }),
+    autopilot: (action, durationSeconds) => invoke("manage_autopilot", { action, durationSeconds }),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -333,6 +336,15 @@ function mockBackend(): Backend {
       } else {
         emit({ type: "panel", id: "p" + id, kind: "payout_options", title: "Geld auszahlen", data: {} });
         await answer(id, "Wähle den Anbieter, bei dem die Zahlung eingegangen ist.");
+      }
+    } else if (intent === "research" && /autopilot/i.test(text)) {
+      const seconds = previewBudget(text);
+      try {
+        if (seconds) await autopilot("start", seconds);
+        emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: await research("status") });
+        await answer(id, seconds ? "Der Autopilot läuft. In der Vorschau zeigt er nur den Ablauf." : "Sag mir, wie lange: zum Beispiel „Autopilot 2h“.");
+      } catch (e) {
+        await answer(id, e instanceof Error ? e.message : String(e));
       }
     } else if (intent === "research") {
       const seconds = previewBudget(text);
@@ -542,8 +554,33 @@ function mockBackend(): Backend {
       await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Erinner mich an Tee*, *Vergleiche zwei Laptops parallel*, *Nachrichten*, *26,2 Meilen in km*, *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
   };
+  // Autopilot der Vorschau: zeigt den Ablauf mit einem klar markierten Beispiel, reicht nichts ein.
+  let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true };
+  let pilotTimers: ReturnType<typeof setTimeout>[] = [];
+  const pilotUpdate = (change: object) => { pilot = { ...pilot, ...change }; emit({ type: "autopilot", status: pilot }); };
+  const autopilot = async (action: "start" | "stop" | "status", duration?: number) => {
+    if (action === "start") {
+      if (pilot.state === "running") throw new Error("Der Autopilot läuft schon.");
+      if (!duration || duration < 60 || duration > 8 * 3600) throw new Error("Der Autopilot läuft zwischen 1 Minute und 8 Stunden.");
+      const now = Math.floor(Date.now() / 1000);
+      pilotUpdate({ state: "running", started: now, deadline: now + duration, submitted: 0, step: "Sucht bezahlte Aufträge auf GitHub …" });
+      const steps: [number, object][] = [
+        [2500, { step: "Prüft, ob „Beispiel: Tippfehler in einer Anleitung“ machbar ist …" }],
+        [5000, { step: "Arbeitet an „Beispiel: Tippfehler in einer Anleitung“ …" }],
+        [7500, { step: "Prüft die eigene Lösung …" }],
+        [10000, { step: "Wartet auf neue Aufträge …", submitted: 1, results: [...pilot.results,
+          { title: "Beispiel: Tippfehler in einer Anleitung", url: "", reward: "$50", status: "eingereicht", detail: "Nur Vorschau: In der Desktop-App steht hier der Link zum Pull Request.", pr: "" }] }],
+      ];
+      pilotTimers = steps.map(([ms, change]) => setTimeout(() => pilot.state === "running" && pilotUpdate(change), ms));
+    } else if (action === "stop" && pilot.state === "running") {
+      pilotTimers.forEach(clearTimeout);
+      pilotUpdate({ state: "stopped", step: "Gestoppt." });
+    }
+    return pilot;
+  };
   return {
     research,
+    autopilot,
     planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,

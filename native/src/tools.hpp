@@ -37,6 +37,8 @@ struct ToolCtx {
   int depth = 0;
   /// Startet Hilfsagenten für Teilaufgaben; nur im Hauptagenten gesetzt.
   std::function<std::vector<SubResult>(const std::vector<SubTask>&)> delegate;
+  /// Autopilot: "start" (mit Sekunden), "status" oder "stop". Liefert seinen Zustand; nur im Hauptagenten gesetzt.
+  std::function<json(const std::string& action, std::optional<long long> seconds)> autopilot;
 };
 
 struct Tool {

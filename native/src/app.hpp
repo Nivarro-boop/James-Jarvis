@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "agent.hpp"
+#include "autopilot.hpp"
 #include "db.hpp"
 #include "mcp.hpp"
 #include "providers.hpp"
@@ -97,6 +98,9 @@ class App {
   std::condition_variable_any refresh_wake_;
   std::optional<json> refresh_next_;
   /// Sucht im Hintergrund nach bezahlten Aufträgen, solange eine Suche läuft. Zuletzt, damit es zuerst endet.
+  std::unique_ptr<Autopilot> autopilot_;
+  /// Startet, zeigt oder stoppt den Autopiloten. Wirft `Error` mit Meldung für die Oberfläche.
+  json autopilot_command(const std::string& action, std::optional<long long> seconds);
   std::jthread research_worker_;
   std::jthread reminder_worker_;
   /// Verbindet eingerichtete Apps im Hintergrund neu, ohne Speichern oder Start aufzuhalten.

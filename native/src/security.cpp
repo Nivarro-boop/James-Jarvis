@@ -48,7 +48,7 @@ bool tool_allowed(const json& p, const std::string& tool) {
   if (notes.count(tool)) return flag(p, "notes");
   if (tool == "earning_research" || tool == "plan_paid_work" || tool == "add_income" || tool == "list_income")
     return flag(p, "business");
-  if (tool == "payout_options") return flag(p, "business") && flag(p, "web");
+  if (tool == "payout_options" || tool == "start_autopilot" || tool == "autopilot_status") return flag(p, "business") && flag(p, "web");
   if (tool == "remember" || tool == "forget_memory") return flag(p, "memory");
   static const std::set<std::string> google_read{"search_gmail", "list_calendar_events", "drive_search",
                                                  "drive_read",   "tasks_list",           "contacts_search"};

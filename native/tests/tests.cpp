@@ -16,6 +16,7 @@
 
 #include "agent.hpp"
 #include "app.hpp"
+#include "autopilot.hpp"
 #include "business.hpp"
 #include "calc.hpp"
 #include "chatgpt.hpp"
@@ -1184,6 +1185,92 @@ static void test_learning() {
   CHECK(throws([&] { app.invoke("flashcards_grade", {{"id", 1}, {"grade", "toll"}}); }));
 }
 
+static void test_autopilot() {
+  // Issue-Adressen: nur echte GitHub-Issues.
+  auto ref = parse_issue_url("https://github.com/acme/web-app/issues/42");
+  CHECK(ref && ref->owner == "acme" && ref->repo == "web-app" && ref->number == 42);
+  CHECK(!parse_issue_url("https://github.com/acme/web-app/pull/42") && !parse_issue_url("http://github.com/a/b/issues/1") &&
+        !parse_issue_url("https://github.com/a/../issues/1") && !parse_issue_url("https://evil.com/a/b/issues/1"));
+
+  // JSON aus Modellantworten, auch mit Text und Codeblock drumherum.
+  CHECK(extract_json("Klar:\n```json\n{\"doable\": true, \"files\": [\"a.md\"]}\n```")["doable"] == true);
+  CHECK(extract_json("{\"a\": {\"b\": 1}} danach }")["a"]["b"] == 1);
+  CHECK(throws([] { extract_json("keine Ahnung"); }) && throws([] { extract_json("{kaputt"); }));
+
+  // Änderungen: nur freigegebene Dateien, keine Workflows, Suchtext genau einmal.
+  std::set<std::string> allowed{"README.md", "src/app.js"};
+  auto edits = parse_edits({{"edits", {{{"path", "README.md"}, {"find", "teh"}, {"replace", "the"}}}}}, allowed);
+  CHECK(edits.size() == 1 && apply_edits("Fix teh typo.", edits) == "Fix the typo.");
+  CHECK(throws([&] { parse_edits({{"edits", {{{"path", "other.md"}, {"find", "a"}, {"replace", "b"}}}}}, allowed); }));
+  CHECK(throws([&] { parse_edits({{"edits", {{{"path", ".github/workflows/ci.yml"}, {"find", "a"}, {"replace", "b"}}}}}, {".github/workflows/ci.yml"}); }));
+  CHECK(throws([&] { parse_edits({{"edits", {{{"path", "../secret"}, {"find", "a"}, {"replace", "b"}}}}}, {"../secret"}); }));
+  CHECK(throws([&] { parse_edits({{"edits", {{{"path", "README.md"}, {"find", ""}, {"replace", "b"}}}}}, allowed); }));
+  CHECK(throws([&] { parse_edits(json::object(), allowed); }));
+  CHECK(parse_edits({{"edits", json::array()}}, allowed).empty());
+  CHECK(throws([] { apply_edits("a a", {{"x", "a", "b"}}); }) && throws([] { apply_edits("abc", {{"x", "z", "b"}}); }));
+  json many = json::array();
+  for (int i = 0; i < 13; ++i) many.push_back({{"path", "README.md"}, {"find", "x" + std::to_string(i)}, {"replace", "y"}});
+  CHECK(throws([&] { parse_edits({{"edits", many}}, allowed); }));
+
+  CHECK(encode_repo_path("docs/Mein Text.md") == "docs/Mein%20Text.md");
+  auto body = pr_body(*ref, " Fixes the typo. ");
+  CHECK(body.starts_with("Fixes the typo.") && body.find("Fixes #42") != std::string::npos && body.find("/claim #42") != std::string::npos &&
+        body.find("AI assistance") != std::string::npos);
+  CHECK(someone_working(json::array({{{"body", "/attempt #42"}}})) && someone_working(json::array({{{"body", "I'm working on this!"}}})) &&
+        !someone_working(json::array({{{"body", "Any update?"}}})) && !someone_working(json(nullptr)));
+
+  // Start nur mit gültiger Dauer, Anbieter und GitHub-Schlüssel; Stopp und Zustand ohne Netz.
+  std::vector<json> changes;
+  Autopilot pilot({}, {.changed = [&](const json& s) { changes.push_back(s); }});
+  auto provider = std::make_shared<FakeProvider>();
+  CHECK(throws([&] { pilot.start(30, provider, "token", 1000); }) && throws([&] { pilot.start(9 * 3600, provider, "token", 1000); }));
+  CHECK(throws([&] { pilot.start(600, nullptr, "token", 1000); }) && throws([&] { pilot.start(600, provider, " ", 1000); }));
+  CHECK(pilot.status()["state"] == "idle" && pilot.status()["limit"] == kAutopilotMaxSubmissions);
+  CHECK(pilot.stop()["state"] == "idle");
+  CHECK(autopilot_summary(pilot.status()).starts_with("Der Autopilot lief noch nicht."));
+  CHECK(autopilot_summary({{"state", "finished"}, {"submitted", 1}, {"limit", 3},
+                           {"results", {{{"status", "eingereicht"}, {"title", "Typo"}, {"reward", "$50"}, {"pr", "https://x"}}}}})
+            .find("Typo ($50): https://x") != std::string::npos);
+
+  // Sprachbefehle: „Autopilot 2h“ startet (mit Freigabe), Stopp und Stand ohne Modell.
+  auto direct_call = [](const std::string& text) -> std::pair<std::string, json> {
+    auto provider = direct_command(text);
+    if (!provider) return {"", nullptr};
+    std::string system;
+    std::vector<Msg> messages{Msg::user(text)};
+    std::vector<ToolSpec> tools;
+    std::pair<std::string, json> call;
+    provider->run({system, messages, tools}, [&](Chunk c) {
+      if (c.kind == Chunk::Kind::Call) call = {c.call.name, c.call.arguments};
+    });
+    return call;
+  };
+  auto started = direct_call("Hey James, starte den Autopilot für 2 Stunden!");
+  CHECK(started.first == "start_autopilot" && started.second["duration_seconds"] == 7200);
+  CHECK(direct_call("Autopilot 20 min").second["duration_seconds"] == 1200);
+  CHECK(direct_call("Autopilot stoppen").second["action"] == "stop" && direct_call("Autopilot").second["action"] == "status");
+  CHECK(direct_call("Was ist ein Autopilot im Flugzeug").first.empty());
+
+  // Rechte: wie die Auszahlung an Business und Web gebunden.
+  CHECK(tool_allowed(default_permissions(), "start_autopilot") && !tool_allowed({{"business", true}, {"web", false}}, "start_autopilot") &&
+        !tool_allowed({{"business", false}, {"web", true}}, "autopilot_status"));
+  auto registry = Registry::standard();
+  CHECK(registry.get("start_autopilot") && registry.get("start_autopilot")->confirm && !registry.get("autopilot_status")->confirm);
+
+  // App: lokale KI ist zu schwach, ohne GitHub-Schlüssel kein Start.
+  Log log;
+  App app({}, log.emitter());
+  CHECK(app.invoke("manage_autopilot", {{"action", "status"}})["state"] == "idle");
+  try {
+    app.invoke("manage_autopilot", {{"action", "start"}, {"durationSeconds", 7200}});
+    CHECK(false);
+  } catch (const std::exception& error) {
+    CHECK(std::string(error.what()).find("zu schwach") != std::string::npos);
+  }
+  CHECK(app.invoke("get_bootstrap", json::object())["secrets"]["github"] == false);
+  CHECK(throws([&] { app.invoke("manage_autopilot", {{"action", "fly"}}); }));
+}
+
 static void test_agents() {
   auto registry = Registry::standard();
   Db db;
@@ -1461,6 +1548,7 @@ int main(int argc, char** argv) {
   test_learning();
   test_agents();
   test_reminders();
+  test_autopilot();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

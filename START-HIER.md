@@ -52,6 +52,18 @@ Die Desktop-App braucht Internet und die Werkzeuge **Business** und **Web & Wett
 
 Für eigene Angebote sag zum Beispiel **„Ich habe zwei Stunden. Layout bringt 100 Euro für 90 Minuten. Korrekturlesen bringt 60 Euro für 45 Minuten. Was passt?“** Das Formular dafür steht unter **Für Profis: Aufträge durchrechnen** und speichert deine Eingaben auf diesem Gerät.
 
+## Autopilot: James arbeitet allein
+
+Sag **„Autopilot 2h“** oder klick im Fenster **Bezahlte Aufträge** beim Autopiloten auf **20 Min.**, **1 Std.** oder **2 Std.** Dann kannst du weg, zum Beispiel joggen. James sucht bezahlte GitHub-Aufträge, nimmt nur kleine, die er sicher lösen kann, ändert die Dateien, prüft seine Lösung selbst und reicht sie als Pull Request unter deinem GitHub-Namen ein. Am Ende kommt eine Windows-Benachrichtigung, im Fenster stehen die Links.
+
+Einmalig brauchst du:
+
+1. **Eine starke KI:** ChatGPT-Konto oder einen API-Schlüssel. Die KI auf diesem PC ist dafür zu schwach.
+2. **Einen GitHub-Schlüssel:** Klick beim Autopiloten auf **Schlüssel erstellen**, bestätige auf GitHub das Recht „public_repo“, kopier den Schlüssel und klick auf **Prüfen und speichern**.
+3. **Für Algora-Prämien:** Verbinde dein GitHub-Konto einmal auf algora.io, damit die Prämie bei dir ankommt.
+
+Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen an höchstens 3 vorhandenen Dateien, keine Aufträge, an denen schon jemand arbeitet, und ein Hinweis auf KI-Hilfe in jedem Pull Request. Fremder Code läuft nie auf deinem PC; James liest und ändert alles über GitHub. Bezahlt wird, wenn das Projekt den Pull Request annimmt, oft erst nach Tagen. Mit **„Autopilot stoppen“** hörst du jederzeit auf.
+
 ## Geld auszahlen
 
 Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.
