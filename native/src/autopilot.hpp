@@ -5,6 +5,7 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -55,6 +56,22 @@ std::string encode_repo_path(const std::string& path);
 /// Text des Pull Requests: Zusammenfassung, Issue-Verweis, Algora-Anspruch und KI-Hinweis.
 std::string pr_body(const IssueRef& issue, const std::string& summary);
 
+/// Erfolg früherer Einreichungen, je Projekt („owner/repo“, klein) und je Art der Aufgabe (docs, bug …).
+struct Track {
+  int sent = 0, accepted = 0, paid = 0, rejected = 0;
+  /// Bewährt = angenommen oder bezahlt; Ablehnungen ziehen ab.
+  int score() const { return paid * 5 + accepted * 3 - rejected * 2; }
+};
+struct Strategy {
+  std::map<std::string, Track> repos, kinds;
+};
+/// Wertet die gespeicherten Ergebnisse aus (Feld "pay" und "kind").
+Strategy learn_strategy(const json& results);
+/// Bewährte Projekte zuerst; Projekte mit mindestens zwei Ablehnungen und keiner Annahme fallen weg.
+std::vector<PaidIssue> rank_offers(std::vector<PaidIssue> offers, const Strategy& strategy);
+/// Hinweis für die KI, welche Arten von Aufgaben bisher angenommen oder abgelehnt wurden. Leer ohne Erfahrung.
+std::string strategy_hint(const Strategy& strategy);
+
 /// Kurzer Text über den Zustand für das Modell und die Sprachausgabe.
 std::string autopilot_summary(const json& status);
 
@@ -97,7 +114,10 @@ class Autopilot {
     std::string title, url, reward, status, detail, pr;
     /// Geld-Stand eingereichter Aufträge: offen, angenommen, bezahlt oder abgelehnt; leer = noch nicht geprüft.
     std::string pay;
+    /// Art der Aufgabe laut KI: docs, typo, bug, test, translation oder other.
+    std::string kind;
   };
+  json results_locked(size_t newest);
   void run(std::stop_token stop, std::shared_ptr<Provider> provider, std::string token);
   void work_on(const PaidIssue& offer, const AskModel& ask, const std::string& token, std::stop_token stop);
   void submit(const IssueRef& ref, const json& repo, const std::string& token, const std::string& title, const std::string& summary,

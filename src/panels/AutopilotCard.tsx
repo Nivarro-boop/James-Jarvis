@@ -107,6 +107,10 @@ export function AutopilotCard() {
       <p className="panel-note">Reicht unter deinem GitHub-Namen ein, höchstens {status.limit} pro Lauf, mit Hinweis auf KI-Hilfe. Fremder Code läuft nie auf deinem PC.</p>
     </>}
     {demo && <p className="panel-note">Browservorschau: zeigt nur den Ablauf und reicht nichts ein.</p>}
+    {status.works.length > 0 && <div className="autopilot-works">
+      <strong>Bewährt, wird bevorzugt</strong>
+      <ul>{status.works.map(w => <li key={w.repo}>{w.repo}: {w.paid > 0 && `${w.paid} bezahlt`}{w.paid > 0 && w.accepted > 0 && ", "}{w.accepted > 0 && `${w.accepted} angenommen`} von {w.sent}</li>)}</ul>
+    </div>}
     <details className="money-help" open={sent.length === 0}>
       <summary>So kommst du zu deinem Geld</summary>
       <MoneyPath model={demo || !needsModel} github={demo || hasKey} sent={sent.length > 0} accepted={accepted} paid={paid} />

@@ -222,12 +222,25 @@ std::vector<PaidIssue> paid_offers(const json& response) {
 }
 
 std::vector<PaidIssue> search_paid_issues(int timeout_ms) {
-  auto response = http({.url = "https://api.github.com/search/issues" +
-                                query_string({{"q", "is:issue is:open no:assignee label:bounty"}, {"sort", "updated"}, {"per_page", "50"}}),
-                        .headers = {{"User-Agent", "James-Desktop"}, {"Accept", "application/vnd.github+json"}},
-                        .timeout_ms = timeout_ms});
-  if (!response.ok()) throw Error("GitHub antwortet mit HTTP " + std::to_string(response.status) + ".");
-  return paid_offers(json::parse(response.body, nullptr, false));
+  // Mehrere Kennzeichnungen: allgemeine Prämien und die von Algora („💎 Bounty“). Eine fehlgeschlagene
+  // Zusatzsuche verwirft die Treffer der anderen nicht.
+  static const char* const queries[] = {"is:issue is:open no:assignee label:bounty", "is:issue is:open no:assignee label:\"💎 Bounty\""};
+  std::vector<PaidIssue> hits;
+  std::set<std::string> seen;
+  std::optional<std::string> failure;
+  for (auto query : queries) {
+    auto response = http({.url = "https://api.github.com/search/issues" + query_string({{"q", query}, {"sort", "updated"}, {"per_page", "50"}}),
+                          .headers = {{"User-Agent", "James-Desktop"}, {"Accept", "application/vnd.github+json"}},
+                          .timeout_ms = timeout_ms});
+    if (!response.ok()) {
+      failure = "GitHub antwortet mit HTTP " + std::to_string(response.status) + ".";
+      continue;
+    }
+    for (auto& hit : paid_offers(json::parse(response.body, nullptr, false)))
+      if (seen.insert(hit.url).second) hits.push_back(std::move(hit));
+  }
+  if (hits.empty() && failure) throw Error(*failure);
+  return hits;
 }
 
 std::string research_summary(const json& status) {

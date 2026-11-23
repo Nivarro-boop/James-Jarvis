@@ -591,7 +591,10 @@ function mockBackend(): Backend {
     if (action === "check") {
       // Vorschau: Jede Prüfung bringt das Beispiel einen Schritt weiter, damit der Geld-Weg sichtbar wird.
       const next: Record<string, string> = { "": "angenommen", offen: "angenommen", angenommen: "bezahlt" };
-      pilotUpdate({ results: pilot.results.map((r: any) => r.status === "eingereicht" ? { ...r, pay: next[r.pay] ?? r.pay } : r) });
+      const results = pilot.results.map((r: any) => r.status === "eingereicht" ? { ...r, pay: next[r.pay] ?? r.pay } : r);
+      const good = results.filter((r: any) => r.status === "eingereicht" && (r.pay === "angenommen" || r.pay === "bezahlt"));
+      pilotUpdate({ results, strategy: { works: good.length ? [{ repo: "beispiel/anleitung", sent: good.length, accepted: good.filter((r: any) => r.pay === "angenommen").length,
+        paid: good.filter((r: any) => r.pay === "bezahlt").length, rejected: 0 }] : [], hint: "" } });
       return pilot;
     }
     if (action === "start") {

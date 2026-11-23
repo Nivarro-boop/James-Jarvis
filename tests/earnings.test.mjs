@@ -98,3 +98,10 @@ test("money questions and payment steps", async () => {
   assert.deepEqual(["", "offen", "angenommen", "bezahlt", "abgelehnt"].map(payStep), [0, 0, 1, 2, -1]);
   assert.equal(normalizeAutopilot({ results: [{ status: "eingereicht", pay: "bezahlt" }] }).results[0].pay, "bezahlt");
 });
+
+test("autopilot strategy keeps proven repositories", async () => {
+  const { normalizeAutopilot } = await import("../src/earnings.ts");
+  const s = normalizeAutopilot({ strategy: { works: [{ repo: "good/app", sent: 2, accepted: 1, paid: 1, rejected: 0 }, { repo: "" }, null] } });
+  assert.deepEqual(s.works, [{ repo: "good/app", sent: 2, accepted: 1, paid: 1, rejected: 0 }]);
+  assert.deepEqual(normalizeAutopilot({}).works, []);
+});

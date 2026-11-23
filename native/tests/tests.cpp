@@ -1380,6 +1380,26 @@ static void test_autopilot() {
                                            {{"status", "übersprungen"}, {"title", "Groß"}}}}});
   CHECK(money.starts_with("Eingereicht: 2. Bezahlt: 1, angenommen: 0, wartet: 1") && money.find("Typo ($50): bezahlt") != std::string::npos &&
         money.find("algora.io unter Transaktionen") != std::string::npos);
+  // Strategie-Gedächtnis: Was angenommen oder bezahlt wurde, kommt zuerst; reine Ablehner fallen weg.
+  json history = json::array({
+      {{"status", "eingereicht"}, {"url", "https://github.com/Good/app/issues/1"}, {"pay", "bezahlt"}, {"kind", "docs"}},
+      {{"status", "eingereicht"}, {"url", "https://github.com/good/app/issues/2"}, {"pay", "angenommen"}, {"kind", "docs"}},
+      {{"status", "eingereicht"}, {"url", "https://github.com/bad/lib/issues/3"}, {"pay", "abgelehnt"}, {"kind", "feature"}},
+      {{"status", "eingereicht"}, {"url", "https://github.com/bad/lib/issues/4"}, {"pay", "abgelehnt"}, {"kind", "feature"}},
+      {{"status", "übersprungen"}, {"url", "https://github.com/x/y/issues/5"}}});
+  auto strategy = learn_strategy(history);
+  CHECK(strategy.repos["good/app"].paid == 1 && strategy.repos["good/app"].accepted == 1 && strategy.repos["bad/lib"].rejected == 2 &&
+        strategy.repos.size() == 2 && strategy.kinds["docs"].score() == 8);
+  std::vector<PaidIssue> offers{{"Neu", "https://github.com/new/one/issues/9", "$20"},
+                                {"Schlecht", "https://github.com/bad/lib/issues/8", "$500"},
+                                {"Bewährt", "https://github.com/GOOD/app/issues/7", "$30"}};
+  auto ranked = rank_offers(offers, strategy);
+  CHECK(ranked.size() == 2 && ranked[0].title == "Bewährt" && ranked[1].title == "Neu");
+  auto hint = strategy_hint(strategy);
+  CHECK(hint.find("accepted kinds: docs (2 von 2 angenommen)") != std::string::npos && hint.find("rejected kinds: feature (2 abgelehnt)") != std::string::npos);
+  CHECK(strategy_hint(learn_strategy(json::array())).empty() && rank_offers(offers, {}).size() == 3);
+  CHECK(pilot.status()["strategy"]["works"].empty() && pilot.status()["strategy"]["hint"] == "");
+
   CHECK(direct_call("Wo ist mein Geld?").first == "money_status" && direct_call("Hey James, wie komme ich zu meinem Geld").first == "money_status");
   CHECK(tool_allowed(default_permissions(), "money_status") && registry.get("money_status") && !registry.get("money_status")->confirm);
 

@@ -75,6 +75,8 @@ Einmalig brauchst du:
 2. **Einen GitHub-Schlüssel:** Klick beim Autopiloten auf **Schlüssel erstellen**, bestätige auf GitHub das Recht „public_repo“, kopier den Schlüssel und klick auf **Prüfen und speichern**.
 3. **Für Algora-Prämien:** Verbinde dein GitHub-Konto einmal auf algora.io, damit die Prämie bei dir ankommt.
 
+**James lernt, was Geld bringt:** Vor jedem Lauf prüft er, welche früheren Einreichungen angenommen, bezahlt oder abgelehnt wurden. Projekte, die angenommen oder bezahlt haben, nimmt er zuerst; Projekte, die zweimal abgelehnt und nie angenommen haben, lässt er weg. Auch die Art der Aufgabe (Doku, Fehler, Übersetzung …) merkt er sich und ist bei abgelehnten Arten strenger. Im Fenster steht das unter **Bewährt, wird bevorzugt**. James sucht Aufgaben mit allgemeinen Prämien und solche, die Algora mit „💎 Bounty“ markiert.
+
 Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen an höchstens 3 vorhandenen Dateien, keine Aufträge, an denen schon jemand arbeitet, und ein Hinweis auf KI-Hilfe in jedem Pull Request. Fremder Code läuft nie auf deinem PC; James liest und ändert alles über GitHub. Bezahlt wird, wenn das Projekt den Pull Request annimmt, oft erst nach Tagen. Mit **„Autopilot stoppen“** hörst du jederzeit auf.
 
 ## Wo ist mein Geld?

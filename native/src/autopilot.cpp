@@ -174,6 +174,53 @@ std::string autopilot_summary(const json& status) {
   return text;
 }
 
+Strategy learn_strategy(const json& results) {
+  Strategy strategy;
+  if (!results.is_array()) return strategy;
+  for (const auto& r : results) {
+    if (!r.is_object() || r.value("status", "") != "eingereicht") continue;
+    auto issue = parse_issue_url(r.value("url", ""));
+    auto pay = r.value("pay", "");
+    auto add = [&](Track& t) {
+      ++t.sent;
+      if (pay == "angenommen") ++t.accepted;
+      if (pay == "bezahlt") ++t.paid;
+      if (pay == "abgelehnt") ++t.rejected;
+    };
+    if (issue) add(strategy.repos[to_lower_ascii(issue->owner + "/" + issue->repo)]);
+    if (auto kind = r.value("kind", ""); !kind.empty()) add(strategy.kinds[kind]);
+  }
+  return strategy;
+}
+
+std::vector<PaidIssue> rank_offers(std::vector<PaidIssue> offers, const Strategy& strategy) {
+  auto track = [&](const PaidIssue& offer) -> Track {
+    auto issue = parse_issue_url(offer.url);
+    if (!issue) return {};
+    auto it = strategy.repos.find(to_lower_ascii(issue->owner + "/" + issue->repo));
+    return it == strategy.repos.end() ? Track{} : it->second;
+  };
+  std::erase_if(offers, [&](const PaidIssue& offer) {
+    auto t = track(offer);
+    return t.rejected >= 2 && t.accepted + t.paid == 0;
+  });
+  std::ranges::stable_sort(offers, [&](const PaidIssue& a, const PaidIssue& b) { return track(a).score() > track(b).score(); });
+  return offers;
+}
+
+std::string strategy_hint(const Strategy& strategy) {
+  std::string good, bad;
+  for (const auto& [kind, t] : strategy.kinds) {
+    if (t.accepted + t.paid > 0) good += std::format("{}{} ({} von {} angenommen)", good.empty() ? "" : ", ", kind, t.accepted + t.paid, t.sent);
+    else if (t.rejected > 0) bad += std::format("{}{} ({} abgelehnt)", bad.empty() ? "" : ", ", kind, t.rejected);
+  }
+  if (good.empty() && bad.empty()) return "";
+  std::string text = "\nExperience from earlier submissions:";
+  if (!good.empty()) text += " accepted kinds: " + good + ".";
+  if (!bad.empty()) text += " rejected kinds: " + bad + ". Be extra strict with these.";
+  return text + "\n";
+}
+
 std::optional<IssueRef> parse_pull_url(const std::string& url) {
   static const std::regex pattern(R"(^https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})/?$)");
   std::smatch match;
@@ -286,7 +333,7 @@ Autopilot::Autopilot(std::filesystem::path store, Hooks hooks) : store_(std::mov
     for (const auto& item : saved.value("results", json::array()))
       if (item.is_object())
         results_.push_back({text_field(item, "title"), text_field(item, "url"), text_field(item, "reward"), text_field(item, "status"),
-                            text_field(item, "detail"), text_field(item, "pr"), text_field(item, "pay")});
+                            text_field(item, "detail"), text_field(item, "pr"), text_field(item, "pay"), text_field(item, "kind")});
   } catch (const std::exception&) {
     // Keine oder kaputte Datei: frisch beginnen.
   }
@@ -294,18 +341,32 @@ Autopilot::Autopilot(std::filesystem::path store, Hooks hooks) : store_(std::mov
 
 Autopilot::~Autopilot() { worker_.request_stop(); }
 
-json Autopilot::status_locked() {
+json Autopilot::results_locked(size_t newest) {
   json results = json::array();
-  for (auto it = results_.rbegin(); it != results_.rend() && results.size() < 30; ++it)
+  for (auto it = results_.rbegin(); it != results_.rend() && results.size() < newest; ++it)
     results.push_back({{"title", it->title}, {"url", it->url}, {"reward", it->reward}, {"status", it->status}, {"detail", it->detail}, {"pr", it->pr},
-                       {"pay", it->pay}});
+                       {"pay", it->pay}, {"kind", it->kind}});
+  return results;
+}
+
+json Autopilot::status_locked() {
+  auto results = results_locked(30);
+  // Was bisher funktioniert hat: bewährte Projekte und Aufgabenarten, beste zuerst.
+  auto strategy = learn_strategy(results_locked(results_.size()));
+  json works = json::array();
+  std::vector<std::pair<std::string, Track>> repos(strategy.repos.begin(), strategy.repos.end());
+  std::ranges::stable_sort(repos, [](const auto& a, const auto& b) { return a.second.score() > b.second.score(); });
+  for (const auto& [repo, track] : repos)
+    if (track.accepted + track.paid > 0 && works.size() < 5)
+      works.push_back({{"repo", repo}, {"sent", track.sent}, {"accepted", track.accepted}, {"paid", track.paid}, {"rejected", track.rejected}});
   return {{"state", state_},
           {"started", started_ ? json(started_) : json(nullptr)},
           {"deadline", deadline_ ? json(deadline_) : json(nullptr)},
           {"step", step_},
           {"submitted", submitted_},
           {"limit", kAutopilotMaxSubmissions},
-          {"results", results}};
+          {"results", results},
+          {"strategy", {{"works", works}, {"hint", strategy_hint(strategy)}}}};
 }
 
 json Autopilot::status() {
@@ -319,7 +380,8 @@ void Autopilot::persist_locked() {
   auto first = results_.size() > 50 ? results_.size() - 50 : 0;
   for (size_t i = first; i < results_.size(); ++i) {
     const auto& r = results_[i];
-    results.push_back({{"title", r.title}, {"url", r.url}, {"reward", r.reward}, {"status", r.status}, {"detail", r.detail}, {"pr", r.pr}, {"pay", r.pay}});
+    results.push_back({{"title", r.title}, {"url", r.url}, {"reward", r.reward}, {"status", r.status}, {"detail", r.detail}, {"pr", r.pr}, {"pay", r.pay},
+                       {"kind", r.kind}});
   }
   try {
     write_file_atomic(store_, json{{"done", done_urls_}, {"results", results}}.dump());
@@ -412,11 +474,19 @@ void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, st
   std::string failure;
   try {
     std::set<std::string> tried;
+    // Erst den Stand früherer Einreichungen holen: Er bestimmt, welche Projekte bevorzugt werden.
+    try {
+      step("Prüft frühere Einreichungen …");
+      check_payments(token);
+    } catch (const std::exception&) {
+    }
     while (keep_going()) {
       step("Sucht bezahlte Aufträge auf GitHub …");
       std::vector<PaidIssue> offers;
       try {
         offers = search_paid_issues(20000);
+        std::lock_guard lock(mutex_);
+        offers = rank_offers(std::move(offers), learn_strategy(results_locked(results_.size())));
       } catch (const std::exception& error) {
         step(std::string("Suche fehlgeschlagen: ") + error.what() + " Neuer Versuch in 2 Minuten.");
       }
@@ -465,7 +535,7 @@ void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, st
 
 void Autopilot::work_on(const PaidIssue& offer, const AskModel& ask, const std::string& token, std::stop_token stop) {
   auto ref = *parse_issue_url(offer.url);
-  Result result{offer.title, offer.url, offer.reward, "übersprungen", "", "", ""};
+  Result result{offer.title, offer.url, offer.reward, "übersprungen", "", "", "", ""};
   auto skip = [&](const std::string& why) {
     result.detail = why;
     record(result);
@@ -511,12 +581,18 @@ void Autopilot::work_on(const PaidIssue& offer, const AskModel& ask, const std::
     if (stop.stop_requested()) return;
 
     step("Prüft, ob „" + short_title + "“ machbar ist …");
-    auto triage = extract_json(ask(kSystem, about + "\nFiles in the repository:\n" + paths +
+    std::string experience;
+    {
+      std::lock_guard lock(mutex_);
+      experience = strategy_hint(learn_strategy(results_locked(results_.size())));
+    }
+    auto triage = extract_json(ask(kSystem, about + experience + "\nFiles in the repository:\n" + paths +
                                                 "\nDecide whether you can solve this issue completely by editing at most 3 of these existing text "
                                                 "files, without new files, without new dependencies and without running any code. Say yes only "
                                                 "if you are confident the maintainers would accept your change.\n"
                                                 "Reply with JSON only: {\"doable\": true or false, \"reason\": \"short reason in German\", "
-                                                "\"files\": [\"path\", ...]}"));
+                                                "\"kind\": \"docs, typo, bug, test, translation or other\", \"files\": [\"path\", ...]}"));
+    result.kind = utf8_prefix(to_lower_ascii(text_field(triage, "kind")), 20);
     if (!triage.value("doable", false)) return skip("Zu groß oder unklar: " + clip(text_field(triage, "reason"), 200));
     std::vector<std::pair<std::string, std::string>> files;
     for (const auto& path : triage.value("files", json::array())) {

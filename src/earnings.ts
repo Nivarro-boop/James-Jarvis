@@ -52,9 +52,11 @@ export interface AutopilotStatus {
   submitted: number;
   limit: number;
   results: AutopilotResult[];
+  /** Was bisher funktioniert hat: Projekte mit angenommenen oder bezahlten Einreichungen; sie werden bevorzugt. */
+  works: { repo: string; sent: number; accepted: number; paid: number; rejected: number }[];
   demo?: boolean;
 }
-export const AUTOPILOT_IDLE: AutopilotStatus = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [] };
+export const AUTOPILOT_IDLE: AutopilotStatus = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], works: [] };
 
 /** Nur bekannte Felder übernehmen; was der Kern nicht liefert, bleibt leer. */
 export function normalizeAutopilot(value: unknown): AutopilotStatus {
@@ -67,8 +69,13 @@ export function normalizeAutopilot(value: unknown): AutopilotStatus {
     const o = r as Record<string, unknown>;
     return { title: str(o.title), url: str(o.url), reward: str(o.reward), status: str(o.status), detail: str(o.detail), pr: str(o.pr), pay: str(o.pay) };
   }) : [];
+  const strategy = v.strategy && typeof v.strategy === "object" ? v.strategy as Record<string, unknown> : {};
+  const works = Array.isArray(strategy.works) ? strategy.works.filter(w => w && typeof w === "object").map(w => {
+    const o = w as Record<string, unknown>;
+    return { repo: str(o.repo), sent: num(o.sent) ?? 0, accepted: num(o.accepted) ?? 0, paid: num(o.paid) ?? 0, rejected: num(o.rejected) ?? 0 };
+  }).filter(w => w.repo) : [];
   return { state, started: num(v.started), deadline: num(v.deadline), step: str(v.step), submitted: num(v.submitted) ?? 0,
-    limit: num(v.limit) ?? 3, results, demo: v.demo === true };
+    limit: num(v.limit) ?? 3, results, works, demo: v.demo === true };
 }
 
 export interface ResearchStatus {
