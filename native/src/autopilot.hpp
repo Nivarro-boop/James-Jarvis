@@ -75,6 +75,16 @@ std::string strategy_hint(const Strategy& strategy);
 /// Kurzer Text über den Zustand für das Modell und die Sprachausgabe.
 std::string autopilot_summary(const json& status);
 
+/// Betrag aus einer Prämie wie „$42.50“, „500 USDC“, „€30“ oder „1.5k USD“: (Cent, Währung USD/EUR/GBP/CHF). nullopt = unklar.
+std::optional<std::pair<long long, std::string>> parse_money(const std::string& reward);
+/// Kasse: Einnahmen je Währung, geschätzte KI-Kosten (USD-Cent) und der Topf für neue Läufe:
+/// `percent` % der USD-Einnahmen minus KI-Kosten. {"income": {"USD": …}, "costs_usd": …, "pool_usd": …}
+json ledger_summary(const json& entries, int percent);
+/// Startet James aus dem Topf einen neuen Lauf? Nur eingeschaltet, mit Einnahmen, positivem Topf und höchstens einmal in 20 Stunden.
+bool should_self_fund(const json& summary, bool enabled, long long last_start, long long now);
+/// Geschätzte KI-Kosten in USD-Cent: Zeichen / 4 = Tokens, mal Preis je Million Tokens; aufgerundet.
+long long estimate_cost_cents(long long characters, double price_per_million);
+
 /// `https://github.com/owner/repo/pull/7` → IssueRef mit der PR-Nummer. nullopt bei allem anderen.
 std::optional<IssueRef> parse_pull_url(const std::string& url);
 /// Stand des Geldes für einen eingereichten Auftrag: „offen“ (PR wartet), „angenommen“ (zusammengeführt),
@@ -103,11 +113,19 @@ class Autopilot {
   ~Autopilot();
 
   /// Startet einen Lauf. Wirft `Error`, wenn schon einer läuft oder die Dauer ungültig ist.
-  json start(long long seconds, std::shared_ptr<Provider> provider, std::string token, long long now);
+  /// `flat_rate` = Anbieter mit Pauschale (ChatGPT-Plan): keine KI-Kosten. `funded` = aus dem Topf gestartet.
+  json start(long long seconds, std::shared_ptr<Provider> provider, std::string token, long long now, bool flat_rate = false, bool funded = false);
   json stop();
   json status();
   /// Fragt bei GitHub nach, ob eingereichte Pull Requests angenommen und bezahlt wurden (höchstens die 10 neuesten).
+  /// Neu bezahlte Aufträge kommen als Einnahme in die Kasse.
   json check_payments(const std::string& token);
+  /// Selbstfinanzierte Läufe ein/aus, Anteil der Einnahmen für neue Läufe und KI-Preis je Million Tokens (USD).
+  json configure(bool self_funded, int percent, double price_per_million);
+  /// Soll jetzt ein Lauf aus dem Topf starten?
+  bool wants_funded_run(long long now);
+  /// Zeitpunkt der letzten Prüfung des Geld-Stands (für die regelmäßige Prüfung im Hintergrund).
+  long long last_check();
 
  private:
   struct Result {
@@ -118,7 +136,20 @@ class Autopilot {
     std::string kind;
   };
   json results_locked(size_t newest);
+  struct Entry {
+    long long time = 0, cents = 0;
+    /// einnahme oder kosten
+    std::string kind, currency, text, ref;
+  };
+  json ledger_locked();
+  std::vector<Entry> ledger_;
+  bool self_funded_ = false;
+  int reinvest_percent_ = 50;
+  double price_per_million_ = 5.0;
+  bool flat_rate_ = false;
+  long long last_funded_start_ = 0, last_check_ = 0;
   void run(std::stop_token stop, std::shared_ptr<Provider> provider, std::string token);
+  void add_entry_locked(Entry entry);
   void work_on(const PaidIssue& offer, const AskModel& ask, const std::string& token, std::stop_token stop);
   void submit(const IssueRef& ref, const json& repo, const std::string& token, const std::string& title, const std::string& summary,
               const std::vector<std::pair<std::string, std::string>>& files, Result& result);

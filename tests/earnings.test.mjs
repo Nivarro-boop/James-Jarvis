@@ -105,3 +105,15 @@ test("autopilot strategy keeps proven repositories", async () => {
   assert.deepEqual(s.works, [{ repo: "good/app", sent: 2, accepted: 1, paid: 1, rejected: 0 }]);
   assert.deepEqual(normalizeAutopilot({}).works, []);
 });
+
+test("ledger keeps real amounts only and formats money", async () => {
+  const { normalizeLedger, moneyText, LEDGER_EMPTY } = await import("../src/earnings.ts");
+  assert.deepEqual(normalizeLedger(null), LEDGER_EMPTY);
+  const l = normalizeLedger({ income: { USD: 5000, xx: 3, EUR: -1 }, costs_usd: 35, pool_usd: 2465, self_funded: true, percent: 50,
+    entries: [{ time: 1, cents: 5000, kind: "einnahme", currency: "USD", text: "Prämie" }, { cents: 0, currency: "USD" }, { cents: 5, currency: "dollar" }] });
+  assert.deepEqual(l.income, { USD: 5000 });
+  assert.equal(l.entries.length, 1);
+  assert.equal(l.self_funded, true);
+  assert.match(moneyText(5000, "USD"), /50,00/);
+  assert.match(moneyText(3000, "EUR"), /30,00/);
+});

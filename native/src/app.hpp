@@ -101,7 +101,9 @@ class App {
   /// Sucht im Hintergrund nach bezahlten Aufträgen, solange eine Suche läuft. Zuletzt, damit es zuerst endet.
   std::unique_ptr<Autopilot> autopilot_;
   /// Startet, zeigt oder stoppt den Autopiloten. Wirft `Error` mit Meldung für die Oberfläche.
-  json autopilot_command(const std::string& action, std::optional<long long> seconds);
+  json autopilot_command(const std::string& action, std::optional<long long> seconds, bool funded = false);
+  /// Im Hintergrund: Geld-Stand regelmäßig prüfen und aus dem Topf finanzierte Läufe starten.
+  void autopilot_tick();
   /// Lernschleife nach Hermes Agent: Nach passenden Antworten prüft James im Hintergrund, ob er sich etwas merken
   /// oder eine Fähigkeit anlegen soll. Läuft nur, solange der Nutzer nicht fragt.
   struct LearnJob {

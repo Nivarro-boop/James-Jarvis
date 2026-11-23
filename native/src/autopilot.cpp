@@ -174,6 +174,61 @@ std::string autopilot_summary(const json& status) {
   return text;
 }
 
+std::optional<std::pair<long long, std::string>> parse_money(const std::string& reward) {
+  static const std::regex prefixed(R"((\$|€|£)\s*([0-9]+(?:[.,][0-9]+)?)\s*(k)?)", std::regex::icase);
+  static const std::regex suffixed(R"(([0-9]+(?:[.,][0-9]+)?)\s*(k)?\s*(USDC|USDG|USDT|USD|EUR|GBP|CHF|€|£))", std::regex::icase);
+  static const std::regex leading(R"((USD|EUR|GBP|CHF)\s*([0-9]+(?:[.,][0-9]+)?))", std::regex::icase);
+  std::smatch m;
+  std::string number, unit;
+  bool thousand = false;
+  if (std::regex_search(reward, m, prefixed)) {
+    unit = m[1].str(); number = m[2].str(); thousand = m[3].matched;
+  } else if (std::regex_search(reward, m, leading)) {
+    unit = m[1].str(); number = m[2].str();
+  } else if (std::regex_search(reward, m, suffixed)) {
+    number = m[1].str(); thousand = m[2].matched; unit = m[3].str();
+  } else {
+    return std::nullopt;
+  }
+  // „1,234“ und „1.234“ mit drei Nachkommastellen sind Tausender, sonst Dezimalstellen.
+  auto sep = number.find_first_of(".,");
+  if (sep != std::string::npos && number.size() - sep - 1 == 3) number.erase(sep, 1);
+  else if (sep != std::string::npos) number[sep] = '.';
+  double value = std::stod(number) * (thousand ? 1000 : 1);
+  auto upper = to_lower_ascii(unit);
+  std::string currency = unit == "$" || upper.starts_with("usd") ? "USD" : unit == "€" || upper == "eur" ? "EUR" : unit == "£" || upper == "gbp" ? "GBP"
+                         : upper == "chf"                                       ? "CHF" : "";
+  if (currency.empty() || value <= 0 || value > 1e7) return std::nullopt;
+  return std::pair{static_cast<long long>(std::llround(value * 100)), currency};
+}
+
+json ledger_summary(const json& entries, int percent) {
+  json income = json::object();
+  long long costs = 0;
+  if (entries.is_array())
+    for (const auto& e : entries) {
+      if (!e.is_object()) continue;
+      auto cents = e.value("cents", 0LL);
+      if (cents <= 0) continue;
+      if (e.value("kind", "") == "einnahme") income[e.value("currency", "USD")] = income.value(e.value("currency", "USD"), 0LL) + cents;
+      else if (e.value("kind", "") == "kosten") costs += cents;
+    }
+  long long usd = income.value("USD", 0LL);
+  return {{"income", income}, {"costs_usd", costs}, {"pool_usd", usd * std::clamp(percent, 0, 100) / 100 - costs}};
+}
+
+bool should_self_fund(const json& summary, bool enabled, long long last_start, long long now) {
+  if (!enabled || !summary.is_object()) return false;
+  auto income = summary.value("income", json::object());
+  bool earned = income.is_object() && std::ranges::any_of(income.items(), [](const auto& item) { return item.value().is_number_integer() && item.value().template get<long long>() > 0; });
+  return earned && summary.value("pool_usd", 0LL) > 0 && now - last_start >= 20 * 3600;
+}
+
+long long estimate_cost_cents(long long characters, double price_per_million) {
+  if (characters <= 0 || price_per_million <= 0) return 0;
+  return static_cast<long long>(std::ceil(static_cast<double>(characters) / 4.0 / 1e6 * price_per_million * 100.0));
+}
+
 Strategy learn_strategy(const json& results) {
   Strategy strategy;
   if (!results.is_array()) return strategy;
@@ -306,7 +361,14 @@ json Autopilot::check_payments(const std::string& token) {
     std::lock_guard lock(mutex_);
     for (auto& r : results_)
       for (const auto& [pr, stage] : stages)
-        if (r.pr == pr) r.pay = stage;
+        if (r.pr == pr) {
+          if (stage == "bezahlt" && r.pay != "bezahlt")
+            if (auto money = parse_money(r.reward))
+              add_entry_locked({std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
+                                money->first, "einnahme", money->second, "Prämie: " + r.title, r.pr});
+          r.pay = stage;
+        }
+    last_check_ = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     if (!stages.empty()) persist_locked();
     snapshot = status_locked();
   }
@@ -334,6 +396,17 @@ Autopilot::Autopilot(std::filesystem::path store, Hooks hooks) : store_(std::mov
       if (item.is_object())
         results_.push_back({text_field(item, "title"), text_field(item, "url"), text_field(item, "reward"), text_field(item, "status"),
                             text_field(item, "detail"), text_field(item, "pr"), text_field(item, "pay"), text_field(item, "kind")});
+    for (const auto& item : saved.value("ledger", json::array()))
+      if (item.is_object() && item.value("cents", 0LL) > 0)
+        ledger_.push_back({item.value("time", 0LL), item.value("cents", 0LL), text_field(item, "kind"), text_field(item, "currency"),
+                           text_field(item, "text"), text_field(item, "ref")});
+    auto config = saved.value("config", json::object());
+    if (config.is_object()) {
+      self_funded_ = config.value("self_funded", false);
+      reinvest_percent_ = std::clamp(config.value("percent", 50), 0, 100);
+      price_per_million_ = std::clamp(config.value("price_per_million", 5.0), 0.0, 200.0);
+      last_funded_start_ = config.value("last_funded_start", 0LL);
+    }
   } catch (const std::exception&) {
     // Keine oder kaputte Datei: frisch beginnen.
   }
@@ -347,6 +420,53 @@ json Autopilot::results_locked(size_t newest) {
     results.push_back({{"title", it->title}, {"url", it->url}, {"reward", it->reward}, {"status", it->status}, {"detail", it->detail}, {"pr", it->pr},
                        {"pay", it->pay}, {"kind", it->kind}});
   return results;
+}
+
+json Autopilot::ledger_locked() {
+  json entries = json::array();
+  for (const auto& e : ledger_)
+    entries.push_back({{"time", e.time}, {"cents", e.cents}, {"kind", e.kind}, {"currency", e.currency}, {"text", e.text}, {"ref", e.ref}});
+  auto summary = ledger_summary(entries, reinvest_percent_);
+  json recent = json::array();
+  for (auto it = entries.rbegin(); it != entries.rend() && recent.size() < 15; ++it) recent.push_back(*it);
+  summary["entries"] = recent;
+  summary["self_funded"] = self_funded_;
+  summary["percent"] = reinvest_percent_;
+  summary["price_per_million"] = price_per_million_;
+  summary["last_funded_start"] = last_funded_start_ ? json(last_funded_start_) : json(nullptr);
+  return summary;
+}
+
+void Autopilot::add_entry_locked(Entry entry) {
+  if (!entry.ref.empty() && std::ranges::any_of(ledger_, [&](const Entry& e) { return e.kind == entry.kind && e.ref == entry.ref; })) return;
+  ledger_.push_back(std::move(entry));
+}
+
+json Autopilot::configure(bool self_funded, int percent, double price_per_million) {
+  if (percent < 0 || percent > 100) throw Error("Der Anteil muss zwischen 0 und 100 Prozent liegen.");
+  if (!(price_per_million >= 0 && price_per_million <= 200)) throw Error("Der KI-Preis muss zwischen 0 und 200 US-Dollar je Million Tokens liegen.");
+  json snapshot;
+  {
+    std::lock_guard lock(mutex_);
+    self_funded_ = self_funded;
+    reinvest_percent_ = percent;
+    price_per_million_ = price_per_million;
+    persist_locked();
+    snapshot = status_locked();
+  }
+  hooks_.changed(snapshot);
+  return snapshot;
+}
+
+bool Autopilot::wants_funded_run(long long now) {
+  std::lock_guard lock(mutex_);
+  if (state_ == "running") return false;
+  return should_self_fund(ledger_locked(), self_funded_, last_funded_start_, now);
+}
+
+long long Autopilot::last_check() {
+  std::lock_guard lock(mutex_);
+  return last_check_;
 }
 
 json Autopilot::status_locked() {
@@ -366,7 +486,8 @@ json Autopilot::status_locked() {
           {"submitted", submitted_},
           {"limit", kAutopilotMaxSubmissions},
           {"results", results},
-          {"strategy", {{"works", works}, {"hint", strategy_hint(strategy)}}}};
+          {"strategy", {{"works", works}, {"hint", strategy_hint(strategy)}}},
+          {"ledger", ledger_locked()}};
 }
 
 json Autopilot::status() {
@@ -384,7 +505,15 @@ void Autopilot::persist_locked() {
                        {"kind", r.kind}});
   }
   try {
-    write_file_atomic(store_, json{{"done", done_urls_}, {"results", results}}.dump());
+    json ledger = json::array();
+    auto from = ledger_.size() > 500 ? ledger_.size() - 500 : 0;
+    for (size_t i = from; i < ledger_.size(); ++i) {
+      const auto& e = ledger_[i];
+      ledger.push_back({{"time", e.time}, {"cents", e.cents}, {"kind", e.kind}, {"currency", e.currency}, {"text", e.text}, {"ref", e.ref}});
+    }
+    json config = {{"self_funded", self_funded_}, {"percent", reinvest_percent_}, {"price_per_million", price_per_million_},
+                   {"last_funded_start", last_funded_start_}};
+    write_file_atomic(store_, json{{"done", done_urls_}, {"results", results}, {"ledger", ledger}, {"config", config}}.dump());
   } catch (const std::exception&) {
     // Nicht gespeichert: Der Lauf geht trotzdem weiter.
   }
@@ -414,7 +543,7 @@ void Autopilot::record(Result result) {
   hooks_.changed(snapshot);
 }
 
-json Autopilot::start(long long seconds, std::shared_ptr<Provider> provider, std::string token, long long now) {
+json Autopilot::start(long long seconds, std::shared_ptr<Provider> provider, std::string token, long long now, bool flat_rate, bool funded) {
   if (seconds < kAutopilotMinSeconds || seconds > kAutopilotMaxSeconds) throw Error("Der Autopilot läuft zwischen 1 Minute und 8 Stunden.");
   if (!provider) throw Error("Kein KI-Anbieter eingerichtet.");
   if (trim(token).empty()) throw Error("Der Autopilot braucht einen GitHub-Schlüssel.");
@@ -425,7 +554,12 @@ json Autopilot::start(long long seconds, std::shared_ptr<Provider> provider, std
     started_ = now;
     deadline_ = now + seconds;
     submitted_ = 0;
-    step_ = "Startet …";
+    step_ = funded ? "Startet, bezahlt aus den Einnahmen …" : "Startet …";
+    flat_rate_ = flat_rate;
+    if (funded) {
+      last_funded_start_ = now;
+      persist_locked();
+    }
   }
   // Ein beendeter früherer Lauf wird hier eingesammelt, außerhalb der Sperre.
   worker_ = std::jthread([this, provider = std::move(provider), token = std::move(token)](std::stop_token stop) { run(stop, provider, token); });
@@ -450,7 +584,10 @@ json Autopilot::stop() {
 void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, std::string token) {
   std::atomic<bool> cancelled{false};
   std::stop_callback on_stop(stop, [&] { cancelled = true; });
+  // Zeichen aller Anfragen und Antworten: Grundlage der Kostenschätzung dieses Laufs.
+  long long characters = 0;
   AskModel ask = [&](const std::string& system, const std::string& prompt) {
+    characters += static_cast<long long>(system.size() + prompt.size());
     std::vector<Msg> messages{Msg::user(prompt)};
     std::vector<ToolSpec> none;
     Turn turn{system, messages, none};
@@ -458,6 +595,7 @@ void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, st
     run_cancellable(provider, turn, [&](Chunk chunk) {
       if (chunk.kind == Chunk::Kind::Text) out += chunk.text;
     }, &cancelled);
+    characters += static_cast<long long>(out.size());
     if (cancelled) throw Cancelled();
     return out;
   };
@@ -520,6 +658,10 @@ void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, st
     std::lock_guard lock(mutex_);
     if (state_ == "running") state_ = "finished";
     submitted = submitted_;
+    if (auto cost = flat_rate_ ? 0 : estimate_cost_cents(characters, price_per_million_); cost > 0)
+      add_entry_locked({std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(), cost, "kosten",
+                        "USD", std::format("KI-Kosten eines Laufs (geschätzt, {} Tokens)", characters / 4), ""});
+    persist_locked();
     step_ = !failure.empty()                             ? "Abgebrochen: " + failure
             : state_ == "stopped"                        ? "Gestoppt."
             : submitted_ >= kAutopilotMaxSubmissions     ? "Fertig: Grenze von " + std::to_string(kAutopilotMaxSubmissions) + " Einreichungen erreicht."

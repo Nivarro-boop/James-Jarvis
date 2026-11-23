@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Check, Circle } from "lucide-react";
 import { getBackend } from "../backend";
-import { durationText, normalizeAutopilot, PAY_STEPS, payStep } from "../earnings";
+import { durationText, moneyText, normalizeAutopilot, PAY_STEPS, payStep, type Ledger } from "../earnings";
 import { verifyAndSaveKey } from "../setupLogic";
 import { useStore } from "../store";
 import { PanelLink } from "./PanelLink";
@@ -111,6 +111,10 @@ export function AutopilotCard() {
       <strong>Bewährt, wird bevorzugt</strong>
       <ul>{status.works.map(w => <li key={w.repo}>{w.repo}: {w.paid > 0 && `${w.paid} bezahlt`}{w.paid > 0 && w.accepted > 0 && ", "}{w.accepted > 0 && `${w.accepted} angenommen`} von {w.sent}</li>)}</ul>
     </div>}
+    <Cash ledger={status.ledger} flatRate={provider === "chatgpt"} disabled={working} onChange={(selfFunded, percent, price) => void act(async () => {
+      const next = await (await getBackend()).autopilotConfig(selfFunded, percent, price);
+      useStore.setState({ autopilot: normalizeAutopilot(next) });
+    })} />
     <details className="money-help" open={sent.length === 0}>
       <summary>So kommst du zu deinem Geld</summary>
       <MoneyPath model={demo || !needsModel} github={demo || hasKey} sent={sent.length > 0} accepted={accepted} paid={paid} />
@@ -140,4 +144,34 @@ function PayTrack({ pay }: { pay: string }) {
   return <span className="pay-track" aria-label={`Geld-Stand: ${PAY_STEPS[step]}`}>
     {PAY_STEPS.map((label, i) => <span key={label} className={i <= step ? "reached" : ""}>{label}</span>)}
   </span>;
+}
+
+/** Kasse: Was reinkam, was die KI gekostet hat, und ob James mit dem Überschuss selbst neue Läufe startet. */
+function Cash({ ledger, flatRate, disabled, onChange }: { ledger: Ledger; flatRate: boolean; disabled: boolean;
+  onChange: (selfFunded: boolean, percent: number, price: number) => void }) {
+  const [price, setPrice] = useState(String(ledger.price_per_million).replace(".", ","));
+  const income = Object.entries(ledger.income);
+  const savePrice = () => {
+    const value = Number(price.replace(",", "."));
+    if (Number.isFinite(value) && value >= 0 && value <= 200 && value !== ledger.price_per_million) onChange(ledger.self_funded, ledger.percent, value);
+  };
+  return <div className="autopilot-cash">
+    <div className="cash-row">
+      <span><small>Einnahmen</small><strong>{income.length ? income.map(([c, cents]) => moneyText(cents, c)).join(" · ") : "noch keine"}</strong></span>
+      <span><small>KI-Kosten (Schätzung)</small><strong>{flatRate && !ledger.costs_usd ? "im ChatGPT-Plan" : moneyText(ledger.costs_usd, "USD")}</strong></span>
+      <span><small>Topf für neue Läufe</small><strong className={ledger.pool_usd > 0 ? "cash-plus" : ""}>{moneyText(Math.max(0, ledger.pool_usd), "USD")}</strong></span>
+    </div>
+    <label className="check"><input type="checkbox" checked={ledger.self_funded} disabled={disabled}
+      onChange={e => onChange(e.target.checked, ledger.percent, ledger.price_per_million)} />
+      Mehr KI-Leistung aus Einnahmen: Ist Geld im Topf, startet James selbst einen 2-Stunden-Lauf, höchstens einmal am Tag.</label>
+    {ledger.self_funded && <div className="cash-settings">
+      <label>Anteil der Einnahmen<select value={ledger.percent} disabled={disabled} onChange={e => onChange(true, Number(e.target.value), ledger.price_per_million)}>
+        {[25, 50, 75, 100].map(p => <option key={p} value={p}>{p} %</option>)}</select></label>
+      {!flatRate && <label>KI-Preis je 1 Mio. Tokens (USD)<input inputMode="decimal" value={price} disabled={disabled}
+        onChange={e => setPrice(e.target.value)} onBlur={savePrice} /></label>}
+    </div>}
+    {ledger.entries.length > 0 && <ul className="cash-entries">{ledger.entries.slice(0, 5).map((e, i) => <li key={i} className={e.kind === "einnahme" ? "cash-plus" : ""}>
+      <span>{e.kind === "einnahme" ? "+" : "−"}{moneyText(e.cents, e.currency)}</span><small>{e.text}</small></li>)}</ul>}
+    <p className="panel-note">James gibt nie selbst Geld aus. Der Topf bestimmt nur, ob er weitere Läufe startet; die KI bezahlst du wie bisher über dein Konto beim Anbieter.</p>
+  </div>;
 }

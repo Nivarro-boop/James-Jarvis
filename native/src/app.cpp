@@ -317,6 +317,7 @@ void App::routine_loop(std::stop_token stop) {
         if (stop.stop_requested()) return;
         run_routine(id, prompt, at, days, cancel);
       }
+      autopilot_tick();
     } catch (const std::exception&) {
       // Datenbank kurz belegt: beim nächsten Durchlauf erneut.
     }
@@ -638,7 +639,7 @@ void App::check_api_key(const std::string& provider, const std::string& value) {
   }
 }
 
-json App::autopilot_command(const std::string& action, std::optional<long long> seconds) {
+json App::autopilot_command(const std::string& action, std::optional<long long> seconds, bool funded) {
   if (action == "status") return autopilot_->status();
   if (action == "stop") return autopilot_->stop();
   if (action == "check") {
@@ -658,7 +659,30 @@ json App::autopilot_command(const std::string& action, std::optional<long long> 
   if (!token) throw Error("Bitte zuerst einen GitHub-Schlüssel hinterlegen.");
   if (!seconds) throw Error("Bitte eine Dauer angeben.");
   auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  return autopilot_->start(*seconds, pick_provider(current), *token, now);
+  return autopilot_->start(*seconds, pick_provider(current), *token, now, name == "chatgpt", funded);
+}
+
+void App::autopilot_tick() {
+  using namespace std::chrono;
+  auto now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+  auto token = secrets_->get("github_api_key");
+  if (!token) return;
+  auto permissions = settings()["tool_permissions"];
+  if (!permissions.value("business", false) || !permissions.value("web", false)) return;
+  // Alle 6 Stunden den Geld-Stand holen: So landen bezahlte Prämien auch ohne neuen Lauf in der Kasse.
+  if (now - autopilot_->last_check() >= 6 * 3600) {
+    try {
+      autopilot_->check_payments(*token);
+    } catch (const std::exception&) {
+    }
+  }
+  if (!autopilot_->wants_funded_run(now)) return;
+  try {
+    autopilot_command("start", 7200, true);
+    desktop_.notify("Autopilot startet", "Bezahlt aus deinen Einnahmen: James arbeitet 2 Stunden an neuen Aufträgen.");
+  } catch (const std::exception&) {
+    // Kein passender Anbieter oder schon ein Lauf: beim nächsten Mal erneut.
+  }
 }
 
 json App::invoke(const std::string& command, const json& args) {
@@ -862,6 +886,12 @@ json App::invoke(const std::string& command, const json& args) {
   if (command == "manage_autopilot") {
     std::optional<long long> duration;
     if (args.contains("durationSeconds") && args["durationSeconds"].is_number_integer()) duration = args["durationSeconds"].get<long long>();
+    if (arg_string(args, "action") == "config") {
+      auto percent = args.contains("percent") && args["percent"].is_number_integer() ? args["percent"].get<int>() : 50;
+      auto price = args.contains("price") && args["price"].is_number() ? args["price"].get<double>() : 5.0;
+      auto enabled = args.contains("selfFunded") && args["selfFunded"].is_boolean() && args["selfFunded"].get<bool>();
+      return autopilot_->configure(enabled, percent, price);
+    }
     return autopilot_command(arg_string(args, "action"), duration);
   }
   if (command == "refresh_connectors") return connectors_->refresh(settings()["connectors"], *secrets_);

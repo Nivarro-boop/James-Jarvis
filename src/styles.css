@@ -722,3 +722,18 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .autopilot-works strong { color: var(--ok); font-size: 12px; letter-spacing: .02em; }
 .autopilot-works ul { margin: 0; padding-left: 18px; color: var(--text); }
 .earn-source { padding: 1px 8px; border-radius: 99px; background: #cab7ee26; color: #d8cbf5; font-size: 11px; font-weight: 600; }
+
+/* Kasse des Autopiloten */
+.autopilot-cash { display: grid; gap: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #ffffff04; }
+.cash-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cash-row > span { display: grid; gap: 2px; min-width: 0; }
+.cash-row small { color: var(--muted); font-size: 11px; }
+.cash-row strong { font-size: 15px; overflow-wrap: anywhere; }
+.cash-plus { color: var(--ok); }
+.cash-settings { display: flex; flex-wrap: wrap; gap: 10px; }
+.cash-settings label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); flex: 1 1 140px; }
+.cash-entries { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12.5px; }
+.cash-entries li { display: flex; gap: 8px; align-items: baseline; }
+.cash-entries li > span { min-width: 70px; font-weight: 600; }
+.cash-entries small { color: var(--muted); }
+@media (max-width: 520px) { .cash-row { grid-template-columns: 1fr; } }

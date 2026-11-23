@@ -22,6 +22,8 @@ interface Backend {
   research(action: ResearchAction, durationSeconds?: number): Promise<ResearchStatus>;
   /** Autopilot: arbeitet allein und reicht höchstens drei Pull Requests ein. */
   autopilot(action: "start" | "stop" | "status" | "check", durationSeconds?: number): Promise<unknown>;
+  /** Selbstfinanzierte Läufe ein/aus, Anteil der Einnahmen für neue Läufe, KI-Preis je Million Tokens (USD). */
+  autopilotConfig(selfFunded: boolean, percent: number, price: number): Promise<unknown>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -136,6 +138,7 @@ async function realBackend(): Promise<Backend> {
     planWork: request => invoke("calculate_paid_work", { request }),
     research: (action, durationSeconds) => invoke("manage_earning_research", { action, durationSeconds }),
     autopilot: (action, durationSeconds) => invoke("manage_autopilot", { action, durationSeconds }),
+    autopilotConfig: (selfFunded, percent, price) => invoke("manage_autopilot", { action: "config", selfFunded, percent, price }),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -586,7 +589,8 @@ function mockBackend(): Backend {
     steps: "1. get_weather für die Heimatstadt\n2. Temperatur und Regen nennen\n3. Kurz sagen, ob Jacke oder Schirm nötig ist", uses: 3, source: "gelernt", updated: "2026-11-23 08:00" }];
   let demoRoutines: any[] = [];
   // Autopilot der Vorschau: zeigt den Ablauf mit einem klar markierten Beispiel, reicht nichts ein.
-  let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true };
+  let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true,
+    ledger: { income: {}, costs_usd: 0, pool_usd: 0, self_funded: false, percent: 50, price_per_million: 5, entries: [] } };
   let pilotTimers: ReturnType<typeof setTimeout>[] = [];
   const pilotUpdate = (change: object) => { pilot = { ...pilot, ...change }; emit({ type: "autopilot", status: pilot }); };
   const autopilot = async (action: "start" | "stop" | "status" | "check", duration?: number) => {
@@ -595,6 +599,13 @@ function mockBackend(): Backend {
       const next: Record<string, string> = { "": "angenommen", offen: "angenommen", angenommen: "bezahlt" };
       const results = pilot.results.map((r: any) => r.status === "eingereicht" ? { ...r, pay: next[r.pay] ?? r.pay } : r);
       const good = results.filter((r: any) => r.status === "eingereicht" && (r.pay === "angenommen" || r.pay === "bezahlt"));
+      // Vorschau-Kasse: Die bezahlte Beispielprämie kommt als Einnahme, dazu geschätzte KI-Kosten.
+      if (results.some((r: any) => r.pay === "bezahlt") && !pilot.ledger.entries.length) {
+        const now = Math.floor(Date.now() / 1000);
+        const entries = [{ time: now, cents: 5000, kind: "einnahme", currency: "USD", text: "Prämie: Beispiel: Tippfehler in einer Anleitung" },
+          { time: now - 60, cents: 35, kind: "kosten", currency: "USD", text: "KI-Kosten eines Laufs (geschätzt)" }];
+        pilot = { ...pilot, ledger: { ...pilot.ledger, entries, income: { USD: 5000 }, costs_usd: 35, pool_usd: Math.floor(5000 * pilot.ledger.percent / 100) - 35 } };
+      }
       pilotUpdate({ results, strategy: { works: good.length ? [{ repo: "beispiel/anleitung", sent: good.length, accepted: good.filter((r: any) => r.pay === "angenommen").length,
         paid: good.filter((r: any) => r.pay === "bezahlt").length, rejected: 0 }] : [], hint: "" } });
       return pilot;
@@ -618,9 +629,16 @@ function mockBackend(): Backend {
     }
     return pilot;
   };
+  const autopilotConfig = async (selfFunded: boolean, percent: number, price: number) => {
+    const ledger = { ...pilot.ledger, self_funded: selfFunded, percent, price_per_million: price };
+    const usd = ledger.income.USD ?? 0;
+    pilotUpdate({ ledger: { ...ledger, pool_usd: Math.floor(usd * percent / 100) - ledger.costs_usd } });
+    return pilot;
+  };
   return {
     research,
     autopilot,
+    autopilotConfig,
     planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,

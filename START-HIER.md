@@ -92,6 +92,12 @@ Sag **„Wo ist mein Geld?“** oder **„Wie komme ich zu meinem Geld?“**. Ja
 
 Unter **So kommst du zu deinem Geld** steht der ganze Weg als Liste mit Haken. Einen Schritt kann James nicht für dich erledigen: Auf algora.io meldest du dich selbst mit GitHub an und richtest die Auszahlung aufs Bankkonto ein (über Stripe). Ohne das kommt keine Prämie bei dir an.
 
+## Kasse und mehr KI-Leistung aus Einnahmen
+
+Im Autopilot-Feld zeigt die **Kasse**, was reinkam (bezahlte Prämien, automatisch eingetragen), was die KI geschätzt gekostet hat (Zeichen ÷ 4 = Tokens × dein Preis je Million Tokens; beim ChatGPT-Plan im Plan enthalten) und was im **Topf für neue Läufe** liegt: dein gewählter Anteil der Einnahmen minus KI-Kosten.
+
+Schaltest du **Mehr KI-Leistung aus Einnahmen** ein, startet James selbst einen 2-Stunden-Lauf, sobald Geld im Topf ist, höchstens einmal am Tag. Alle 6 Stunden prüft er im Hintergrund, ob neue Prämien bezahlt wurden. James gibt dabei nie selbst Geld aus: Der Topf entscheidet nur, ob er weiterarbeitet. Die KI bezahlst du wie bisher bei deinem Anbieter.
+
 ## Geld auszahlen
 
 Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.

@@ -54,9 +54,47 @@ export interface AutopilotStatus {
   results: AutopilotResult[];
   /** Was bisher funktioniert hat: Projekte mit angenommenen oder bezahlten Einreichungen; sie werden bevorzugt. */
   works: { repo: string; sent: number; accepted: number; paid: number; rejected: number }[];
+  ledger: Ledger;
   demo?: boolean;
 }
-export const AUTOPILOT_IDLE: AutopilotStatus = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], works: [] };
+
+/** Kasse des Autopiloten: Einnahmen je Währung (Cent), geschätzte KI-Kosten und der Topf für neue Läufe (USD-Cent). */
+export interface Ledger {
+  income: Record<string, number>;
+  costs_usd: number;
+  pool_usd: number;
+  self_funded: boolean;
+  percent: number;
+  price_per_million: number;
+  entries: { time: number; cents: number; kind: string; currency: string; text: string }[];
+}
+export const LEDGER_EMPTY: Ledger = { income: {}, costs_usd: 0, pool_usd: 0, self_funded: false, percent: 50, price_per_million: 5, entries: [] };
+
+/** „$12.50“, „30,00 €“ … aus Cent und Währung. */
+export function moneyText(cents: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("de-AT", { style: "currency", currency }).format(cents / 100);
+  } catch {
+    return `${(cents / 100).toFixed(2)} ${currency}`;
+  }
+}
+
+export function normalizeLedger(value: unknown): Ledger {
+  if (!value || typeof value !== "object") return LEDGER_EMPTY;
+  const v = value as Record<string, unknown>;
+  const num = (x: unknown, fallback = 0) => typeof x === "number" && Number.isFinite(x) ? x : fallback;
+  const income: Record<string, number> = {};
+  if (v.income && typeof v.income === "object")
+    for (const [currency, cents] of Object.entries(v.income as Record<string, unknown>))
+      if (/^[A-Z]{3}$/.test(currency) && typeof cents === "number" && cents > 0) income[currency] = cents;
+  const entries = Array.isArray(v.entries) ? v.entries.filter(e => e && typeof e === "object").map(e => {
+    const o = e as Record<string, unknown>;
+    return { time: num(o.time), cents: num(o.cents), kind: String(o.kind ?? ""), currency: String(o.currency ?? "USD"), text: String(o.text ?? "") };
+  }).filter(e => e.cents > 0 && /^[A-Z]{3}$/.test(e.currency)) : [];
+  return { income, costs_usd: num(v.costs_usd), pool_usd: num(v.pool_usd), self_funded: v.self_funded === true,
+    percent: num(v.percent, 50), price_per_million: num(v.price_per_million, 5), entries };
+}
+export const AUTOPILOT_IDLE: AutopilotStatus = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], works: [], ledger: LEDGER_EMPTY };
 
 /** Nur bekannte Felder übernehmen; was der Kern nicht liefert, bleibt leer. */
 export function normalizeAutopilot(value: unknown): AutopilotStatus {
@@ -75,7 +113,7 @@ export function normalizeAutopilot(value: unknown): AutopilotStatus {
     return { repo: str(o.repo), sent: num(o.sent) ?? 0, accepted: num(o.accepted) ?? 0, paid: num(o.paid) ?? 0, rejected: num(o.rejected) ?? 0 };
   }).filter(w => w.repo) : [];
   return { state, started: num(v.started), deadline: num(v.deadline), step: str(v.step), submitted: num(v.submitted) ?? 0,
-    limit: num(v.limit) ?? 3, results, works, demo: v.demo === true };
+    limit: num(v.limit) ?? 3, results, works, ledger: normalizeLedger(v.ledger), demo: v.demo === true };
 }
 
 export interface ResearchStatus {

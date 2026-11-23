@@ -1404,6 +1404,27 @@ static void test_autopilot() {
         fromSuperteam[0].note == "Wettbewerb, nur Gewinner werden bezahlt · 42 Einreichungen · bis 13.12.");
   CHECK(!parse_issue_url(fromSuperteam[0].url));  // Der Autopilot reicht dort nichts ein.
 
+  // Kasse: Beträge erkennen, Kosten schätzen, Topf für selbstfinanzierte Läufe.
+  auto money_of = [](const char* text) { auto m = parse_money(text); return m ? std::to_string(m->first) + " " + m->second : std::string("-"); };
+  CHECK(money_of("$42.50") == "4250 USD" && money_of("500 USDC") == "50000 USD" && money_of("€30") == "3000 EUR" &&
+        money_of("1.5k USD") == "150000 USD" && money_of("$1,200") == "120000 USD" && money_of("USD 75") == "7500 USD" &&
+        money_of("£20") == "2000 GBP" && money_of("ein Dankeschön") == "-" && money_of("660 NOS") == "-");
+  CHECK(estimate_cost_cents(0, 5) == 0 && estimate_cost_cents(400000, 0) == 0 && estimate_cost_cents(400000, 5) == 50 &&
+        estimate_cost_cents(1, 5) == 1);
+  json ledger = json::array({{{"kind", "einnahme"}, {"cents", 5000}, {"currency", "USD"}},
+                             {{"kind", "einnahme"}, {"cents", 3000}, {"currency", "EUR"}},
+                             {{"kind", "kosten"}, {"cents", 300}, {"currency", "USD"}}});
+  auto cash = ledger_summary(ledger, 50);
+  CHECK(cash["income"]["USD"] == 5000 && cash["income"]["EUR"] == 3000 && cash["costs_usd"] == 300 && cash["pool_usd"] == 2200);
+  CHECK(should_self_fund(cash, true, 0, 100000) && !should_self_fund(cash, false, 0, 100000) &&
+        !should_self_fund(cash, true, 100000 - 3600, 100000) && !should_self_fund(ledger_summary(json::array(), 50), true, 0, 100000));
+  CHECK(!should_self_fund(ledger_summary(ledger, 0), true, 0, 100000));  // 0 % reinvestieren: nichts im Topf
+  CHECK(pilot.status()["ledger"]["pool_usd"] == 0 && pilot.status()["ledger"]["self_funded"] == false);
+  auto configured = pilot.configure(true, 70, 3.0);
+  CHECK(configured["ledger"]["self_funded"] == true && configured["ledger"]["percent"] == 70 && !pilot.wants_funded_run(1000000));
+  CHECK(throws([&] { pilot.configure(true, 120, 3.0); }) && throws([&] { pilot.configure(true, 50, -1.0); }));
+  pilot.configure(false, 50, 5.0);
+
   // Strategie-Gedächtnis: Was angenommen oder bezahlt wurde, kommt zuerst; reine Ablehner fallen weg.
   json history = json::array({
       {{"status", "eingereicht"}, {"url", "https://github.com/Good/app/issues/1"}, {"pay", "bezahlt"}, {"kind", "docs"}},
@@ -1445,6 +1466,7 @@ static void test_autopilot() {
   CHECK(app.invoke("get_bootstrap", json::object())["secrets"]["github"] == false);
   CHECK(throws([&] { app.invoke("manage_autopilot", {{"action", "fly"}}); }));
   CHECK(throws([&] { app.invoke("manage_autopilot", {{"action", "check"}}); }));
+  CHECK(app.invoke("manage_autopilot", {{"action", "config"}, {"selfFunded", true}, {"percent", 40}, {"price", 2.5}})["ledger"]["percent"] == 40);
 }
 
 static void test_agents() {
