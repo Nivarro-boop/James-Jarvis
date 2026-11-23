@@ -196,3 +196,21 @@ test("polished voice audio keeps soft endings, even loudness and punctuation pau
   // The soft tail survives trimming: more than the 250 loud samples per part are kept.
   assert.ok(samples > 2 * 250 + 320 + 120);
 });
+
+test("speech envelope follows loudness and stays silent for silence", async () => {
+  const { envelope, levelAt, ENVELOPE_STEP } = await import("../src/speechEnvelope.ts");
+  const rate = 1000;
+  const window = Math.round(rate * ENVELOPE_STEP);
+  const samples = new Float32Array(window * 3);
+  for (let i = window; i < window * 2; i++) samples[i] = i % 2 ? 0.5 : -0.5;
+  for (let i = window * 2; i < window * 3; i++) samples[i] = i % 2 ? 0.25 : -0.25;
+  const values = envelope(samples, rate);
+  assert.equal(values.length, 3);
+  assert.equal(values[0], 0);
+  assert.equal(values[1], 1);
+  assert.ok(Math.abs(values[2] - 0.5) < 1e-6);
+  assert.ok(Math.abs(levelAt(values, ENVELOPE_STEP * 1.5) - 0.75) < 1e-6);
+  assert.equal(levelAt(values, 10), 0);
+  assert.equal(levelAt(values, Number.NaN), 0);
+  assert.deepEqual([...envelope(new Float32Array(100), rate)], [0, 0, 0]);
+});

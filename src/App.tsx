@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "rea
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
-import { isSpeaking } from "./voiceOutput";
+import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
 import { LiveVoice } from "./LiveVoice";
@@ -72,7 +72,8 @@ function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onA
   const state = useDisplayState();
   const action = useStore(voiceAction);
   const available = !live && !paused && !["wait", "opening", "transcribing"].includes(action);
-  return <Orb state={live ? "live" : state} level={level} size={size} paused={paused}
+  // Beim Vorlesen folgt die Kugel der Lautstärke der Stimme, sonst dem Mikrofon.
+  return <Orb state={live ? "live" : state} level={level} levelSource={!live && state === "speaking" ? outputLevel : undefined} size={size} paused={paused}
     label={live ? "James Live" : VOICE_ACTION[action]} onClick={available ? onActivate : undefined} />;
 }
 
@@ -467,7 +468,7 @@ export function App() {
         <main className={`stage${hasPanels ? " with-panels" : ""}${focused ? " focused" : ""}${hasMessages ? " reading" : ""}`}>
           <div className="core" hidden={!!focused}>
             {hasMessages ? <>
-              <div className="chat-heading"><LiveOrb size={44} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1></div>
+              <div className="chat-heading"><LiveOrb size={72} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1></div>
               <Caption live={live} key={conversationVersion} />
             </> : <Welcome onActivate={activate} live={live} paused={suspended} />}
             <Feed key={conversationVersion} />

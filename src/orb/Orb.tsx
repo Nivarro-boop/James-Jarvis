@@ -14,12 +14,13 @@ const longitudes = Array.from({ length: 97 }, (_, i) => {
   return { angle, cos: Math.cos(angle), sin: Math.sin(angle), ridge: Math.sin(3 * angle + 0.3) };
 });
 
-type Props = { state: string; level: number; size?: number; onClick?: () => void; label?: string; paused?: boolean };
+/** `levelSource` wird in jedem Bild gelesen, zum Beispiel der Pegel der eigenen Stimme. */
+type Props = { state: string; level: number; levelSource?: () => number; size?: number; onClick?: () => void; label?: string; paused?: boolean };
 
-export function Orb({ state, level, size = 300, onClick, label = "James", paused = false }: Props) {
+export function Orb({ state, level, levelSource, size = 300, onClick, label = "James", paused = false }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const signal = useRef({ state, level });
-  signal.current = { state, level };
+  const signal = useRef({ state, level, levelSource });
+  signal.current = { state, level, levelSource };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -37,16 +38,18 @@ export function Orb({ state, level, size = 300, onClick, label = "James", paused
     let energy = 0;
     let visible = true;
     const paint = (time: number) => {
-      const { state: mode, level: input } = signal.current;
+      const { state: mode, level: fixed, levelSource: source } = signal.current;
+      const input = source ? source() : fixed;
       const palette = colors[mode] ?? (mode === "listening" || mode === "live" ? colors.hearing : mode === "transcribing" ? colors.thinking : idle);
       const moving = !paused && !reduced.matches && !document.hidden && visible;
       if (moving) frame = requestAnimationFrame(paint);
       if (moving && last && time - last < (mode === "idle" ? 65 : 36)) return;
       const elapsed = last ? Math.min(time - last, 100) / 1000 : 0;
       last = time;
-      energy += (input - energy) * 0.28;
+      // Schnell anschwellen, langsamer abklingen: wirkt wie ein Atem statt wie ein Flackern.
+      energy += (input - energy) * (input > energy ? 0.45 : 0.16);
       if (moving) phase += elapsed * (mode === "thinking" ? 0.85 : 0.32 + energy);
-      const radius = r * (1 + (moving ? energy * 0.055 : 0));
+      const radius = r * (1 + (moving ? energy * 0.07 : 0));
       ctx.clearRect(-size / 2, -size / 2, size, size);
       ctx.save();
       ctx.scale(radius, radius);
@@ -57,7 +60,8 @@ export function Orb({ state, level, size = 300, onClick, label = "James", paused
       orbit(1.52, 0.51, -0.39, 0, tau, "#c9a47b50");
       orbit(1.33, 0.90, 0.66, 0, tau, "#7ba69e38");
       const halo = ctx.createRadialGradient(0, 0, 0.92, 0, 0, 1.34);
-      halo.addColorStop(0, palette.mid + "26"); halo.addColorStop(1, palette.mid + "00");
+      const glow = Math.round(0x26 + energy * 0x50).toString(16).padStart(2, "0");
+      halo.addColorStop(0, palette.mid + glow); halo.addColorStop(1, palette.mid + "00");
       ctx.fillStyle = halo; ctx.fillRect(-1.35, -1.35, 2.7, 2.7);
       ctx.save();
       ctx.beginPath(); ctx.arc(0, 0, 1, 0, tau); ctx.clip();
@@ -75,7 +79,7 @@ export function Orb({ state, level, size = 300, onClick, label = "James", paused
       ctx.beginPath();
       for (let row = 1; row < bands; row++) {
         const lat = -Math.PI / 2 + Math.PI * row / bands;
-        const weight = Math.cos(lat) ** 1.6;
+        const weight = Math.cos(lat) ** 1.6 * (1 + energy * 0.9);
         let front = false;
         for (const lon of longitudes) {
           const bend = weight * (0.24 * Math.sin(2 * lon.angle + lat * 2.5 + phase)
