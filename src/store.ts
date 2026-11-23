@@ -14,6 +14,7 @@ import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earn
 import type { CaptureMode, VoicePhase } from "./voiceLogic";
 import { normalizeSummary, type UsageSummary } from "./usageLogic";
 import { chime } from "./chime";
+import { learnedText } from "./learnedText";
 
 let initPromise: Promise<void> | null = null;
 
@@ -67,7 +68,8 @@ interface Store {
   answerConfirm: (id: string, approved: boolean) => Promise<void>;
   dismissError: () => void;
   /** Fällige Erinnerungen, bis der Nutzer sie wegklickt. */
-  alerts: { id: number; text: string; late: boolean }[];
+  /** Banner oben rechts: fällige Erinnerungen, Routinen-Ergebnisse und was James dazugelernt hat. */
+  alerts: { id: number; text: string; late: boolean; label?: string; kind?: "reminder" | "routine" | "learned" }[];
   /** Nummern bereits gemeldeter Erinnerungen; das Panel blendet sie aus. */
   firedReminders: number[];
   dismissAlert: (id: number) => void;
@@ -405,6 +407,18 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     case "autopilot":
       set({ autopilot: normalizeAutopilot(ev.status) });
       break;
+    case "learned": {
+      const text = learnedText(ev.facts, ev.skills);
+      if (text) set({ alerts: [...get().alerts, { id: -Date.now(), text, late: false, label: "James hat dazugelernt", kind: "learned" as const }].slice(-5) });
+      break;
+    }
+    case "routine": {
+      const text = ev.text.length > 400 ? ev.text.slice(0, 400) + " …" : ev.text;
+      set({ alerts: [...get().alerts, { id: -Date.now(), text, late: false, label: `Routine: ${ev.prompt}`, kind: "routine" as const }].slice(-5) });
+      chime(true, 2);
+      if (get().settings.speak !== false) readAnswer(ev.text);
+      break;
+    }
     case "download":
       if (ev.name === "model") set({ modelDownload: ev.done ? null : Math.min(1, Math.max(0, Number(ev.progress) || 0)) });
       break;

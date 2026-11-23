@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, deck TEXT NOT NULL, fr
 CREATE INDEX IF NOT EXISTS cards_by_due ON cards (due, id);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, due INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS reminders_open ON reminders (fired, due);
+CREATE TABLE IF NOT EXISTS skills (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, use_when TEXT NOT NULL, steps TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'agent', created TEXT NOT NULL, updated TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, prompt TEXT NOT NULL, at TEXT NOT NULL, days INTEGER NOT NULL, next_run INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, last_result TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS study_days (day INTEGER PRIMARY KEY, reviews INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0);
 )";
 
@@ -552,6 +554,117 @@ std::vector<std::tuple<long long, std::string, long long>> Db::take_due_reminder
   for (auto& [id, text, due] : out) Stmt(db_, "UPDATE reminders SET fired = 1 WHERE id = ?1").bind(1, id).step();
   tx.commit();
   return out;
+}
+
+std::pair<long long, bool> Db::upsert_skill(const std::string& name, const std::string& use_when, const std::string& steps,
+                                            const std::string& source) {
+  std::lock_guard lock(mutex_);
+  {
+    Stmt existing(db_, "SELECT id FROM skills WHERE name = ?1 COLLATE NOCASE");
+    existing.bind(1, name);
+    if (existing.step()) {
+      auto id = existing.integer(0);
+      Stmt(db_, "UPDATE skills SET name = ?1, use_when = ?2, steps = ?3, updated = ?4 WHERE id = ?5")
+          .bind(1, name).bind(2, use_when).bind(3, steps).bind(4, now()).bind(5, id).step();
+      return {id, false};
+    }
+  }
+  Stmt count(db_, "SELECT COUNT(*) FROM skills");
+  count.step();
+  if (count.integer(0) >= 200) throw Error("Es gibt schon 200 Fähigkeiten. Bitte zuerst alte löschen.");
+  Stmt(db_, "INSERT INTO skills (name, use_when, steps, source, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?5)")
+      .bind(1, name).bind(2, use_when).bind(3, steps).bind(4, source).bind(5, now()).step();
+  return {sqlite3_last_insert_rowid(db_), true};
+}
+
+json Db::list_skills() {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, name, use_when, steps, uses, source, updated FROM skills ORDER BY uses DESC, updated DESC, id DESC LIMIT 200");
+  json out = json::array();
+  while (rows.step())
+    out.push_back({{"id", rows.integer(0)}, {"name", rows.text(1)}, {"use_when", rows.text(2)}, {"steps", rows.text(3)},
+                   {"uses", rows.integer(4)}, {"source", rows.text(5)}, {"updated", rows.text(6)}});
+  return out;
+}
+
+std::optional<json> Db::use_skill(const std::string& name) {
+  std::lock_guard lock(mutex_);
+  Stmt row(db_, "SELECT id, name, use_when, steps, uses FROM skills WHERE name = ?1 COLLATE NOCASE");
+  row.bind(1, name);
+  if (!row.step()) return std::nullopt;
+  json skill = {{"id", row.integer(0)}, {"name", row.text(1)}, {"use_when", row.text(2)}, {"steps", row.text(3)}, {"uses", row.integer(4) + 1}};
+  Stmt(db_, "UPDATE skills SET uses = uses + 1 WHERE id = ?1").bind(1, skill["id"].get<long long>()).step();
+  return skill;
+}
+
+bool Db::delete_skill(long long id) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "DELETE FROM skills WHERE id = ?1").bind(1, id).step();
+  return sqlite3_changes(db_) > 0;
+}
+
+json Db::search_messages(const std::vector<std::string>& words, size_t limit) {
+  std::lock_guard lock(mutex_);
+  json out = json::array();
+  if (words.empty()) return out;
+  std::string sql =
+      "SELECT m.conversation_id, c.title, m.role, m.text, m.created FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE 1";
+  for (size_t i = 0; i < words.size(); ++i) sql += " AND m.text LIKE ?" + std::to_string(i + 1) + " ESCAPE '!'";
+  sql += " ORDER BY m.id DESC LIMIT ?" + std::to_string(words.size() + 1);
+  Stmt rows(db_, sql);
+  for (size_t i = 0; i < words.size(); ++i) {
+    std::string escaped;
+    for (char c : words[i]) {
+      if (c == '%' || c == '_' || c == '!') escaped += '!';
+      escaped += c;
+    }
+    rows.bind(static_cast<int>(i + 1), "%" + escaped + "%");
+  }
+  rows.bind(static_cast<int>(words.size() + 1), static_cast<long long>(limit));
+  while (rows.step())
+    out.push_back({{"conversation", rows.integer(0)}, {"title", rows.text(1)}, {"role", rows.text(2)}, {"text", rows.text(3)}, {"created", rows.text(4)}});
+  return out;
+}
+
+long long Db::add_routine(const std::string& prompt, const std::string& at, int days, long long next_run) {
+  std::lock_guard lock(mutex_);
+  Stmt count(db_, "SELECT COUNT(*) FROM routines");
+  count.step();
+  if (count.integer(0) >= 20) throw Error("Es gibt schon 20 Routinen. Bitte zuerst eine löschen.");
+  Stmt(db_, "INSERT INTO routines (prompt, at, days, next_run, created) VALUES (?1, ?2, ?3, ?4, ?5)")
+      .bind(1, prompt).bind(2, at).bind(3, static_cast<long long>(days)).bind(4, next_run).bind(5, now()).step();
+  return sqlite3_last_insert_rowid(db_);
+}
+
+json Db::list_routines() {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, prompt, at, days, next_run, last_run, last_result FROM routines ORDER BY at, id");
+  json out = json::array();
+  while (rows.step())
+    out.push_back({{"id", rows.integer(0)}, {"prompt", rows.text(1)}, {"at", rows.text(2)}, {"days", rows.integer(3)},
+                   {"next_run", rows.integer(4)}, {"last_run", rows.integer(5)}, {"last_result", rows.text(6)}});
+  return out;
+}
+
+bool Db::delete_routine(long long id) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "DELETE FROM routines WHERE id = ?1").bind(1, id).step();
+  return sqlite3_changes(db_) > 0;
+}
+
+std::vector<std::tuple<long long, std::string, std::string, int>> Db::due_routines(long long now_unix) {
+  std::lock_guard lock(mutex_);
+  Stmt rows(db_, "SELECT id, prompt, at, days FROM routines WHERE next_run <= ?1 ORDER BY next_run, id LIMIT 5");
+  rows.bind(1, now_unix);
+  std::vector<std::tuple<long long, std::string, std::string, int>> out;
+  while (rows.step()) out.emplace_back(rows.integer(0), rows.text(1), rows.text(2), static_cast<int>(rows.integer(3)));
+  return out;
+}
+
+void Db::routine_done(long long id, long long ran, long long next_run, const std::string& result) {
+  std::lock_guard lock(mutex_);
+  Stmt(db_, "UPDATE routines SET last_run = ?1, next_run = ?2, last_result = ?3 WHERE id = ?4")
+      .bind(1, ran).bind(2, next_run).bind(3, result).bind(4, id).step();
 }
 
 bool Db::cancel_reminder(long long id) {

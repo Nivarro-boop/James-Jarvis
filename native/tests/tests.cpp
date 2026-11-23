@@ -26,6 +26,7 @@
 #include "html.hpp"
 #include "http.hpp"
 #include "learn.hpp"
+#include "learning.hpp"
 #include "local_llm.hpp"
 #include "mcp.hpp"
 #include "oauth.hpp"
@@ -1185,6 +1186,116 @@ static void test_learning() {
   CHECK(throws([&] { app.invoke("flashcards_grade", {{"id", 1}, {"grade", "toll"}}); }));
 }
 
+static void test_self_learning() {
+  // Fähigkeiten: gesäubert, ohne Geheimes, Grenzen eingehalten.
+  auto skill = clean_skill({{"name", " Wetter\nbericht "}, {"use_when", "Wenn der Nutzer morgens fragt"}, {"steps", "1. get_weather\n2. Kleidungstipp"}});
+  CHECK(skill.name == "Wetter bericht" && skill.steps == "1. get_weather\n2. Kleidungstipp");
+  CHECK(throws([] { clean_skill({{"name", "x"}, {"use_when", ""}, {"steps", "a"}}); }));
+  CHECK(throws([] { clean_skill({{"name", "Login"}, {"use_when", "immer"}, {"steps", "Passwort ist hunter2"}}); }));
+  CHECK(throws([] { clean_skill({{"name", std::string(61, 'a')}, {"use_when", "a"}, {"steps", "a"}}); }));
+  CHECK(looks_secret("mein API-Key ist sk-abcdefghij") && looks_secret("Karte 4111111111111111") && !looks_secret("Trinkt Kaffee schwarz."));
+
+  // Datenbank: gleicher Name (ohne Groß/klein) verbessert, Nutzung wird gezählt.
+  Db db;
+  auto [first, created] = db.upsert_skill("Wetterbericht", "morgens", "1. get_weather", "James");
+  auto [same, again] = db.upsert_skill("wetterbericht", "morgens", "1. get_weather\n2. Schirm?", "gelernt");
+  CHECK(created && !again && first == same && db.list_skills().size() == 1);
+  CHECK(db.use_skill("WETTERBERICHT").value()["steps"] == "1. get_weather\n2. Schirm?" && db.list_skills()[0]["uses"] == 1);
+  CHECK(!db.use_skill("Unbekannt"));
+  auto prompt = skills_prompt(db.list_skills());
+  CHECK(prompt.find("- wetterbericht: morgens") != std::string::npos && prompt.find("use_skill") != std::string::npos);
+  CHECK(skills_prompt(json::array()).find("Noch keine Fähigkeiten") != std::string::npos);
+  CHECK(db.delete_skill(first) && !db.delete_skill(first));
+
+  // Selbstprüfung: wann, was und wie viel.
+  CHECK(should_reflect(2, 1, "Wie wird das Wetter?") && should_reflect(0, kLearnEveryTurns, "Hallo") &&
+        should_reflect(0, 1, "Nein, antworte bitte kürzer") && should_reflect(0, 1, "Merk dir das") && !should_reflect(1, 1, "Danke dir"));
+  std::vector<Msg> history{Msg::user("Alt"), Msg::assistant("Alte Antwort"), Msg::user("Wetter in Wien?")};
+  Msg call = Msg::assistant("");
+  call.tool_calls = std::vector<ToolCall>{{"c1", "get_weather", {{"city", "Wien"}}}};
+  history.push_back(call);
+  history.push_back(Msg::tool_result("c1", "Sonnig, 21 Grad"));
+  history.push_back(Msg::assistant("In Wien ist es sonnig."));
+  auto transcript = learning_transcript(history, 2, 4000);
+  CHECK(transcript.starts_with("Nutzer: Wetter in Wien?") && transcript.find("James nutzt get_weather") != std::string::npos &&
+        transcript.find("Ergebnis: Sonnig") != std::string::npos && transcript.find("Alte Antwort") == std::string::npos);
+  CHECK(learning_transcript(history, 0, 40).find("In Wien ist es sonnig.") != std::string::npos);
+  CHECK(reflection_prompt(transcript, json::array(), {{1, "Wohnt in Wien."}}).find("- Wohnt in Wien.") != std::string::npos);
+  auto learned = parse_reflection({{"facts", {"Mag kurze Antworten.", "Passwort: geheim", "", 5, "a", "b", "c"}},
+                                   {"skills", {{{"name", "Wetter"}, {"use_when", "morgens"}, {"steps", "1. get_weather"}},
+                                               {{"name", ""}}, {{"name", "B"}, {"use_when", "x"}, {"steps", "y"}},
+                                               {{"name", "C"}, {"use_when", "x"}, {"steps", "y"}}}}});
+  CHECK(learned.facts.size() == 3 && learned.facts[0] == "Mag kurze Antworten." && learned.facts[1] == "a");
+  CHECK(learned.skills.size() == 2 && learned.skills[0].name == "Wetter");
+  CHECK(parse_reflection(json(nullptr)).facts.empty());
+  db.add_text(Table::Memory, "Mag kurze Antworten.");
+  auto applied = apply_learning(db, learned);
+  CHECK(applied["facts"] == json::array({"a", "b"}) && applied["skills"].size() == 2 && applied["skills"][0]["created"] == true);
+  CHECK(apply_learning(db, learned)["facts"].empty() && apply_learning(db, learned)["skills"][0]["created"] == false);
+
+  // Frühere Gespräche durchsuchen.
+  CHECK(search_words("Was hast du über Urlaub in Italien gesagt?") == std::vector<std::string>({"urlaub", "italien"}));
+  CHECK(search_words("a b").empty());
+  auto conversation = db.save_exchange(std::nullopt, "Plane meinen Urlaub in Italien", "Rom und Florenz passen gut zusammen.");
+  db.save_exchange(conversation, "Und das Hotel?", "Nimm das Hotel nahe Termini.");
+  db.save_exchange(std::nullopt, "100% sicher_?", "Ja.");
+  auto found = db.search_messages({"urlaub", "italien"}, 8);
+  CHECK(found.size() == 1 && found[0]["role"] == "user" && found[0]["title"].get<std::string>().starts_with("Plane meinen Urlaub"));
+  CHECK(db.search_messages({"hotel"}, 8).size() == 2 && db.search_messages({"100%"}, 8).size() == 1 && db.search_messages({"0%s"}, 8).empty());
+  auto cut = snippet(std::string(300, 'x') + " Urlaub in Italien " + std::string(300, 'y'), {"urlaub"}, 20);
+  CHECK(cut.starts_with("…") && cut.ends_with("…") && cut.find("Urlaub") != std::string::npos && cut.size() < 80);
+
+  // Routinen: Tage, nächster Termin in Ortszeit.
+  CHECK(parse_days("täglich") == 127 && parse_days("werktags") == 31 && parse_days("Wochenende") == 96 && parse_days("") == 127);
+  CHECK(parse_days("mo, mi und fr") == (1 | 4 | 16) && parse_days("Montag,Sonntag") == (1 | 64));
+  CHECK(throws([] { parse_days("blau"); }) && days_text(31) == "werktags" && days_text(1 | 4) == "Mo, Mi");
+  std::tm base{};
+  base.tm_year = 2026 - 1900; base.tm_mon = 10; base.tm_mday = 23; base.tm_hour = 8; base.tm_min = 0; base.tm_isdst = -1;  // Montag
+  long long monday8 = std::mktime(&base);
+  auto next = next_routine_run("07:30", 127, monday8);
+  std::time_t nt = next;
+  std::tm got{};
+  localtime_s(&got, &nt);
+  CHECK(got.tm_mday == 24 && got.tm_hour == 7 && got.tm_min == 30);
+  nt = next_routine_run("9:00", 127, monday8);
+  localtime_s(&got, &nt);
+  CHECK(got.tm_mday == 23 && got.tm_hour == 9);
+  nt = next_routine_run("07:00", 96, monday8);  // nur Wochenende: Samstag, 28.
+  localtime_s(&got, &nt);
+  CHECK(got.tm_mday == 28 && got.tm_wday == 6);
+  CHECK(throws([&] { next_routine_run("25:00", 127, monday8); }) && throws([&] { next_routine_run("07:00", 0, monday8); }));
+  auto routine = db.add_routine("Wie wird das Wetter?", "07:30", 31, monday8);
+  CHECK(db.due_routines(monday8 - 1).empty() && db.due_routines(monday8).size() == 1);
+  db.routine_done(routine, monday8, monday8 + 86400, "Sonnig.");
+  CHECK(db.due_routines(monday8 + 10).empty() && db.list_routines()[0]["last_result"] == "Sonnig.");
+
+  // Werkzeuge mit Rechten und Freigaben.
+  auto registry = Registry::standard();
+  Secrets secrets;
+  ToolCtx ctx{db, secrets, "Wien", default_permissions(), "test"};
+  auto saved = registry.get("save_skill")->run({{"name", "Tagesplan"}, {"use_when", "morgens"}, {"steps", "1. list_tasks"}}, ctx);
+  CHECK(saved.summary == "Fähigkeit „Tagesplan“ gelernt." && saved.panel && saved.panel->kind == "skills");
+  CHECK(registry.get("use_skill")->run({{"name", "tagesplan"}}, ctx).summary.find("1. list_tasks") != std::string::npos);
+  CHECK(throws([&] { registry.get("use_skill")->run({{"name", "nix"}}, ctx); }));
+  CHECK(registry.get("search_conversations")->run({{"query", "Hotel Termini"}}, ctx).summary.find("Hotel nahe Termini") != std::string::npos);
+  auto added = registry.get("add_routine")->run({{"prompt", "Termine heute?"}, {"at", "6:45"}, {"days", "werktags"}}, ctx);
+  CHECK(added.summary.find("werktags um 06:45 Uhr") != std::string::npos && added.panel && added.panel->kind == "routines");
+  CHECK(registry.get("add_routine")->confirm && registry.get("forget_skill")->confirm && !registry.get("save_skill")->confirm);
+  json no_memory = default_permissions();
+  no_memory["memory"] = false;
+  CHECK(!tool_allowed(no_memory, "save_skill") && !tool_allowed(no_memory, "search_conversations") && tool_allowed(default_permissions(), "use_skill"));
+  json no_notes = default_permissions();
+  no_notes["notes"] = false;
+  CHECK(!tool_allowed(no_notes, "add_routine") && tool_allowed(default_permissions(), "list_routines"));
+
+  // App: Befehle fürs Fenster, Einstellung „Selbst dazulernen“ standardmäßig an.
+  Log log;
+  App app({}, log.emitter());
+  CHECK(app.settings()["self_learning"] == true);
+  CHECK(app.invoke("list_skills", json::object()).empty() && app.invoke("list_routines", json::object()).empty());
+  CHECK(app.invoke("delete_skill", {{"id", 99}}) == false);
+}
+
 static void test_autopilot() {
   // Issue-Adressen: nur echte GitHub-Issues.
   auto ref = parse_issue_url("https://github.com/acme/web-app/issues/42");
@@ -1549,6 +1660,7 @@ int main(int argc, char** argv) {
   test_agents();
   test_reminders();
   test_autopilot();
+  test_self_learning();
   test_app();
   std::printf("%d bestanden, %d fehlgeschlagen\n", g_passed, g_failed);
   return g_failed ? 1 : 0;

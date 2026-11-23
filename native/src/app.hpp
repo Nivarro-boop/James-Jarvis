@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -101,8 +102,27 @@ class App {
   std::unique_ptr<Autopilot> autopilot_;
   /// Startet, zeigt oder stoppt den Autopiloten. Wirft `Error` mit Meldung für die Oberfläche.
   json autopilot_command(const std::string& action, std::optional<long long> seconds);
+  /// Lernschleife nach Hermes Agent: Nach passenden Antworten prüft James im Hintergrund, ob er sich etwas merken
+  /// oder eine Fähigkeit anlegen soll. Läuft nur, solange der Nutzer nicht fragt.
+  struct LearnJob {
+    std::shared_ptr<Provider> provider;
+    std::string transcript;
+  };
+  std::mutex learn_mutex_;
+  std::condition_variable_any learn_wake_;
+  std::deque<LearnJob> learn_queue_;
+  int turns_since_learn_ = 0;
+  std::atomic<bool> learn_cancel_{false};
+  void maybe_learn(const json& current, const std::shared_ptr<Provider>& provider, const std::vector<Msg>& local, size_t initial,
+                   const std::string& text);
+  void learn_loop(std::stop_token stop);
+  void routine_loop(std::stop_token stop);
+  void run_routine(long long id, const std::string& prompt, const std::string& at, int days, const std::atomic<bool>& cancel);
+  json routines_list();
   std::jthread research_worker_;
   std::jthread reminder_worker_;
+  std::jthread learn_worker_;
+  std::jthread routine_worker_;
   /// Verbindet eingerichtete Apps im Hintergrund neu, ohne Speichern oder Start aufzuhalten.
   std::jthread connector_refresh_;
   void refresh_connectors_later(json connectors);

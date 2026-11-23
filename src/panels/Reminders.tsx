@@ -1,7 +1,7 @@
 // Offene Erinnerungen mit Live-Countdown und Löschen; fällige Erinnerungen erscheinen als Banner (ReminderAlerts).
 
 import { useEffect, useState } from "react";
-import { BellRing, X } from "lucide-react";
+import { BellRing, Repeat, Sparkles, X } from "lucide-react";
 import { getBackend } from "../backend";
 import { useStore } from "../store";
 
@@ -51,10 +51,11 @@ export function ReminderAlerts() {
   const dismiss = useStore(s => s.dismissAlert);
   if (alerts.length === 0) return null;
   return <div className="reminder-alerts" role="status" aria-live="assertive">
-    {alerts.map(alert => <div key={alert.id} className="reminder-alert">
-      <span className="reminder-bell ringing" aria-hidden="true"><BellRing /></span>
-      <span><small>{alert.late ? "Verpasste Erinnerung" : "Erinnerung"}</small><strong>{alert.text}</strong></span>
-      <button type="button" className="primary" onClick={() => dismiss(alert.id)}>Erledigt</button>
+    {alerts.map(alert => <div key={alert.id} className={`reminder-alert alert-${alert.kind ?? "reminder"}`}>
+      <span className={alert.kind === "learned" ? "reminder-bell" : "reminder-bell ringing"} aria-hidden="true">
+        {alert.kind === "learned" ? <Sparkles /> : alert.kind === "routine" ? <Repeat /> : <BellRing />}</span>
+      <span><small>{alert.label ?? (alert.late ? "Verpasste Erinnerung" : "Erinnerung")}</small><strong>{alert.text}</strong></span>
+      <button type="button" className="primary" onClick={() => dismiss(alert.id)}>{alert.kind && alert.kind !== "reminder" ? "OK" : "Erledigt"}</button>
     </div>)}
   </div>;
 }

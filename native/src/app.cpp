@@ -13,6 +13,7 @@
 #include "html.hpp"
 #include "http.hpp"
 #include "learn.hpp"
+#include "learning.hpp"
 #include "local_llm.hpp"
 #include "mcp.hpp"
 #include "ocr.hpp"
@@ -206,6 +207,8 @@ App::App(const std::filesystem::path& dir, Emitter emit, Desktop desktop) : emit
   usage_->emit = emit_;
   research_worker_ = std::jthread([this](std::stop_token stop) { research_loop(stop); });
   reminder_worker_ = std::jthread([this](std::stop_token stop) { reminder_loop(stop); });
+  learn_worker_ = std::jthread([this](std::stop_token stop) { learn_loop(stop); });
+  routine_worker_ = std::jthread([this](std::stop_token stop) { routine_loop(stop); });
   if (!settings_["connectors"].empty()) refresh_connectors_later(settings_["connectors"]);
 }
 
@@ -229,6 +232,132 @@ void App::reminder_loop(std::stop_token stop) {
     std::unique_lock lock(mutex);
     wake.wait_for(lock, stop, seconds(5), [] { return false; });
   }
+}
+
+namespace {
+long long epoch_now() {
+  using namespace std::chrono;
+  return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void App::maybe_learn(const json& current, const std::shared_ptr<Provider>& provider, const std::vector<Msg>& local, size_t initial,
+                      const std::string& text) {
+  if (!current.value("self_learning", true) || !current["tool_permissions"].value("memory", false)) return;
+  if (!provider || provider->id() == "direct" || provider->id() == "mock") return;
+  size_t calls = 0;
+  for (size_t i = initial; i < local.size(); ++i)
+    if (local[i].tool_calls) calls += local[i].tool_calls->size();
+  std::lock_guard lock(learn_mutex_);
+  ++turns_since_learn_;
+  if (!should_reflect(calls, turns_since_learn_, text)) return;
+  // Nach einer Aufgabe mit Werkzeugen zählt diese Aufgabe, sonst die letzten Fragen.
+  size_t from = calls >= 2 ? initial : (local.size() > 16 ? local.size() - 16 : 0);
+  turns_since_learn_ = 0;
+  if (learn_queue_.size() >= 3) learn_queue_.pop_front();
+  learn_queue_.push_back({provider, learning_transcript(local, from, 9000)});
+  learn_wake_.notify_one();
+}
+
+void App::learn_loop(std::stop_token stop) {
+  while (!stop.stop_requested()) {
+    LearnJob job;
+    {
+      std::unique_lock lock(learn_mutex_);
+      if (!learn_wake_.wait(lock, stop, [&] { return !learn_queue_.empty(); })) return;
+      job = std::move(learn_queue_.front());
+      learn_queue_.pop_front();
+    }
+    // Erst lernen, wenn der Nutzer gerade nichts fragt: Die lokale KI soll nicht seine Antwort bremsen.
+    std::mutex idle_mutex;
+    std::condition_variable_any idle;
+    while (busy_ && !stop.stop_requested()) {
+      std::unique_lock lock(idle_mutex);
+      idle.wait_for(lock, stop, std::chrono::milliseconds(500), [] { return false; });
+    }
+    if (stop.stop_requested()) return;
+    learn_cancel_ = false;
+    // Hat der Nutzer genau jetzt geschrieben, hat seine Antwort Vorrang.
+    if (busy_) continue;
+    std::stop_callback on_stop(stop, [this] { learn_cancel_ = true; });
+    try {
+      auto prompt = reflection_prompt(job.transcript, db_->list_skills(), db_->list_memory());
+      std::string system = "Du antwortest ausschließlich mit einem JSON-Objekt.";
+      std::vector<Msg> messages{Msg::user(prompt)};
+      std::vector<ToolSpec> none;
+      Turn turn{system, messages, none};
+      std::string out;
+      run_cancellable(job.provider, turn, [&](Chunk chunk) {
+        if (chunk.kind == Chunk::Kind::Text) out += chunk.text;
+      }, &learn_cancel_);
+      if (learn_cancel_) continue;
+      auto applied = apply_learning(*db_, parse_reflection(extract_json(out)));
+      if (!applied["facts"].empty() || !applied["skills"].empty())
+        emit_({{"type", "learned"}, {"facts", applied["facts"]}, {"skills", applied["skills"]}});
+    } catch (const std::exception&) {
+      // Selbstprüfung ist ein Zusatz: Fehler bleiben still.
+    }
+  }
+}
+
+json App::routines_list() {
+  auto list = db_->list_routines();
+  for (auto& r : list) r["days_text"] = days_text(static_cast<int>(r["days"].get<long long>()));
+  return list;
+}
+
+void App::routine_loop(std::stop_token stop) {
+  std::atomic<bool> cancel{false};
+  std::stop_callback on_stop(stop, [&] { cancel = true; });
+  std::mutex mutex;
+  std::condition_variable_any wake;
+  while (!stop.stop_requested()) {
+    try {
+      for (auto& [id, prompt, at, days] : db_->due_routines(epoch_now())) {
+        if (stop.stop_requested()) return;
+        run_routine(id, prompt, at, days, cancel);
+      }
+    } catch (const std::exception&) {
+      // Datenbank kurz belegt: beim nächsten Durchlauf erneut.
+    }
+    std::unique_lock lock(mutex);
+    wake.wait_for(lock, stop, std::chrono::seconds(20), [] { return false; });
+  }
+}
+
+void App::run_routine(long long id, const std::string& prompt, const std::string& at, int days, const std::atomic<bool>& cancel) {
+  long long next;
+  try {
+    next = next_routine_run(at, days, epoch_now() + 30);
+  } catch (const std::exception&) {
+    db_->delete_routine(id);
+    return;
+  }
+  auto current = settings();
+  std::string result;
+  try {
+    if (current["provider"] == "mock") throw Error("Routinen brauchen eine echte KI; die Demo kann sie nicht ausführen.");
+    auto provider = pick_provider(current);
+    auto permissions = current["tool_permissions"];
+    auto system = system_prompt(current);
+    if (permissions.value("memory", false)) system += memory_prompt(db_->list_memory()) + skills_prompt(db_->list_skills());
+    system +=
+        "\n\nDies ist eine geplante Routine des Nutzers; er ist gerade nicht im Gespräch. Erledige den Auftrag ohne Rückfragen "
+        "und antworte kurz. Aktionen, die eine Freigabe brauchen, führst du nicht aus, sondern nennst sie.";
+    std::vector<Msg> local{Msg::user(prompt)};
+    ToolCtx ctx{*db_, *secrets_, current["city"].get<std::string>(), permissions, current["provider"].get<std::string>()};
+    Confirmer deny = [](const std::string&, const std::string&) { return false; };
+    Emitter quiet = [](const json&) {};
+    run_turn(provider, registry_, ctx, quiet, deny, system, local, 0, &cancel);
+    if (!local.empty() && local.back().role == "assistant") result = trim(local.back().content);
+    if (result.empty()) result = "Keine Antwort.";
+  } catch (const std::exception& error) {
+    result = std::string("Fehler: ") + error.what();
+  }
+  if (cancel) return;
+  db_->routine_done(id, epoch_now(), next, utf8_prefix(result, 4000));
+  emit_({{"type", "routine"}, {"id", id}, {"prompt", prompt}, {"text", result}});
+  desktop_.notify("Routine: " + utf8_prefix(prompt, 40), utf8_prefix(result, 200));
 }
 
 void App::research_loop(std::stop_token stop) {
@@ -395,6 +524,8 @@ void App::send(const std::string& raw) {
     throw;
   }
   cancel_ = false;
+  // Eine laufende Selbstprüfung gibt die KI sofort frei.
+  learn_cancel_ = true;
   std::thread([this, text, current, provider] {
     struct Reset {
       App* app;
@@ -409,7 +540,7 @@ void App::send(const std::string& raw) {
     auto system = system_prompt(current);
     if (memory) {
       try {
-        system += memory_prompt(db_->list_memory());
+        system += memory_prompt(db_->list_memory()) + skills_prompt(db_->list_skills());
       } catch (...) {
       }
     }
@@ -443,6 +574,7 @@ void App::send(const std::string& raw) {
     bool attempted_tools = failure ? recover_failed_turn(local, initial) : false;
     std::optional<std::string> answer;
     if (!local.empty() && local.back().role == "assistant" && !local.back().tool_calls) answer = local.back().content;
+    if (!failure && answer) maybe_learn(current, provider, local, initial, text);
     {
       std::lock_guard lock(mutex_);
       history_ = local;
@@ -615,6 +747,16 @@ json App::invoke(const std::string& command, const json& args) {
   }
   if (command == "list_memory") return db_->memory_entries();
   if (command == "list_reminders") return db_->list_reminders();
+  if (command == "list_skills" || command == "delete_skill") {
+    if (!tool_allowed(settings()["tool_permissions"], "list_skills")) throw Error("Aktiviere das Gedächtnis in den Einstellungen.");
+    if (command == "delete_skill") return db_->delete_skill(arg_id(args));
+    return db_->list_skills();
+  }
+  if (command == "list_routines" || command == "delete_routine") {
+    if (!tool_allowed(settings()["tool_permissions"], "list_routines")) throw Error("Aktiviere „Notizen & Aufgaben“ in den Einstellungen.");
+    if (command == "delete_routine") return db_->delete_routine(arg_id(args));
+    return routines_list();
+  }
   if (command == "cancel_reminder") return db_->cancel_reminder(arg_id(args));
   if (command == "flashcards_session" || command == "flashcards_grade") {
     // Das Lernkarten-Panel fragt direkt ab, ohne Modell; dieselben Rechte wie die Werkzeuge.

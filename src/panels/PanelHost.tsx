@@ -11,6 +11,7 @@ import { QuizPanel } from "./Quiz";
 import { StudyTimer } from "./StudyTimer";
 import { AgentsPanel, LocalFiles } from "./AgentsPanel";
 import { RemindersPanel } from "./Reminders";
+import { RoutinesPanel, SkillsPanel } from "./Learned";
 import { useStore } from "../store";
 import type { Panel } from "../types";
 
@@ -94,6 +95,10 @@ function Body({ panel }: { panel: Panel }) {
       return <LocalFiles data={d} />;
     case "reminders":
       return <RemindersPanel data={d} />;
+    case "skills":
+      return <SkillsPanel data={d} />;
+    case "routines":
+      return <RoutinesPanel data={d} />;
     case "weather":
       return (
         <div className="weather">

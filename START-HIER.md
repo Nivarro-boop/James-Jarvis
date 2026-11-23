@@ -52,6 +52,19 @@ Die Desktop-App braucht Internet und die Werkzeuge **Business** und **Web & Wett
 
 Für eigene Angebote sag zum Beispiel **„Ich habe zwei Stunden. Layout bringt 100 Euro für 90 Minuten. Korrekturlesen bringt 60 Euro für 45 Minuten. Was passt?“** Das Formular dafür steht unter **Für Profis: Aufträge durchrechnen** und speichert deine Eingaben auf diesem Gerät.
 
+## James lernt dazu
+
+James merkt sich von selbst, was er bei dir gelernt hat, ähnlich wie Hermes Agent:
+
+- Hat er eine Aufgabe mit mehreren Schritten gut gelöst, speichert er den Ablauf als **Fähigkeit** und nutzt ihn beim nächsten Mal. Findet er einen besseren Weg, verbessert er sie.
+- Korrigierst du ihn („Nein, antworte kürzer“), merkt er sich das.
+- Oben rechts erscheint dann kurz **„James hat dazugelernt“**.
+- **„Was hast du gelernt?“** zeigt alle Fähigkeiten; mit dem X löschst du eine.
+- **„Worüber haben wir letzte Woche wegen Urlaub geredet?“** durchsucht deine gespeicherten Gespräche.
+- **Routinen:** „Sag mir jeden Morgen um 7 das Wetter“ oder „Werktags um 8 meine Termine“. James erledigt das dann allein zur Uhrzeit und meldet sich mit Benachrichtigung und Ansage. „Zeig meine Routinen“ listet sie.
+
+Ausschalten kannst du das unter **Einstellungen → Datenschutz → Selbst dazulernen**.
+
 ## Autopilot: James arbeitet allein
 
 Sag **„Autopilot 2h“** oder klick im Fenster **Bezahlte Aufträge** beim Autopiloten auf **20 Min.**, **1 Std.** oder **2 Std.** Dann kannst du weg, zum Beispiel joggen. James sucht bezahlte GitHub-Aufträge, nimmt nur kleine, die er sicher lösen kann, ändert die Dateien, prüft seine Lösung selbst und reicht sie als Pull Request unter deinem GitHub-Namen ein. Am Ende kommt eine Windows-Benachrichtigung, im Fenster stehen die Links.

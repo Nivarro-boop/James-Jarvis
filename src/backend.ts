@@ -56,6 +56,9 @@ interface Backend {
   flashcardsGrade(id: number, grade: Grade): Promise<{ card: Flashcard; stats: StudyStats }>;
   listReminders(): Promise<{ id: number; text: string; due: number }[]>;
   cancelReminder(id: number): Promise<boolean>;
+  /** Selbst gelernte Fähigkeiten und Routinen (C++-Kern). */
+  deleteSkill(id: number): Promise<boolean>;
+  deleteRoutine(id: number): Promise<boolean>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
   listConversations(): Promise<ConversationInfo[]>;
@@ -160,6 +163,8 @@ async function realBackend(): Promise<Backend> {
     flashcardsGrade: (id, grade) => invoke("flashcards_grade", { id, grade }),
     listReminders: () => invoke("list_reminders"),
     cancelReminder: (id) => invoke("cancel_reminder", { id }),
+    deleteSkill: (id) => invoke("delete_skill", { id }),
+    deleteRoutine: (id) => invoke("delete_routine", { id }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
     listConversations: () => invoke("list_conversations"),
@@ -337,6 +342,21 @@ function mockBackend(): Backend {
         emit({ type: "panel", id: "p" + id, kind: "payout_options", title: "Geld auszahlen", data: {} });
         await answer(id, "Wähle den Anbieter, bei dem die Zahlung eingegangen ist.");
       }
+    } else if (/gelernt|fähigkeit/i.test(text)) {
+      emit({ type: "panel", id: "p" + id, kind: "skills", title: "Fähigkeiten", data: { skills: demoSkills } });
+      await answer(id, demoSkills.length ? "Das habe ich bisher selbst gelernt. In der Desktop-App lerne ich nach Aufgaben mit mehreren Schritten dazu." : "Noch nichts gelernt.");
+      if (demoSkills.length) setTimeout(() => emit({ type: "learned", facts: ["Mag kurze Antworten."], skills: [{ name: "Beispiel: Wetter mit Kleidungstipp", created: false }] }), 1500);
+    } else if (/routine|jeden (morgen|tag|abend)/i.test(text)) {
+      const clock = text.match(/um (\d{1,2})(?::(\d{2}))?/);
+      if (clock && !/zeig|liste/i.test(text)) {
+        const at = `${clock[1].padStart(2, "0")}:${clock[2] ?? "00"}`;
+        const next = new Date(); next.setHours(Number(clock[1]), Number(clock[2] ?? 0), 0, 0);
+        if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1);
+        demoRoutines = [...demoRoutines, { id: demoRoutines.length + 1, prompt: text.replace(/^.*?(jeden (morgen|tag|abend)|routine)[:,]?\s*/i, "").replace(/um \d{1,2}(:\d{2})?\s*(uhr)?\s*/i, "").trim() || text, at, days: 127, days_text: "täglich", next_run: Math.floor(next.getTime() / 1000), last_run: 0, last_result: "" }];
+      }
+      emit({ type: "panel", id: "p" + id, kind: "routines", title: "Routinen", data: { routines: demoRoutines } });
+      await answer(id, "Routinen laufen in der Desktop-App von selbst; hier siehst du nur die Liste.");
+      setTimeout(() => emit({ type: "routine", id: 0, prompt: "Beispiel: Wetter am Morgen", text: "In Wien wird es heute sonnig, 12 Grad. Eine leichte Jacke reicht." }), 2000);
     } else if (intent === "research" && /autopilot/i.test(text)) {
       const seconds = previewBudget(text);
       try {
@@ -554,6 +574,10 @@ function mockBackend(): Backend {
       await answer(id, "Mock-Modus aktiv. Im echten Fenster antwortet dein gewähltes Modell.\n\nProbier: *Erinner mich an Tee*, *Vergleiche zwei Laptops parallel*, *Nachrichten*, *26,2 Meilen in km*, *Frag meine Lernkarten ab*, *Mach mir Lernkarten*, *Quiz*, *Pomodoro*, *Recherchiere Hermes Agent*, *Meine Drive-Dateien*, *Merk dir, dass …*, *Was weißt du über mich?*, *Wetter*, *Aufgaben*, *Notizen*, *Einnahmen*, *12 * 3,5*, *Link öffnen* oder *lange Antwort*.");
     }
   };
+  // Fähigkeiten und Routinen der Vorschau: ein markiertes Beispiel, damit das Fenster etwas zeigt.
+  let demoSkills = [{ id: 1, name: "Beispiel: Wetter mit Kleidungstipp", use_when: "Wenn du morgens nach dem Wetter fragst",
+    steps: "1. get_weather für die Heimatstadt\n2. Temperatur und Regen nennen\n3. Kurz sagen, ob Jacke oder Schirm nötig ist", uses: 3, source: "gelernt", updated: "2026-11-23 08:00" }];
+  let demoRoutines: any[] = [];
   // Autopilot der Vorschau: zeigt den Ablauf mit einem klar markierten Beispiel, reicht nichts ein.
   let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true };
   let pilotTimers: ReturnType<typeof setTimeout>[] = [];
@@ -651,6 +675,8 @@ function mockBackend(): Backend {
       return { card: { ...cardView(card), next: duePhrase(next.due - now) }, stats: studyStats() };
     },
     listReminders: async () => reminders,
+    deleteSkill: async (id) => { const before = demoSkills.length; demoSkills = demoSkills.filter(s => s.id !== id); return demoSkills.length < before; },
+    deleteRoutine: async (id) => { const before = demoRoutines.length; demoRoutines = demoRoutines.filter(r => r.id !== id); return demoRoutines.length < before; },
     cancelReminder: async (id) => {
       const timer = reminderTimers.get(id);
       if (timer) clearTimeout(timer);

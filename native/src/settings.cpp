@@ -33,6 +33,7 @@ json default_settings() {
       {"tts_engine", "martin"},
       {"speak", true},
       {"save_history", true},
+      {"self_learning", true},
       {"system_voice", ""},
       {"voice_gender", ""},
       {"elevenlabs_voice", ""},
@@ -108,7 +109,7 @@ void validate_settings(const json& s) {
   if (pause != 800 && pause != 1300 && pause != 2000) throw Error("Ungültige Länge der Sprechpause.");
   if (!one_of(s["tts_engine"], kEngines)) throw Error("Unbekannte Sprachausgabe.");
   if (!one_of(s["voice_gender"], std::array<const char*, 3>{"", "female", "male"})) throw Error("Unbekannte Stimmwahl.");
-  for (auto key : {"mic_enabled", "clap_activation", "wake_word", "speak", "save_history", "autostart", "setup_done"})
+  for (auto key : {"mic_enabled", "clap_activation", "wake_word", "speak", "save_history", "self_learning", "autostart", "setup_done"})
     if (!s[key].is_boolean()) throw Error("Einstellungen sind ungültig.");
   // Verbrauchsanzeige: Leistung des PCs beim Rechnen (Watt) und Strompreis (Euro je kWh).
   if (!s["power_watts"].is_number_integer() || s["power_watts"].get<int>() < 5 || s["power_watts"].get<int>() > 3000)

@@ -88,6 +88,26 @@ class Db {
   std::vector<std::tuple<long long, std::string, long long>> take_due_reminders(long long now);
   bool cancel_reminder(long long id);
 
+  /// Gelernte Fähigkeit anlegen oder unter gleichem Namen (ohne Groß/klein) verbessern. Liefert (Nummer, neu angelegt).
+  std::pair<long long, bool> upsert_skill(const std::string& name, const std::string& use_when, const std::string& steps,
+                                          const std::string& source);
+  /// Alle Fähigkeiten, meistgenutzte zuerst: id, name, use_when, steps, uses, source, updated.
+  json list_skills();
+  /// Lädt eine Fähigkeit nach Namen und zählt die Nutzung; nullopt = unbekannt.
+  std::optional<json> use_skill(const std::string& name);
+  bool delete_skill(long long id);
+
+  /// Sucht in gespeicherten Gesprächen nach allen Wörtern; neueste Treffer zuerst.
+  json search_messages(const std::vector<std::string>& words, size_t limit);
+
+  /// Routine: `prompt` läuft zur Uhrzeit `at` (HH:MM) an den Tagen `days` (Bitmaske Mo=1 … So=64), zuerst um `next_run`.
+  long long add_routine(const std::string& prompt, const std::string& at, int days, long long next_run);
+  json list_routines();
+  bool delete_routine(long long id);
+  /// Fällige Routinen (id, prompt, at, days); der Aufrufer setzt danach mit `routine_done` den nächsten Lauf.
+  std::vector<std::tuple<long long, std::string, std::string, int>> due_routines(long long now);
+  void routine_done(long long id, long long ran, long long next_run, const std::string& result);
+
   /// Auftragssuche: start, status oder stop. `web` = Websuche erlaubt. Liefert den Status als JSON.
   json research_command(const std::string& action, std::optional<long long> duration, long long now, bool web);
   /// Fällige Suche: (Generation, Ende). Eine Generation kennzeichnet einen Lauf, auch nach Stopp und Neustart.

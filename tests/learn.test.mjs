@@ -81,3 +81,10 @@ test("timer phases alternate focus and break without a final break", () => {
   assert.equal(clockText(59.2), "1:00");
   assert.equal(clockText(3725), "1:02:05");
 });
+
+test("learned notice names new skills, improvements and facts", async () => {
+  const { learnedText } = await import("../src/learnedText.ts");
+  assert.equal(learnedText(["Mag kurze Antworten."], [{ name: "Wetter", created: true }, { name: "Plan", created: false }]),
+    "Neue Fähigkeit: „Wetter“ · Fähigkeit verbessert: „Plan“ · Gemerkt: Mag kurze Antworten.");
+  assert.equal(learnedText(null, [{ bad: 1 }, null]), "");
+});

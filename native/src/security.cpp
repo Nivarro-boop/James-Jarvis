@@ -33,7 +33,7 @@ bool tool_allowed(const json& p, const std::string& tool) {
   static const std::set<std::string> notes{"add_note",         "list_notes",        "add_task_list",    "add_task",
                                            "list_tasks",       "complete_task",     "flashcards_add",   "flashcards_review",
                                            "flashcards_grade", "flashcards_delete_deck", "set_reminder", "list_reminders",
-                                           "cancel_reminder"};
+                                           "cancel_reminder", "add_routine", "list_routines", "delete_routine"};
   // Quiz und Lern-Timer zeigen nur an, was das Modell schickt; sie lesen und speichern nichts.
   // Ebenso reines Rechnen ohne Daten des Nutzers. Hilfsagenten prüfen jedes ihrer Werkzeuge selbst.
   static const std::set<std::string> always{"clock",     "calc",        "quiz",        "study_timer", "unit_convert",
@@ -49,7 +49,9 @@ bool tool_allowed(const json& p, const std::string& tool) {
   if (tool == "earning_research" || tool == "plan_paid_work" || tool == "add_income" || tool == "list_income")
     return flag(p, "business");
   if (tool == "payout_options" || tool == "start_autopilot" || tool == "autopilot_status") return flag(p, "business") && flag(p, "web");
-  if (tool == "remember" || tool == "forget_memory") return flag(p, "memory");
+  if (tool == "remember" || tool == "forget_memory" || tool == "save_skill" || tool == "use_skill" || tool == "list_skills" ||
+      tool == "forget_skill" || tool == "search_conversations")
+    return flag(p, "memory");
   static const std::set<std::string> google_read{"search_gmail", "list_calendar_events", "drive_search",
                                                  "drive_read",   "tasks_list",           "contacts_search"};
   if (google_read.count(tool)) return flag(p, "google_read");

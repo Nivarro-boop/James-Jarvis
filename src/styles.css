@@ -688,3 +688,19 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Gelerntes: Fähigkeiten und Routinen */
+.learned-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.learned-list li { display: flex; align-items: flex-start; gap: 11px; padding: 10px 8px 10px 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--glass); animation: rise .3s ease both; }
+.learned-list li > details, .routine-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.learned-list summary { cursor: pointer; display: grid; gap: 2px; list-style: none; }
+.learned-list summary::-webkit-details-marker { display: none; }
+.learned-icon svg { width: 18px; height: 18px; color: var(--accent); margin-top: 2px; }
+.learned-steps { margin: 8px 0 4px; padding: 10px 12px; border-radius: 9px; background: #0000002e; white-space: pre-wrap; font: 12.5px/1.5 var(--mono, ui-monospace, monospace); color: var(--text); }
+.learned-empty { display: flex; align-items: center; gap: 8px; }
+.learned-empty svg { width: 18px; height: 18px; flex: none; }
+.routine-result { margin: 6px 0 0; white-space: pre-wrap; font-size: 13px; }
+.reminder-alert.alert-learned { border-color: #8fd8c466; }
+.reminder-alert.alert-learned small { color: #8fd8c4; }
+.reminder-alert.alert-learned strong { font-size: 13.5px; font-weight: 520; }
+.reminder-alert.alert-routine strong { font-size: 13.5px; font-weight: 520; }
