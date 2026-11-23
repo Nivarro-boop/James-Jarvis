@@ -1,6 +1,8 @@
 #include "local_llm.hpp"
 
 #include <algorithm>
+#include <mutex>
+#include <set>
 #include <thread>
 
 #include <windows.h>
@@ -181,13 +183,45 @@ std::vector<int> candidate_ports(std::optional<int> configured, int saved) {
   return ports;
 }
 
+std::string ollama_context_name(const std::string& model) {
+  if (is_context_variant(model)) return model;
+  return model + (model.find(':') == std::string::npos ? ":latest-james" : "-james");
+}
+
+bool is_context_variant(const std::string& model) { return model.size() > 6 && model.ends_with("-james"); }
+
+std::string ollama_context_model(const std::string& model, int port) {
+  static std::mutex mutex;
+  static std::set<std::string> ready;
+  if (!valid_model_id(model) || is_context_variant(model)) return model;
+  auto variant = ollama_context_name(model);
+  {
+    std::lock_guard lock(mutex);
+    if (ready.contains(variant)) return variant;
+  }
+  try {
+    auto response = http({.method = "POST",
+                          .url = "http://127.0.0.1:" + std::to_string(port) + "/api/create",
+                          .headers = {{"Content-Type", "application/json"}},
+                          .body = json{{"model", variant}, {"from", model}, {"parameters", {{"num_ctx", kOllamaContext}}}, {"stream", false}}.dump(),
+                          .timeout_ms = 60000});
+    if (!response.ok()) return model;
+  } catch (const std::exception&) {
+    return model;
+  }
+  std::lock_guard lock(mutex);
+  ready.insert(variant);
+  return variant;
+}
+
 std::optional<std::vector<std::string>> chat_models(const json& body) {
   if (!body.is_object() || !body.contains("data") || !body["data"].is_array()) return std::nullopt;
   std::vector<std::string> ids;
   for (auto& row : body["data"]) {
     if (!row.is_object() || !row.contains("id") || !row["id"].is_string()) continue;
     auto id = row["id"].get<std::string>();
-    if (to_lower_ascii(id).find("embed") != std::string::npos) continue;
+    // Eingebettete Modelle und James' eigene Varianten mit großem Kontext gehören nicht in die Auswahl.
+    if (to_lower_ascii(id).find("embed") != std::string::npos || is_context_variant(id)) continue;
     if (trim(id).empty() || id.size() > 200 || has_control(id)) continue;
     ids.push_back(id);
   }

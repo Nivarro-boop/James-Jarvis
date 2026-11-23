@@ -404,6 +404,13 @@ bool MoneyEngine::review(const EngineAI& ai, long long now) {
                                                     clip(contents, 90000) +
                                                     "\nLiefere alle Dateien vollständig neu. JSON: {\"files\": [{\"name\": \"...\", \"content\": \"...\"}]}"));
   auto files = parse_product_files(revised);
+  // Dateien der alten Fassung, die es nicht mehr gibt, entfernen; sonst lägen zwei Fassungen im Ordner.
+  for (const auto& old : data.value("files", json::array())) {
+    if (!old.is_string()) continue;
+    bool kept = std::ranges::any_of(files, [&](const auto& f) { return to_lower_ascii(f.first) == to_lower_ascii(old.get<std::string>()); });
+    std::error_code ec;
+    if (!kept) std::filesystem::remove(dir / widen(old.get<std::string>()), ec);
+  }
   write_files(dir, files);
   json names = json::array();
   for (const auto& f : files) names.push_back(f.first);
@@ -516,6 +523,69 @@ json MoneyEngine::decide(long long approval, bool yes, long long now) {
     db_.engine_update(product, yes ? "freigegeben" : "abgelehnt", pdata, now);
   }
   log(now, "Sales Manager", "info", std::string(yes ? "Freigegeben: „" : "Abgelehnt: „") + data.value("title", std::string()) + "“.");
+  auto snapshot = status();
+  hooks_.changed(snapshot);
+  return snapshot;
+}
+
+std::optional<json> MoneyEngine::gumroad_job(long long product) {
+  auto item = db_.engine_get(product);
+  if (!item || (*item)["kind"] != "product" || (*item)["status"] != "freigegeben") return std::nullopt;
+  auto data = (*item)["data"];
+  auto listing = data.value("listing", json::object());
+  if (!data.value("gumroad_id", std::string()).empty() || listing.value("platform", std::string()) != "Gumroad") return std::nullopt;
+  json files = json::array();
+  std::filesystem::path dir = widen(field(data, "folder", 1000));
+  for (const auto& f : data.value("files", json::array()))
+    if (f.is_string()) files.push_back(narrow((dir / widen(f.get<std::string>())).wstring()));
+  auto price = listing.contains("price_eur") && listing["price_eur"].is_number() ? listing["price_eur"].get<double>() : 0.0;
+  return json{{"name", field(listing, "title", 140)}, {"description", field(listing, "description", 5000)},
+              {"price_cents", static_cast<long long>(std::llround(price * 100))}, {"tags", listing.value("tags", json::array())}, {"files", files}};
+}
+
+json MoneyEngine::attach_gumroad(long long product, const json& draft, long long now) {
+  auto item = db_.engine_get(product);
+  if (!item) throw Error("Produkt nicht gefunden.");
+  auto data = (*item)["data"];
+  data["gumroad_id"] = draft.value("id", std::string());
+  data["gumroad_url"] = draft.value("short_url", std::string());
+  data["todo"] = "Entwurf liegt auf Gumroad: dort prüfen und veröffentlichen. James erkennt das und holt die Verkäufe.";
+  db_.engine_update(product, (*item)["status"].get<std::string>(), data, now);
+  log(now, "Sales Manager", "info", "Gumroad-Entwurf angelegt: „" + data.value("name", std::string()) + "“.");
+  auto snapshot = status();
+  hooks_.changed(snapshot);
+  return snapshot;
+}
+
+json MoneyEngine::sync_gumroad(const std::map<std::string, json>& sales, long long now) {
+  int published = 0;
+  long long booked = 0;
+  for (const auto& item : db_.engine_items("product", 200)) {
+    auto data = item["data"];
+    auto gid = data.value("gumroad_id", std::string());
+    auto found = gid.empty() ? sales.end() : sales.find(gid);
+    if (found == sales.end()) continue;
+    auto id = item["id"].get<long long>();
+    auto status = item["status"].get<std::string>();
+    const auto& s = found->second;
+    if (status == "freigegeben" && s.value("published", false)) {
+      status = "veröffentlicht";
+      data["url"] = s.value("short_url", data.value("gumroad_url", std::string()));
+      data["published_at"] = now;
+      data.erase("todo");
+      ++published;
+    }
+    auto total = s.value("sales_usd_cents", 0LL);
+    auto delta = total - data.value("gumroad_booked_cents", 0LL);
+    if (delta > 0) {
+      db_.engine_money(now, "einnahme", delta, "USD", "Verkauf: " + data.value("name", std::string()), "Gumroad (automatisch)", false, id);
+      booked += delta;
+    }
+    data["gumroad_booked_cents"] = std::max(total, data.value("gumroad_booked_cents", 0LL));
+    db_.engine_update(id, status, data, now);
+  }
+  if (published || booked)
+    log(now, "Revenue Tracker", "info", std::format("Gumroad: {} veröffentlicht, {} neue Verkäufe gebucht.", published, money_text(booked, "USD")));
   auto snapshot = status();
   hooks_.changed(snapshot);
   return snapshot;

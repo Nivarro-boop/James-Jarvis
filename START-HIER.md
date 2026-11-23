@@ -83,6 +83,8 @@ Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen a
 
 ## Money Engine: dein kleines Online-Geschäft
 
+Mit der KI auf deinem PC (Ollama) dauert ein Zyklus rund anderthalb Minuten. James legt dafür in Ollama einmalig die Variante „…-james“ deines Modells mit 16.384 Tokens Kontext an; sie nutzt dieselben Modelldateien, es wird nichts neu geladen.
+
 Klick links auf das **Geldbörsen-Symbol** oder sag **„Money Engine“**. Mit **Zyklus starten** arbeitet James die Pipeline ab, einen Schritt je Modul:
 
 1. **Opportunity Scanner** sucht im Web Nischen für digitale Produkte, die James komplett selbst erstellen kann (Leitfäden, Tabellen-Vorlagen, druckbare Checklisten, kleine HTML-Werkzeuge).
@@ -90,6 +92,8 @@ Klick links auf das **Geldbörsen-Symbol** oder sag **„Money Engine“**. Mit 
 3. **Product Creator** erstellt das Produkt im Ordner **Produktordner** und lässt es von der Qualitätsprüfung streng prüfen; bei Mängeln überarbeitet er es einmal.
 4. **Sales Manager** schreibt den Verkaufstext mit **Preisvorschlag** und fragt dich: **Veröffentlichen freigeben** oder **Ablehnen**.
 5. Nach deinem Ja lädst **du** das Produkt auf Etsy oder Gumroad hoch und trägst die Adresse ein. Verkäufe und Ausgaben trägst du ein; nur das zählt als echte Zahl.
+
+**Gumroad verbinden** (im Dashboard): In Gumroad unter Einstellungen → Erweitert eine Anwendung anlegen, „Generate access token“ wählen und den Schlüssel bei James speichern. Dann legt James nach deinem Ja das Produkt samt Dateien als **unveröffentlichten Entwurf** auf Gumroad an. Du prüfst es dort und klickst selbst auf Veröffentlichen. Alle 6 Stunden holt James von Gumroad, was veröffentlicht ist und was verkauft wurde, und trägt die Verkäufe als echte Einnahmen ein.
 
 **Jeden Tag selbst arbeiten** lässt James täglich einen Zyklus laufen. **Kundenfrage beantworten** entwirft eine Antwort, die du prüfst und selbst sendest. Bericht und Protokoll stehen unten im Dashboard. Die Marktanalyse und die Begründung für digitale Produkte stehen in `docs/MONEY-ENGINE.md`.
 

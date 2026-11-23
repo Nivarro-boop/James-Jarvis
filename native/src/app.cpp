@@ -327,6 +327,15 @@ void App::routine_loop(std::stop_token stop) {
         run_routine(id, prompt, at, days, cancel);
       }
       autopilot_tick();
+      // Alle 6 Stunden Verkäufe und Veröffentlichungen von Gumroad holen.
+      if (auto token = secrets_->get("gumroad_api_key"); token && epoch_now() - last_gumroad_sync_ >= 6 * 3600) {
+        last_gumroad_sync_ = epoch_now();
+        try {
+          engine_->sync_gumroad(gumroad_sales(*token), epoch_now());
+        } catch (const std::exception& error) {
+          engine_->note(epoch_now(), "Revenue Tracker", "warnung", std::string("Gumroad nicht erreichbar: ") + error.what());
+        }
+      }
       if (engine_->wants_daily_cycle(epoch_now())) {
         try {
           engine_command({{"action", "run"}});
@@ -431,7 +440,8 @@ json App::bootstrap() {
             {"elevenlabs", secrets_->has("elevenlabs_api_key")},
             {"chatgpt", secrets_->has("chatgpt_session")},
             {"google", secrets_->has("google_session")},
-            {"github", secrets_->has("github_api_key")}}},
+            {"github", secrets_->has("github_api_key")},
+            {"gumroad", secrets_->has("gumroad_api_key")}}},
           {"tools", tools},
           {"connectors", connectors_->status()},
           {"connector_tokens",
@@ -505,7 +515,9 @@ std::shared_ptr<Provider> App::pick_provider(const json& settings) {
   if (name == "ollama" || name == "lmstudio") {
     int port = name == "ollama" ? kOllamaPort : settings["lmstudio_port"].get<int>();
     std::weak_ptr<UsageMeter> meter = usage_;
-    return std::make_shared<OpenAiProvider>(model_for(settings, name), std::nullopt, name, port, [meter](const LocalUsage& usage) {
+    // Ollama startet Modelle mit nur 4096 Tokens Kontext; James nutzt eine Variante mit 16384.
+    auto model = name == "ollama" ? ollama_context_model(model_for(settings, name), port) : model_for(settings, name);
+    return std::make_shared<OpenAiProvider>(model, std::nullopt, name, port, [meter](const LocalUsage& usage) {
       if (auto alive = meter.lock()) alive->record(usage);
     });
   }
@@ -639,6 +651,9 @@ void App::check_api_key(const std::string& provider, const std::string& value) {
   } else if (provider == "gemini") {
     request.url = "https://generativelanguage.googleapis.com/v1beta/models";
     request.headers = {{"x-goog-api-key", key}};
+  } else if (provider == "gumroad") {
+    gumroad_check_token(key);
+    return;
   } else if (provider == "github") {
     request.url = "https://api.github.com/user";
     request.headers = {{"Authorization", "Bearer " + key}, {"User-Agent", "James-Desktop"}, {"Accept", "application/vnd.github+json"}};
@@ -679,6 +694,28 @@ json App::autopilot_command(const std::string& action, std::optional<long long> 
   return autopilot_->start(*seconds, pick_provider(current), *token, now, name == "chatgpt", funded);
 }
 
+void App::gumroad_draft(long long product) {
+  auto token = secrets_->get("gumroad_api_key");
+  auto job = token ? engine_->gumroad_job(product) : std::nullopt;
+  if (!job) return;
+  auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  try {
+    std::vector<std::string> urls;
+    for (const auto& path : (*job)["files"]) {
+      std::filesystem::path file = widen(path.get<std::string>());
+      urls.push_back(gumroad_upload(*token, narrow(file.filename().wstring()), read_file(file)));
+    }
+    std::vector<std::string> tags;
+    for (const auto& t : (*job)["tags"])
+      if (t.is_string()) tags.push_back(t.get<std::string>());
+    auto draft = gumroad_create_draft(*token, (*job)["name"].get<std::string>(), (*job)["description"].get<std::string>(),
+                                      (*job)["price_cents"].get<long long>(), tags, urls);
+    engine_->attach_gumroad(product, draft, now);
+  } catch (const std::exception& error) {
+    engine_->note(now, "Sales Manager", "fehler", std::string("Gumroad-Entwurf nicht angelegt: ") + error.what() + " Bitte selbst hochladen.");
+  }
+}
+
 EngineAI App::engine_ai(const json& current, std::shared_ptr<std::atomic<long long>> characters) {
   auto provider = pick_provider(current);
   auto name = current["provider"].get<std::string>();
@@ -707,7 +744,9 @@ EngineAI App::engine_ai(const json& current, std::shared_ptr<std::atomic<long lo
     Confirmer deny = [](const std::string&, const std::string&) { return false; };
     Emitter quiet = [](const json&) {};
     std::vector<Msg> local{Msg::user(prompt)};
-    run_turn(provider, registry_, ctx, quiet, deny, system, local, 0, &engine_cancel_);
+    // Nur Websuche und Seiten lesen: kurze Werkzeugliste, damit auch lokale Modelle Platz für die Ergebnisse haben.
+    static const Registry research_tools = Registry::standard().only({"web_search", "read_webpage"});
+    run_turn(provider, research_tools, ctx, quiet, deny, system, local, 0, &engine_cancel_);
     if (engine_cancel_) throw Cancelled();
     long long used = static_cast<long long>(system.size());
     for (const auto& m : local) used += static_cast<long long>(m.content.size());
@@ -725,7 +764,22 @@ json App::engine_command(const json& args) {
   if (action == "status") return engine_->status();
   auto current = settings();
   if (!current["tool_permissions"].value("business", false)) throw Error("Aktiviere Business in den Einstellungen.");
-  if (action == "approve" || action == "reject") return engine_->decide(id, action == "approve", now);
+  if (action == "approve" || action == "reject") {
+    auto snapshot = engine_->decide(id, action == "approve", now);
+    if (action == "approve") {
+      // Das Produkt zur Freigabe; nur bei Gumroad und vorhandenem Schlüssel legt James den Entwurf an.
+      for (const auto& p : snapshot["products"])
+        if (p["status"] == "freigegeben") gumroad_draft(p["id"].get<long long>());
+      return engine_->status();
+    }
+    return snapshot;
+  }
+  if (action == "gumroad_sync") {
+    auto token = secrets_->get("gumroad_api_key");
+    if (!token) throw Error("Bitte zuerst Gumroad verbinden.");
+    last_gumroad_sync_ = now;
+    return engine_->sync_gumroad(gumroad_sales(*token), now);
+  }
   if (action == "published") return engine_->mark_published(id, args.value("url", ""), now);
   if (action == "sale") return engine_->record_sale(id, cents, args.value("currency", "EUR"), args.value("note", ""), now);
   if (action == "expense") return engine_->record_expense(cents, args.value("currency", "EUR"), args.value("note", ""), now);
@@ -811,7 +865,7 @@ json App::invoke(const std::string& command, const json& args) {
     auto key = arg_string(args, "key");
     auto value = trim(arg_string(args, "value"));
     static const std::vector<std::string> allowed{"anthropic_api_key", "openai_api_key", "gemini_api_key", "elevenlabs_api_key",
-                                                  "github_api_key"};
+                                                  "github_api_key", "gumroad_api_key"};
     // Zugangsschlüssel gehören zu einer eingerichteten Verbindung.
     auto owner = connector_token_owner(key);
     bool connector_token = !owner.empty() && std::ranges::any_of(settings()["connectors"], [&](const json& c) { return c.value("id", "") == owner; });

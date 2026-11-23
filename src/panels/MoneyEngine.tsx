@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { BarChart3, Code2, FolderOpen, Radar, Store, Wallet } from "lucide-react";
 import { getBackend } from "../backend";
+import { verifyAndSaveKey } from "../setupLogic";
 import { centsOf, moneyText } from "../earnings";
 import { useStore } from "../store";
 import { PanelLink } from "./PanelLink";
@@ -79,6 +80,7 @@ export function MoneyEnginePanel({ data }: { data: any }) {
     {status.demo && <p className="panel-note">Browservorschau: Beispieldaten, nichts davon ist echt. Die Engine arbeitet nur in der Desktop-App mit echter KI.</p>}
     {error && <p role="alert">{error}</p>}
     <p className="panel-note">Wichtige Aktionen wie Veröffentlichen, Verträge und Zahlungen brauchen deine Freigabe und machst du selbst.</p>
+    <Gumroad demo={!!status.demo} busy={busy} act={act} />
 
     {status.approvals.length > 0 && <section className="engine-section"><h4>Freigaben ({status.approvals.length})</h4>
       <ul className="engine-list">{status.approvals.map(a => <li key={a.id} className="engine-approval">
@@ -131,6 +133,7 @@ function ProductRow({ product, busy, act }: { product: Item; busy: boolean; act:
     <strong>{d.name}</strong>
     <small>{STATUS[product.status] ?? product.status}{d.listing?.price_eur ? ` · Preisvorschlag ${moneyText(Math.round(d.listing.price_eur * 100), "EUR")}` : ""}{Array.isArray(d.files) ? ` · ${d.files.length} Dateien` : ""}</small>
     {d.todo && <p className="panel-note">{d.todo}</p>}
+    {d.gumroad_url && product.status !== "veröffentlicht" && <PanelLink href={d.gumroad_url}>Gumroad-Entwurf ansehen ↗</PanelLink>}
     {product.status === "freigegeben" && <div className="engine-inline">
       <input value={url} onChange={e => setUrl(e.target.value)} placeholder="https://… Adresse der Verkaufsseite" aria-label="Adresse der Verkaufsseite" />
       <button type="button" disabled={busy || !url.startsWith("https://")} onClick={() => void act({ action: "published", id: product.id, url })}>Ist veröffentlicht</button>
@@ -159,4 +162,38 @@ function Expense({ busy, act }: { busy: boolean; act: (args: Record<string, unkn
     <input value={note} onChange={e => setNote(e.target.value)} placeholder="Wofür? z. B. Etsy-Gebühr" aria-label="Wofür" />
     <button type="button" disabled={busy || cents === null || !note.trim()} onClick={() => void act({ action: "expense", cents, currency: "EUR", note }).then(() => { setAmount(""); setNote(""); })}>Eintragen</button>
   </div></details>;
+}
+
+const GUMROAD_SETTINGS = "https://app.gumroad.com/settings/advanced";
+
+/** Gumroad verbinden: Nach deinem Ja legt James das Produkt als Entwurf an, Verkäufe holt er alle 6 Stunden selbst. */
+function Gumroad({ demo, busy, act }: { demo: boolean; busy: boolean; act: (args: Record<string, unknown>) => Promise<any> }) {
+  const connected = useStore(s => !!s.secrets.gumroad);
+  const [key, setKey] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  if (demo) return null;
+  if (connected) return <div className="engine-inline">
+    <span className="connection">Gumroad verbunden</span>
+    <button type="button" disabled={busy} onClick={() => void act({ action: "gumroad_sync" })}>Verkäufe von Gumroad holen</button>
+  </div>;
+  const save = async () => {
+    setSaving(true); setError("");
+    try {
+      const backend = await getBackend();
+      await verifyAndSaveKey(backend, "gumroad", key);
+      const boot = await backend.bootstrap();
+      useStore.setState({ secrets: boot.secrets ?? {} });
+      setKey("");
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setSaving(false); }
+  };
+  return <details className="engine-section"><summary>Gumroad verbinden (weniger Handarbeit)</summary>
+    <p className="panel-note">Dann legt James freigegebene Produkte samt Dateien als unveröffentlichten Entwurf auf Gumroad an, und Verkäufe kommen automatisch in die Finanzen. Veröffentlichen klickst du selbst in Gumroad. In Gumroad unter Einstellungen → Erweitert eine Anwendung anlegen und „Generate access token“ wählen.</p>
+    <div className="engine-inline">
+      <input type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder="Gumroad-Zugangsschlüssel" aria-label="Gumroad-Zugangsschlüssel" />
+      <button type="button" className="primary" disabled={saving || !key.trim()} onClick={() => void save()}>Prüfen und speichern</button>
+    </div>
+    <PanelLink href={GUMROAD_SETTINGS}>Gumroad-Einstellungen öffnen ↗</PanelLink>
+    {error && <p role="alert">{error}</p>}
+  </details>;
 }

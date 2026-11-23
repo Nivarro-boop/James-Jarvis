@@ -65,6 +65,7 @@ add_library(james_core STATIC
   src/autopilot.cpp
   src/learning.cpp
   src/money_engine.cpp
+  src/gumroad.cpp
   src/oauth.cpp
   src/chatgpt.cpp
   src/google.cpp

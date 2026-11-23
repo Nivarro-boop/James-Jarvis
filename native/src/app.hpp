@@ -15,6 +15,7 @@
 
 #include "agent.hpp"
 #include "autopilot.hpp"
+#include "gumroad.hpp"
 #include "money_engine.hpp"
 #include "db.hpp"
 #include "mcp.hpp"
@@ -106,6 +107,9 @@ class App {
   std::atomic<bool> engine_cancel_{false};
   /// Ein Zyklus ist gestartet und sein Thread noch nicht fertig.
   std::atomic<bool> engine_busy_{false};
+  long long last_gumroad_sync_ = 0;
+  /// Legt nach einer Freigabe den Gumroad-Entwurf an (wenn verbunden); Fehler landen im Protokoll.
+  void gumroad_draft(long long product);
   json engine_command(const json& args);
   EngineAI engine_ai(const json& current, std::shared_ptr<std::atomic<long long>> characters);
   /// Startet, zeigt oder stoppt den Autopiloten. Wirft `Error` mit Meldung für die Oberfläche.

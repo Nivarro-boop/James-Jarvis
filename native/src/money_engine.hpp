@@ -7,6 +7,8 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -68,6 +70,14 @@ class MoneyEngine {
   /// Antwortentwurf auf eine Kundenfrage zu einem Produkt; senden muss der Mensch.
   std::string support_reply(const EngineAI& ai, long long product, const std::string& question);
   json set_daily(bool daily, long long now);
+  /// Was für einen Gumroad-Entwurf gebraucht wird: name, description, price_cents, tags, files (Pfade). nullopt = nicht freigegeben.
+  std::optional<json> gumroad_job(long long product);
+  /// Merkt sich den angelegten Gumroad-Entwurf am Produkt.
+  json attach_gumroad(long long product, const json& draft, long long now);
+  /// Gleicht mit Gumroad ab: Veröffentlichte Entwürfe gelten als veröffentlicht, neue Verkäufe (USD) kommen als echte Einnahme.
+  json sync_gumroad(const std::map<std::string, json>& sales, long long now);
+  /// Fehler eines Moduls oder einer Anbindung ins Protokoll schreiben.
+  void note(long long now, const std::string& module, const std::string& level, const std::string& text) { log(now, module, level, text); }
   /// Soll heute ein Zyklus von selbst laufen? (eingeschaltet, letzter Zyklus über 20 Stunden her)
   bool wants_daily_cycle(long long now);
   void set_running(bool running, const std::string& step = "");

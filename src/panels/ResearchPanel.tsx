@@ -84,7 +84,7 @@ export function ResearchPanel({ initial }: { initial: ResearchStatus }) {
     {!web && <p className="panel-note">Aktiviere „Web &amp; Wetter“ in den Einstellungen, um Aufträge zu suchen.</p>}
     {error && <p role="alert">{error}</p>}
     {report.issue && <p role="status">{report.issue}</p>}
-    {report.hits.length > 0 && <ul className="list research-hits">{report.hits.map(hit => <li key={hit.url}>
+    {report.hits.length > 0 && <ul className="list research-hits">{report.hits.map((hit, i) => <li key={`${hit.url}-${i}`}>
       <strong className="earn-reward">{hit.reward}</strong>
       {hit.source && hit.source !== "GitHub" && <span className="earn-source">{hit.source}</span>}
       <span className="earn-title">{hit.title}</span>

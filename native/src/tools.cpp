@@ -1555,6 +1555,13 @@ Registry Registry::standard() {
   return r;
 }
 
+Registry Registry::only(const std::set<std::string>& names) const {
+  Registry r;
+  for (const auto& tool : tools_)
+    if (names.contains(tool.name)) r.tools_.push_back(tool);
+  return r;
+}
+
 Registry& Registry::with_connectors(std::shared_ptr<McpHub> hub) {
   connectors_ = std::move(hub);
   return *this;

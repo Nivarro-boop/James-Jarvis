@@ -22,6 +22,7 @@
 #include "chatgpt.hpp"
 #include "db.hpp"
 #include "google.hpp"
+#include "gumroad.hpp"
 #include "gpu.hpp"
 #include "html.hpp"
 #include "http.hpp"
@@ -1392,12 +1393,51 @@ static void test_money_engine() {
   CHECK(st["log"][0]["text"] == "Zyklus gestoppt.");
   std::filesystem::remove_all(folder);
 
+  // Gumroad: Formular, Beschreibung als HTML, Fehler, Verkaufszahlen.
+  auto form = form_encode({{"tags[]", "a b"}, {"name", "Ä&x"}});
+  CHECK(form.starts_with("tags[]=a") && form.find("&name=") != std::string::npos && form.find("&x") == std::string::npos);
+  CHECK(paragraphs_html("A<b>\n\nZeile1\nZeile2\r\n") == "<p>A&lt;b&gt;</p><p>Zeile1<br>Zeile2</p>" && paragraphs_html("").empty());
+  CHECK(throws([] { gumroad_check({{"success", false}, {"message", "The product could not be found."}}, 404); }) &&
+        throws([] { gumroad_check(json(nullptr), 401); }) && !throws([] { gumroad_check({{"success", true}}, 200); }));
+  auto sales = gumroad_sales_of({{"success", true}, {"products", {{{"id", "g1"}, {"sales_count", 2}, {"sales_usd_cents", 980}, {"published", true},
+                                                                  {"short_url", "https://x.gumroad.com/l/a"}},
+                                                                 {{"id", "g2"}, {"short_url", nullptr}}, {{"name", "ohne id"}}}}});
+  CHECK(sales.size() == 2 && sales["g1"]["sales_usd_cents"] == 980 && sales["g2"]["short_url"] == "" && sales["g2"]["published"] == false);
+  // Engine: freigegebenes Gumroad-Produkt → Entwurf merken → Gumroad meldet Veröffentlichung und Verkäufe, ohne Doppelbuchung.
+  auto gfolder = std::filesystem::temp_directory_path() / L"james-gumroad-test";
+  std::filesystem::create_directories(gfolder);
+  write_file_atomic(gfolder / L"liste.html", "<h1>Liste</h1>");
+  Db gdb;
+  MoneyEngine gengine(gdb, gfolder, {});
+  auto gid = gdb.engine_put("product", "freigegeben",
+                            {{"name", "Liste"}, {"folder", narrow(gfolder.wstring())}, {"files", {"liste.html"}},
+                             {"listing", {{"platform", "Gumroad"}, {"price_eur", 4.9}, {"title", "Liste zum Ausdrucken"}, {"description", "Text"}, {"tags", {"liste"}}}}},
+                            now);
+  auto job = gengine.gumroad_job(gid);
+  CHECK(job && (*job)["price_cents"] == 490 && (*job)["files"].size() == 1 && (*job)["name"] == "Liste zum Ausdrucken");
+  gengine.attach_gumroad(gid, {{"id", "g1"}, {"short_url", "https://x.gumroad.com/l/a"}}, now);
+  CHECK(!gengine.gumroad_job(gid));
+  auto synced = gengine.sync_gumroad(sales, now + 10);
+  CHECK(synced["products"][0]["status"] == "veröffentlicht" && synced["finance"]["income"]["USD"] == 980);
+  synced = gengine.sync_gumroad(sales, now + 20);
+  CHECK(synced["finance"]["income"]["USD"] == 980);
+  sales["g1"]["sales_usd_cents"] = 1470;
+  CHECK(gengine.sync_gumroad(sales, now + 30)["finance"]["income"]["USD"] == 1470);
+  std::filesystem::remove_all(gfolder);
+
   // App: Befehle, Rechte, Demo ohne KI.
   Log log;
   App app({}, log.emitter());
   CHECK(app.invoke("manage_money_engine", {{"action", "status"}}).contains("pipeline"));
   CHECK(throws([&] { app.invoke("manage_money_engine", {{"action", "fly"}}); }));
   CHECK(tool_allowed(default_permissions(), "money_engine") && Registry::standard().get("money_engine"));
+  CHECK(throws([&] { app.invoke("manage_money_engine", {{"action", "gumroad_sync"}}); }));
+  CHECK(app.invoke("get_bootstrap", json::object())["secrets"]["gumroad"] == false);
+  auto research_only = Registry::standard().only({"web_search", "read_webpage"});
+  CHECK(research_only.specs_for(default_permissions()).size() == 2 && !research_only.get("clock"));
+  CHECK(ollama_context_name("qwen3.5:4b") == "qwen3.5:4b-james" && ollama_context_name("llama3") == "llama3:latest-james" &&
+        ollama_context_name("qwen3.5:4b-james") == "qwen3.5:4b-james" && is_context_variant("x:y-james") && !is_context_variant("james"));
+  CHECK(chat_models({{"data", {{{"id", "qwen3.5:4b"}}, {{"id", "qwen3.5:4b-james"}}}}}).value() == std::vector<std::string>{"qwen3.5:4b"});
 }
 
 static void test_autopilot() {
@@ -1809,7 +1849,56 @@ static int live_usage(const std::string& model) {
   return usage["total"]["requests"].get<long long>() > 0 ? 0 : 1;
 }
 
+/// Handprüfung mit echtem Ollama und echter Websuche: `james_tests.exe --live-engine qwen3.5:4b`.
+/// Ein ganzer Zyklus der Money Engine; zeigt Protokoll, Ideen, Produkte und Dateien.
+static int live_engine(const std::string& model) {
+  Log log;
+  App app({}, log.emitter());
+  auto settings = app.settings();
+  settings["provider"] = "ollama";
+  settings["models"]["ollama"] = model;
+  app.invoke("save_settings", {{"settings", settings}});
+  auto started = std::chrono::steady_clock::now();
+  try {
+    app.invoke("manage_money_engine", {{"action", "run"}});
+  } catch (const std::exception& error) {
+    std::printf("Start fehlgeschlagen: %s\n", error.what());
+    return 1;
+  }
+  json status;
+  std::string last;
+  for (int i = 0; i < 900; ++i) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    status = app.invoke("manage_money_engine", {{"action", "status"}});
+    auto step = status.value("step", "");
+    if (step != last && !step.empty()) std::printf("[%llds] %s\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count()), step.c_str());
+    last = step;
+    if (!status.value("running", false) && i > 2) break;
+  }
+  std::printf("\nPROTOKOLL\n");
+  for (auto it = status["log"].rbegin(); it != status["log"].rend(); ++it)
+    std::printf("%s | %s | %s\n", (*it)["module"].get<std::string>().c_str(), (*it)["level"].get<std::string>().c_str(), (*it)["text"].get<std::string>().c_str());
+  std::printf("\nIDEEN\n");
+  for (auto& idea : status["ideas"]) std::printf("%s | %s\n", idea["status"].get<std::string>().c_str(), idea["data"].dump().substr(0, 600).c_str());
+  std::printf("\nPRODUKTE\n");
+  for (auto& p : status["products"]) {
+    std::printf("%s | %s\n", p["status"].get<std::string>().c_str(), p["data"].dump().substr(0, 800).c_str());
+    std::filesystem::path dir = widen(p["data"].value("folder", ""));
+    std::error_code ec;
+    for (auto& entry : std::filesystem::directory_iterator(dir, ec))
+      std::printf("  %s (%llu Bytes)\n", narrow(entry.path().filename().wstring()).c_str(), static_cast<unsigned long long>(entry.file_size()));
+  }
+  std::printf("\nBERICHT\n%s\n", status.value("report", "").c_str());
+  for (auto& event : log.events)
+    if (event["type"] == "error") std::printf("Fehler: %s\n", event["message"].dump().c_str());
+  return 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc > 2 && std::string(argv[1]) == "--live-engine") {
+    SetConsoleOutputCP(65001);
+    return live_engine(argv[2]);
+  }
   if (argc > 1 && std::string(argv[1]) == "--mcp-server") return mcp_test_server();
   if (argc > 2 && std::string(argv[1]) == "--live-usage") {
     SetConsoleOutputCP(65001);

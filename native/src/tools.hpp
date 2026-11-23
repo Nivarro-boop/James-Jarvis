@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <memory>
+#include <set>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -59,6 +60,8 @@ class Registry {
   Registry& with_connectors(std::shared_ptr<McpHub> hub);
   std::shared_ptr<const Tool> get(const std::string& name) const;
   std::vector<ToolSpec> specs_for(const json& permissions) const;
+  /// Kopie nur mit diesen eingebauten Werkzeugen, ohne verbundene Apps (etwa für die Marktforschung).
+  Registry only(const std::set<std::string>& names) const;
 
  private:
   std::vector<Tool> tools_;

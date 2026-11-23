@@ -56,6 +56,15 @@ class PullProgress {
   bool success_ = false;
 };
 
+/// Kontext für Ollama-Modelle. Ollamas Standard (4096 Tokens) reicht nicht für Werkzeuge plus Webseiten.
+inline constexpr int kOllamaContext = 16384;
+/// Name der James-Variante eines Ollama-Modells mit großem Kontext: „qwen3.5:4b“ → „qwen3.5:4b-james“.
+std::string ollama_context_name(const std::string& model);
+bool is_context_variant(const std::string& model);
+/// Legt die Variante einmal an (teilt die Modelldateien, kein Download) und liefert ihren Namen.
+/// Klappt das nicht, bleibt es beim ursprünglichen Modell.
+std::string ollama_context_model(const std::string& model, int port);
+
 /// `progress` erhält bei Ollama den Fortschritt (0 bis 1); LM Studio meldet keinen.
 void download_model(const std::string& provider, const std::string& model, const std::function<void(double)>& progress = {});
 
