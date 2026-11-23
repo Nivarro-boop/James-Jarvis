@@ -6,7 +6,7 @@ import { contextChanged } from "./security";
 import type { UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type Grade, type StudyStats } from "./learnLogic";
-import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus } from "./earnings";
+import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus, moneyQuestion } from "./earnings";
 
 type Listener = (ev: UiEvent) => void;
 export type VoiceServerStatus = { installed: boolean; running: boolean; ready: boolean; device: string; error: string };
@@ -21,7 +21,7 @@ interface Backend {
   planWork(request: PlanRequest): Promise<PaidPlan>;
   research(action: ResearchAction, durationSeconds?: number): Promise<ResearchStatus>;
   /** Autopilot: arbeitet allein und reicht höchstens drei Pull Requests ein. */
-  autopilot(action: "start" | "stop" | "status", durationSeconds?: number): Promise<unknown>;
+  autopilot(action: "start" | "stop" | "status" | "check", durationSeconds?: number): Promise<unknown>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -335,7 +335,12 @@ function mockBackend(): Backend {
     emit({ type: "state", state: "thinking" });
     if (!await pause(400)) return;
     const intent = earningIntent(text);
-    if (intent === "payout") {
+    if (moneyQuestion(text)) {
+      emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: await research("status") });
+      const sent = pilot.results.filter((r: any) => r.status === "eingereicht").length;
+      await answer(id, sent ? "Im Fenster siehst du bei jedem Auftrag, wie weit das Geld ist: eingereicht, angenommen oder bezahlt."
+        : "Noch ist kein Geld unterwegs. Der Weg dahin steht im Fenster unter „So kommst du zu deinem Geld“.");
+    } else if (intent === "payout") {
       if (settings.tool_permissions?.business === false || settings.tool_permissions?.web === false) {
         await answer(id, "Aktiviere Business und Web & Wetter für die Auszahlungswege.");
       } else {
@@ -582,7 +587,13 @@ function mockBackend(): Backend {
   let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true };
   let pilotTimers: ReturnType<typeof setTimeout>[] = [];
   const pilotUpdate = (change: object) => { pilot = { ...pilot, ...change }; emit({ type: "autopilot", status: pilot }); };
-  const autopilot = async (action: "start" | "stop" | "status", duration?: number) => {
+  const autopilot = async (action: "start" | "stop" | "status" | "check", duration?: number) => {
+    if (action === "check") {
+      // Vorschau: Jede Prüfung bringt das Beispiel einen Schritt weiter, damit der Geld-Weg sichtbar wird.
+      const next: Record<string, string> = { "": "angenommen", offen: "angenommen", angenommen: "bezahlt" };
+      pilotUpdate({ results: pilot.results.map((r: any) => r.status === "eingereicht" ? { ...r, pay: next[r.pay] ?? r.pay } : r) });
+      return pilot;
+    }
     if (action === "start") {
       if (pilot.state === "running") throw new Error("Der Autopilot läuft schon.");
       if (!duration || duration < 60 || duration > 8 * 3600) throw new Error("Der Autopilot läuft zwischen 1 Minute und 8 Stunden.");
@@ -593,7 +604,7 @@ function mockBackend(): Backend {
         [5000, { step: "Arbeitet an „Beispiel: Tippfehler in einer Anleitung“ …" }],
         [7500, { step: "Prüft die eigene Lösung …" }],
         [10000, { step: "Wartet auf neue Aufträge …", submitted: 1, results: [...pilot.results,
-          { title: "Beispiel: Tippfehler in einer Anleitung", url: "", reward: "$50", status: "eingereicht", detail: "Nur Vorschau: In der Desktop-App steht hier der Link zum Pull Request.", pr: "" }] }],
+          { title: "Beispiel: Tippfehler in einer Anleitung", url: "", reward: "$50", status: "eingereicht", detail: "Nur Vorschau: In der Desktop-App steht hier der Link zum Pull Request.", pr: "", pay: "offen" }] }],
       ];
       pilotTimers = steps.map(([ms, change]) => setTimeout(() => pilot.state === "running" && pilotUpdate(change), ms));
     } else if (action === "stop" && pilot.state === "running") {

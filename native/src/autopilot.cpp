@@ -174,6 +174,99 @@ std::string autopilot_summary(const json& status) {
   return text;
 }
 
+std::optional<IssueRef> parse_pull_url(const std::string& url) {
+  static const std::regex pattern(R"(^https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})/pull/([0-9]{1,9})/?$)");
+  std::smatch match;
+  if (!std::regex_match(url, match, pattern) || match[2].str() == "." || match[2].str() == "..") return std::nullopt;
+  return IssueRef{match[1].str(), match[2].str(), std::stoll(match[3].str())};
+}
+
+std::string payment_stage(const json& pull, const json& issue_comments, const std::string& login) {
+  if (!pull.is_object()) return "offen";
+  bool merged = pull.value("merged", false) || (pull.contains("merged_at") && pull["merged_at"].is_string());
+  if (!merged) return pull.value("state", "open") == "closed" ? "abgelehnt" : "offen";
+  // Algora meldet eine Auszahlung als Kommentar seines Bots im Issue und nennt den Empfänger.
+  static const std::regex paid(R"(award|reward|paid|payout|ausgezahlt)", std::regex::icase);
+  auto who = "@" + to_lower_ascii(login);
+  if (!login.empty() && issue_comments.is_array())
+    for (const auto& comment : issue_comments) {
+      if (!comment.is_object() || !comment.contains("user") || !comment["user"].is_object()) continue;
+      auto author = to_lower_ascii(text_field(comment["user"], "login"));
+      auto body = text_field(comment, "body");
+      if (author.find("algora") != std::string::npos && std::regex_search(body, paid) && to_lower_ascii(body).find(who) != std::string::npos)
+        return "bezahlt";
+    }
+  return "angenommen";
+}
+
+std::string money_summary(const json& status) {
+  std::vector<json> sent;
+  for (const auto& r : status.value("results", json::array()))
+    if (r.is_object() && r.value("status", "") == "eingereicht") sent.push_back(r);
+  if (sent.empty())
+    return "Noch ist kein Geld unterwegs, weil noch kein Auftrag eingereicht wurde. So kommst du zu Geld: 1. In den Einstellungen "
+           "ChatGPT oder einen API-Schlüssel wählen. 2. Im Fenster „Bezahlte Aufträge“ den GitHub-Schlüssel speichern. 3. Auf "
+           "algora.io mit GitHub anmelden und die Auszahlung (Bankkonto über Stripe) einrichten. 4. „Autopilot 2h“ sagen. 5. Nimmt "
+           "ein Projekt den Pull Request an, zahlt Algora die Prämie; du überweist sie dort auf dein Bankkonto.";
+  int counts[4] = {0, 0, 0, 0};
+  std::string lines;
+  for (const auto& r : sent) {
+    auto pay = r.value("pay", "");
+    auto stage = pay == "bezahlt" ? "bezahlt, liegt bei Algora" : pay == "angenommen" ? "angenommen, Zahlung steht noch aus"
+                 : pay == "abgelehnt" ? "abgelehnt, kein Geld" : "wartet auf das Projekt";
+    counts[pay == "bezahlt" ? 0 : pay == "angenommen" ? 1 : pay == "abgelehnt" ? 3 : 2]++;
+    lines += "\n- " + r.value("title", "") + (r.value("reward", "").empty() ? "" : " (" + r.value("reward", "") + ")") + ": " + stage;
+  }
+  auto text = std::format("Eingereicht: {}. Bezahlt: {}, angenommen: {}, wartet: {}, abgelehnt: {}.", sent.size(), counts[0], counts[1],
+                          counts[2], counts[3]);
+  text += lines;
+  text += counts[0] ? "\nNächster Schritt: Auf algora.io unter Transaktionen die Auszahlung auf dein Bankkonto starten."
+          : counts[1] ? "\nNächster Schritt: Warten, bis Algora zahlt. Prüfe, ob dein Algora-Konto mit GitHub verbunden und die Auszahlung eingerichtet ist."
+                      : "\nNächster Schritt: Warten, bis die Projekte die Pull Requests prüfen. Das dauert oft Tage.";
+  return text;
+}
+
+json Autopilot::check_payments(const std::string& token) {
+  struct Item {
+    std::string pr, url;
+  };
+  std::vector<Item> items;
+  std::string login;
+  {
+    std::lock_guard lock(mutex_);
+    login = login_;
+    for (auto it = results_.rbegin(); it != results_.rend() && items.size() < 10; ++it)
+      if (it->status == "eingereicht" && !it->pr.empty() && it->pay != "bezahlt" && it->pay != "abgelehnt") items.push_back({it->pr, it->url});
+  }
+  if (!items.empty() && login.empty()) {
+    login = text_field(github_json("GET", "/user", token), "login");
+    std::lock_guard lock(mutex_);
+    login_ = login;
+  }
+  std::vector<std::pair<std::string, std::string>> stages;
+  for (const auto& item : items) {
+    auto pull = parse_pull_url(item.pr);
+    if (!pull) continue;
+    auto data = github_json("GET", std::format("/repos/{}/{}/pulls/{}", pull->owner, pull->repo, pull->number), token);
+    json comments = json::array();
+    bool merged = data.value("merged", false);
+    if (auto issue = parse_issue_url(item.url); merged && issue)
+      comments = github_json("GET", std::format("/repos/{}/{}/issues/{}/comments?per_page=100", issue->owner, issue->repo, issue->number), token);
+    stages.emplace_back(item.pr, payment_stage(data, comments, login));
+  }
+  json snapshot;
+  {
+    std::lock_guard lock(mutex_);
+    for (auto& r : results_)
+      for (const auto& [pr, stage] : stages)
+        if (r.pr == pr) r.pay = stage;
+    if (!stages.empty()) persist_locked();
+    snapshot = status_locked();
+  }
+  hooks_.changed(snapshot);
+  return snapshot;
+}
+
 bool someone_working(const json& comments) {
   static const std::regex claim(R"((^|\s)/(attempt|claim)\b|i('m| am) working on (this|it)|assign (this|it) to me)", std::regex::icase);
   if (!comments.is_array()) return false;
@@ -193,7 +286,7 @@ Autopilot::Autopilot(std::filesystem::path store, Hooks hooks) : store_(std::mov
     for (const auto& item : saved.value("results", json::array()))
       if (item.is_object())
         results_.push_back({text_field(item, "title"), text_field(item, "url"), text_field(item, "reward"), text_field(item, "status"),
-                            text_field(item, "detail"), text_field(item, "pr")});
+                            text_field(item, "detail"), text_field(item, "pr"), text_field(item, "pay")});
   } catch (const std::exception&) {
     // Keine oder kaputte Datei: frisch beginnen.
   }
@@ -204,7 +297,8 @@ Autopilot::~Autopilot() { worker_.request_stop(); }
 json Autopilot::status_locked() {
   json results = json::array();
   for (auto it = results_.rbegin(); it != results_.rend() && results.size() < 30; ++it)
-    results.push_back({{"title", it->title}, {"url", it->url}, {"reward", it->reward}, {"status", it->status}, {"detail", it->detail}, {"pr", it->pr}});
+    results.push_back({{"title", it->title}, {"url", it->url}, {"reward", it->reward}, {"status", it->status}, {"detail", it->detail}, {"pr", it->pr},
+                       {"pay", it->pay}});
   return {{"state", state_},
           {"started", started_ ? json(started_) : json(nullptr)},
           {"deadline", deadline_ ? json(deadline_) : json(nullptr)},
@@ -225,7 +319,7 @@ void Autopilot::persist_locked() {
   auto first = results_.size() > 50 ? results_.size() - 50 : 0;
   for (size_t i = first; i < results_.size(); ++i) {
     const auto& r = results_[i];
-    results.push_back({{"title", r.title}, {"url", r.url}, {"reward", r.reward}, {"status", r.status}, {"detail", r.detail}, {"pr", r.pr}});
+    results.push_back({{"title", r.title}, {"url", r.url}, {"reward", r.reward}, {"status", r.status}, {"detail", r.detail}, {"pr", r.pr}, {"pay", r.pay}});
   }
   try {
     write_file_atomic(store_, json{{"done", done_urls_}, {"results", results}}.dump());
@@ -371,7 +465,7 @@ void Autopilot::run(std::stop_token stop, std::shared_ptr<Provider> provider, st
 
 void Autopilot::work_on(const PaidIssue& offer, const AskModel& ask, const std::string& token, std::stop_token stop) {
   auto ref = *parse_issue_url(offer.url);
-  Result result{offer.title, offer.url, offer.reward, "übersprungen", "", ""};
+  Result result{offer.title, offer.url, offer.reward, "übersprungen", "", "", ""};
   auto skip = [&](const std::string& why) {
     result.detail = why;
     record(result);
@@ -482,6 +576,7 @@ void Autopilot::work_on(const PaidIssue& offer, const AskModel& ask, const std::
     if (title.empty()) title = "Fix #" + std::to_string(ref.number);
     submit(ref, repo, token, clip(title, 120), text_field(plan, "summary"), changed, result);
     result.status = "eingereicht";
+    result.pay = "offen";
     result.detail = "Pull Request offen. Gezahlt wird, wenn das Projekt ihn annimmt.";
     record(result);
   } catch (const Cancelled&) {

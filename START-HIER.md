@@ -77,6 +77,17 @@ Einmalig brauchst du:
 
 Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen an höchstens 3 vorhandenen Dateien, keine Aufträge, an denen schon jemand arbeitet, und ein Hinweis auf KI-Hilfe in jedem Pull Request. Fremder Code läuft nie auf deinem PC; James liest und ändert alles über GitHub. Bezahlt wird, wenn das Projekt den Pull Request annimmt, oft erst nach Tagen. Mit **„Autopilot stoppen“** hörst du jederzeit auf.
 
+## Wo ist mein Geld?
+
+Sag **„Wo ist mein Geld?“** oder **„Wie komme ich zu meinem Geld?“**. James fragt bei GitHub nach, wie weit jeder eingereichte Auftrag ist, und zeigt es im Fenster **Bezahlte Aufträge**:
+
+- **Eingereicht:** Das Projekt hat deinen Pull Request noch nicht geprüft.
+- **Angenommen:** Das Projekt hat ihn übernommen. Jetzt zahlt Algora die Prämie.
+- **Bezahlt:** Algora meldet die Auszahlung an dich. Klick auf **Geld bei Algora abholen** und überweise es auf dein Bankkonto.
+- **Abgelehnt:** Für diesen Auftrag gibt es kein Geld.
+
+Unter **So kommst du zu deinem Geld** steht der ganze Weg als Liste mit Haken. Einen Schritt kann James nicht für dich erledigen: Auf algora.io meldest du dich selbst mit GitHub an und richtest die Auszahlung aufs Bankkonto ein (über Stripe). Ohne das kommt keine Prämie bei dir an.
+
 ## Geld auszahlen
 
 Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.

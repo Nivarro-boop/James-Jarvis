@@ -58,6 +58,14 @@ std::string pr_body(const IssueRef& issue, const std::string& summary);
 /// Kurzer Text über den Zustand für das Modell und die Sprachausgabe.
 std::string autopilot_summary(const json& status);
 
+/// `https://github.com/owner/repo/pull/7` → IssueRef mit der PR-Nummer. nullopt bei allem anderen.
+std::optional<IssueRef> parse_pull_url(const std::string& url);
+/// Stand des Geldes für einen eingereichten Auftrag: „offen“ (PR wartet), „angenommen“ (zusammengeführt),
+/// „bezahlt“ (Algora meldet im Issue eine Auszahlung an `login`) oder „abgelehnt“ (ohne Zusammenführung geschlossen).
+std::string payment_stage(const json& pull, const json& issue_comments, const std::string& login);
+/// Text für „Wo ist mein Geld?“: Stand jedes eingereichten Auftrags und der nächste Schritt.
+std::string money_summary(const json& status);
+
 /// Hat schon jemand angekündigt, an dem Issue zu arbeiten (/attempt, /claim, „working on“)?
 bool someone_working(const json& comments);
 
@@ -81,10 +89,14 @@ class Autopilot {
   json start(long long seconds, std::shared_ptr<Provider> provider, std::string token, long long now);
   json stop();
   json status();
+  /// Fragt bei GitHub nach, ob eingereichte Pull Requests angenommen und bezahlt wurden (höchstens die 10 neuesten).
+  json check_payments(const std::string& token);
 
  private:
   struct Result {
     std::string title, url, reward, status, detail, pr;
+    /// Geld-Stand eingereichter Aufträge: offen, angenommen, bezahlt oder abgelehnt; leer = noch nicht geprüft.
+    std::string pay;
   };
   void run(std::stop_token stop, std::shared_ptr<Provider> provider, std::string token);
   void work_on(const PaidIssue& offer, const AskModel& ask, const std::string& token, std::stop_token stop);

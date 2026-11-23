@@ -1314,6 +1314,26 @@ Registry Registry::standard() {
                                    ctx.db.research_command("status", std::nullopt, now, web));
                }});
 
+  t.push_back({"money_status",
+               "Beantwortet „Wo ist mein Geld?“ und „Wie komme ich zu meinem Geld?“: prüft bei GitHub, ob eingereichte Aufträge "
+               "angenommen und von Algora bezahlt wurden, und nennt den nächsten Schritt bis zum Bankkonto.",
+               schema({}), false, [](const json&) { return std::string("Geld-Stand prüfen"); },
+               [](const json&, ToolCtx& ctx) {
+                 if (!ctx.autopilot) throw Error("Der Geld-Stand ist hier nicht verfügbar.");
+                 json status;
+                 std::string note;
+                 try {
+                   status = ctx.autopilot("check", std::nullopt);
+                 } catch (const std::exception& error) {
+                   status = ctx.autopilot("status", std::nullopt);
+                   note = std::string("\n(GitHub nicht abgefragt: ") + error.what() + ")";
+                 }
+                 auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                 bool web = ctx.permissions.is_object() && ctx.permissions.value("web", false);
+                 return with_panel(money_summary(status) + note, "earning_research", "Bezahlte Aufträge",
+                                   ctx.db.research_command("status", std::nullopt, now, web));
+               }});
+
   t.push_back({"autopilot_status",
                "Zeigt den Stand des Autopiloten mit den eingereichten Pull Requests oder stoppt ihn.",
                schema({{"action", {{"type", "string"}, {"enum", {"status", "stop"}}}}}, {"action"}),

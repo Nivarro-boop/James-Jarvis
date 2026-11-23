@@ -638,6 +638,11 @@ void App::check_api_key(const std::string& provider, const std::string& value) {
 json App::autopilot_command(const std::string& action, std::optional<long long> seconds) {
   if (action == "status") return autopilot_->status();
   if (action == "stop") return autopilot_->stop();
+  if (action == "check") {
+    auto token = secrets_->get("github_api_key");
+    if (!token) throw Error("Ohne GitHub-Schlüssel kann James den Stand nicht prüfen.");
+    return autopilot_->check_payments(*token);
+  }
   if (action != "start") throw Error("Unbekannte Autopilot-Aktion.");
   auto current = settings();
   auto permissions = current["tool_permissions"];

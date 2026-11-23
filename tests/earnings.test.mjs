@@ -80,7 +80,7 @@ test("autopilot status keeps only known fields", async () => {
     results: [{ title: "Typo", url: "https://github.com/a/b/issues/1", reward: "$50", status: "eingereicht", pr: "https://github.com/a/b/pull/2", extra: 1 }, null, "x"] });
   assert.equal(s.state, "running");
   assert.equal(s.results.length, 1);
-  assert.deepEqual(s.results[0], { title: "Typo", url: "https://github.com/a/b/issues/1", reward: "$50", status: "eingereicht", detail: "", pr: "https://github.com/a/b/pull/2" });
+  assert.deepEqual(s.results[0], { title: "Typo", url: "https://github.com/a/b/issues/1", reward: "$50", status: "eingereicht", detail: "", pr: "https://github.com/a/b/pull/2", pay: "" });
   assert.equal(normalizeAutopilot({ state: "hacked" }).state, "idle");
   assert.equal(normalizeAutopilot({ state: "finished", submitted: "3" }).submitted, 0);
 });
@@ -88,4 +88,13 @@ test("autopilot status keeps only known fields", async () => {
 test("autopilot phrases open the earning panel", async () => {
   const { earningIntent } = await import("../src/earnings.ts");
   assert.equal(earningIntent("Autopilot 2h"), "research");
+});
+
+test("money questions and payment steps", async () => {
+  const { moneyQuestion, payStep, normalizeAutopilot } = await import("../src/earnings.ts");
+  for (const q of ["Wo ist mein Geld?", "Wie komme ich zu meinem Geld", "wie komm ich an mein Geld", "Geld-Status", "Wann bekomme ich mein Geld?"])
+    assert.ok(moneyQuestion(q), q);
+  assert.ok(!moneyQuestion("Verdien Geld in 2h"));
+  assert.deepEqual(["", "offen", "angenommen", "bezahlt", "abgelehnt"].map(payStep), [0, 0, 1, 2, -1]);
+  assert.equal(normalizeAutopilot({ results: [{ status: "eingereicht", pay: "bezahlt" }] }).results[0].pay, "bezahlt");
 });

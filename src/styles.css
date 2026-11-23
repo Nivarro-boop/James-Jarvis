@@ -704,3 +704,17 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .reminder-alert.alert-learned small { color: #8fd8c4; }
 .reminder-alert.alert-learned strong { font-size: 13.5px; font-weight: 520; }
 .reminder-alert.alert-routine strong { font-size: 13.5px; font-weight: 520; }
+
+/* Geld-Weg: Checkliste bis zum Bankkonto und Stand je Auftrag */
+.money-help { border-top: 1px solid var(--line); padding-top: 10px; }
+.money-help summary { cursor: pointer; font-weight: 560; }
+.money-path { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.money-path li { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.money-path li > span:first-child svg { width: 16px; height: 16px; margin-top: 2px; }
+.money-path li.done { color: var(--text); }
+.money-path li.done > span:first-child { color: var(--ok); }
+.money-path small { color: var(--accent); }
+.pay-track { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11.5px; }
+.pay-track > span { padding: 2px 8px; border-radius: 99px; background: #ffffff0a; color: var(--muted); }
+.pay-track > span.reached { background: #8fd8c426; color: var(--ok); font-weight: 600; }
+.pay-track.rejected { color: #e0786f; }

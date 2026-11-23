@@ -1362,10 +1362,30 @@ static void test_autopilot() {
   CHECK(direct_call("Autopilot stoppen").second["action"] == "stop" && direct_call("Autopilot").second["action"] == "status");
   CHECK(direct_call("Was ist ein Autopilot im Flugzeug").first.empty());
 
+  auto registry = Registry::standard();
+  // Geld-Weg: Pull Request offen, angenommen, von Algora bezahlt oder abgelehnt.
+  auto pull = parse_pull_url("https://github.com/acme/web-app/pull/7");
+  CHECK(pull && pull->number == 7 && !parse_pull_url("https://github.com/acme/web-app/issues/7"));
+  CHECK(payment_stage({{"state", "open"}, {"merged", false}}, json::array(), "me") == "offen");
+  CHECK(payment_stage({{"state", "closed"}, {"merged", false}}, json::array(), "me") == "abgelehnt");
+  json bot = {{"user", {{"login", "algora-pbc[bot]"}}}, {"body", "🎉 @Me has been awarded $50! 🎉"}};
+  json other = {{"user", {{"login", "algora-pbc[bot]"}}}, {"body", "🎉 @someone has been awarded $50!"}};
+  json fake = {{"user", {{"login", "trickster"}}}, {"body", "@me has been awarded $50"}};
+  CHECK(payment_stage({{"state", "closed"}, {"merged", true}}, json::array({other, fake}), "me") == "angenommen");
+  CHECK(payment_stage({{"state", "closed"}, {"merged", true}}, json::array({bot}), "me") == "bezahlt");
+  CHECK(payment_stage({{"state", "closed"}, {"merged_at", "2026-11-20T10:00:00Z"}}, json::array({bot}), "me") == "bezahlt");
+  CHECK(money_summary(pilot.status()).starts_with("Noch ist kein Geld unterwegs"));
+  auto money = money_summary({{"results", {{{"status", "eingereicht"}, {"title", "Typo"}, {"reward", "$50"}, {"pay", "bezahlt"}},
+                                           {{"status", "eingereicht"}, {"title", "Bug"}, {"reward", "$150"}, {"pay", "offen"}},
+                                           {{"status", "übersprungen"}, {"title", "Groß"}}}}});
+  CHECK(money.starts_with("Eingereicht: 2. Bezahlt: 1, angenommen: 0, wartet: 1") && money.find("Typo ($50): bezahlt") != std::string::npos &&
+        money.find("algora.io unter Transaktionen") != std::string::npos);
+  CHECK(direct_call("Wo ist mein Geld?").first == "money_status" && direct_call("Hey James, wie komme ich zu meinem Geld").first == "money_status");
+  CHECK(tool_allowed(default_permissions(), "money_status") && registry.get("money_status") && !registry.get("money_status")->confirm);
+
   // Rechte: wie die Auszahlung an Business und Web gebunden.
   CHECK(tool_allowed(default_permissions(), "start_autopilot") && !tool_allowed({{"business", true}, {"web", false}}, "start_autopilot") &&
         !tool_allowed({{"business", false}, {"web", true}}, "autopilot_status"));
-  auto registry = Registry::standard();
   CHECK(registry.get("start_autopilot") && registry.get("start_autopilot")->confirm && !registry.get("autopilot_status")->confirm);
 
   // App: lokale KI ist zu schwach, ohne GitHub-Schlüssel kein Start.
@@ -1380,6 +1400,7 @@ static void test_autopilot() {
   }
   CHECK(app.invoke("get_bootstrap", json::object())["secrets"]["github"] == false);
   CHECK(throws([&] { app.invoke("manage_autopilot", {{"action", "fly"}}); }));
+  CHECK(throws([&] { app.invoke("manage_autopilot", {{"action", "check"}}); }));
 }
 
 static void test_agents() {

@@ -31,7 +31,19 @@ export function earningIntent(text: string): "research" | "payout" | null {
   return null;
 }
 /** Ein Ergebnis des Autopiloten: eingereicht, übersprungen oder fehlgeschlagen. */
-export interface AutopilotResult { title: string; url: string; reward: string; status: string; detail: string; pr: string }
+/** `pay`: Geld-Stand eingereichter Aufträge (offen, angenommen, bezahlt, abgelehnt); leer = noch nicht geprüft. */
+export interface AutopilotResult { title: string; url: string; reward: string; status: string; detail: string; pr: string; pay: string }
+
+/** Schritte vom Pull Request bis zum Geld; der Index zeigt, wie weit ein Auftrag ist (-1 = abgelehnt). */
+export const PAY_STEPS = ["Eingereicht", "Angenommen", "Bezahlt"] as const;
+export function payStep(pay: string): number {
+  return pay === "bezahlt" ? 2 : pay === "angenommen" ? 1 : pay === "abgelehnt" ? -1 : 0;
+}
+
+/** Sätze wie „Wo ist mein Geld?“ oder „Wie komme ich zu meinem Geld?“. */
+export function moneyQuestion(text: string): boolean {
+  return /(wo ist|zu|an) mein(em)? geld|geld.?status|wann bekomme ich (mein )?geld/i.test(text);
+}
 export interface AutopilotStatus {
   state: "idle" | "running" | "stopped" | "finished";
   started: number | null;
@@ -53,7 +65,7 @@ export function normalizeAutopilot(value: unknown): AutopilotStatus {
   const str = (x: unknown) => typeof x === "string" ? x : "";
   const results = Array.isArray(v.results) ? v.results.filter(r => r && typeof r === "object").map(r => {
     const o = r as Record<string, unknown>;
-    return { title: str(o.title), url: str(o.url), reward: str(o.reward), status: str(o.status), detail: str(o.detail), pr: str(o.pr) };
+    return { title: str(o.title), url: str(o.url), reward: str(o.reward), status: str(o.status), detail: str(o.detail), pr: str(o.pr), pay: str(o.pay) };
   }) : [];
   return { state, started: num(v.started), deadline: num(v.deadline), step: str(v.step), submitted: num(v.submitted) ?? 0,
     limit: num(v.limit) ?? 3, results, demo: v.demo === true };

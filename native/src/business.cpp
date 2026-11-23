@@ -337,6 +337,9 @@ std::shared_ptr<Provider> direct_command(const std::string& text) {
     return std::make_shared<Direct>("earning_research", json{{"action", "status"}});
   if (normalized == "stoppe die auftragssuche" || normalized == "auftragssuche stoppen" || normalized == "beende die auftragssuche")
     return std::make_shared<Direct>("earning_research", json{{"action", "stop"}});
+  if (normalized == "wo ist mein geld" || normalized == "wie komme ich zu meinem geld" || normalized == "geld status" ||
+      normalized == "geldstatus" || normalized == "wie komme ich an mein geld" || normalized == "wann bekomme ich mein geld")
+    return std::make_shared<Direct>("money_status", json::object());
   if (normalized == "wie kann ich mein geld auszahlen" || normalized == "zahl mein geld aus" || normalized == "zahle mein geld aus")
     return std::make_shared<Direct>("payout_options", json::object());
   // „Autopilot 2h“, „Starte den Autopilot für 20 Minuten“: Start mit Freigabe, sonst Stand oder Stopp.

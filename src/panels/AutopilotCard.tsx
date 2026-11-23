@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { Bot } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Bot, Check, Circle } from "lucide-react";
 import { getBackend } from "../backend";
-import { durationText, normalizeAutopilot } from "../earnings";
+import { durationText, normalizeAutopilot, PAY_STEPS, payStep } from "../earnings";
 import { verifyAndSaveKey } from "../setupLogic";
 import { useStore } from "../store";
 import { PanelLink } from "./PanelLink";
@@ -10,6 +10,25 @@ const QUICK: [string, number][] = [["20 Min.", 1200], ["1 Std.", 3600], ["2 Std.
 /** Klassischer Schlüssel mit genau dem Recht, das der Autopilot braucht: öffentliche Projekte forken und Pull Requests öffnen. */
 const TOKEN_PAGE = "https://github.com/settings/tokens/new?scopes=public_repo&description=James%20Autopilot";
 const BADGE: Record<string, string> = { eingereicht: "Eingereicht", übersprungen: "Übersprungen", fehlgeschlagen: "Fehler" };
+const ALGORA = "https://algora.io/user/transactions";
+
+/** Der ganze Weg bis aufs Bankkonto; erledigte Schritte sind abgehakt, soweit James sie sehen kann. */
+function MoneyPath({ model, github, sent, accepted, paid }: { model: boolean; github: boolean; sent: boolean; accepted: boolean; paid: boolean }) {
+  const steps: [boolean | null, string, ReactNode][] = [
+    [model, "Starke KI wählen: ChatGPT oder API-Schlüssel (Einstellungen).", null],
+    [github, "GitHub-Schlüssel speichern (oben, einmalig).", null],
+    [null, "Auf algora.io mit GitHub anmelden und die Auszahlung aufs Bankkonto einrichten (über Stripe). Das kann nur du.", <PanelLink key="a" href="https://algora.io">algora.io öffnen ↗</PanelLink>],
+    [sent, "Autopilot laufen lassen: „Autopilot 2h“.", null],
+    [accepted, "Ein Projekt nimmt deinen Pull Request an. Das dauert oft Tage.", null],
+    [paid, "Algora zahlt die Prämie. Dort überweist du sie auf dein Bankkonto.", <PanelLink key="t" href={ALGORA}>Algora-Transaktionen ↗</PanelLink>],
+  ];
+  return <ol className="money-path">
+    {steps.map(([done, text, link], i) => <li key={i} className={done ? "done" : ""}>
+      <span aria-hidden="true">{done ? <Check /> : <Circle />}</span>
+      <span>{text}{link && <> {link}</>}{done === null && <small> · Selbst prüfen</small>}</span>
+    </li>)}
+  </ol>;
+}
 
 /** Autopilot: James sucht, löst und reicht allein ein, während der Nutzer weg ist. */
 export function AutopilotCard() {
@@ -53,6 +72,9 @@ export function AutopilotCard() {
   const needsKey = !demo && !hasKey;
   const left = running && status.deadline !== null ? Math.max(0, status.deadline - now) : 0;
   const results = status.results.slice(0, 6);
+  const sent = status.results.filter(r => r.status === "eingereicht");
+  const accepted = sent.some(r => payStep(r.pay) >= 1);
+  const paid = sent.some(r => payStep(r.pay) >= 2);
 
   return <section className="autopilot" aria-label="Autopilot">
     <div className="autopilot-head">
@@ -85,12 +107,33 @@ export function AutopilotCard() {
       <p className="panel-note">Reicht unter deinem GitHub-Namen ein, höchstens {status.limit} pro Lauf, mit Hinweis auf KI-Hilfe. Fremder Code läuft nie auf deinem PC.</p>
     </>}
     {demo && <p className="panel-note">Browservorschau: zeigt nur den Ablauf und reicht nichts ein.</p>}
+    <details className="money-help" open={sent.length === 0}>
+      <summary>So kommst du zu deinem Geld</summary>
+      <MoneyPath model={demo || !needsModel} github={demo || hasKey} sent={sent.length > 0} accepted={accepted} paid={paid} />
+    </details>
+    {sent.length > 0 && <div className="setting-actions">
+      <button type="button" disabled={working} onClick={() => void act(async () => {
+        const next = await (await getBackend()).autopilot("check");
+        useStore.setState({ autopilot: normalizeAutopilot(next) });
+      })}>Geld-Stand prüfen</button>
+      {paid && <PanelLink href={ALGORA}>Geld bei Algora abholen ↗</PanelLink>}
+    </div>}
     {error && <p role="alert">{error}</p>}
     {results.length > 0 && <ul className="autopilot-results">{results.map((r, i) => <li key={`${r.url}-${i}`} className={`result-${r.status === "eingereicht" ? "ok" : r.status === "fehlgeschlagen" ? "bad" : "skip"}`}>
       <span className="autopilot-badge">{BADGE[r.status] ?? r.status}</span>
       <span className="autopilot-title">{r.reward && <strong>{r.reward}</strong>} {r.title}</span>
       {r.pr ? <PanelLink href={r.pr}>Pull Request ansehen ↗</PanelLink> : r.url ? <PanelLink href={r.url}>Auftrag ansehen ↗</PanelLink> : null}
+      {r.status === "eingereicht" && <PayTrack pay={r.pay} />}
       {r.detail && <small>{r.detail}</small>}
     </li>)}</ul>}
   </section>;
+}
+
+/** Eingereicht → Angenommen → Bezahlt, mit dem erreichten Schritt hervorgehoben. */
+function PayTrack({ pay }: { pay: string }) {
+  const step = payStep(pay);
+  if (step < 0) return <span className="pay-track rejected">Abgelehnt: kein Geld für diesen Auftrag.</span>;
+  return <span className="pay-track" aria-label={`Geld-Stand: ${PAY_STEPS[step]}`}>
+    {PAY_STEPS.map((label, i) => <span key={label} className={i <= step ? "reached" : ""}>{label}</span>)}
+  </span>;
 }
