@@ -42,19 +42,19 @@ Voreingestellt ist **Martin · lokal, natürlich**. James lädt die Stimme beim 
 
 ## Bezahlte Aufträge finden
 
-Sag **„Hol in 2h so viel Geld wie möglich ran.“** James sucht sofort und anschließend alle 15 Minuten nach offenen GitHub-Aufträgen mit ausgeschriebener Prämie. Unter **Bezahlte Aufträge** sind zwei Stunden voreingestellt. Dort kannst du die Dauer auch ändern. Die Desktop-App braucht dafür Internetzugriff und die aktivierten Werkzeuge **Business** und **Web & Wetter**. Sie kann während der Suche im Infobereich bleiben.
+So geht's in drei Schritten:
 
-Mit **„Status der Auftragssuche“** siehst du die bisherigen Ergebnisse. Der Zwei-Stunden-Befehl sowie die Status- und Stoppbefehle in dieser Anleitung werden direkt verarbeitet, ohne das Sprachmodell für die Antwort aufzurufen. **„Stoppe die Auftragssuche“** beendet den Lauf vorzeitig. Ein Neustart von James übernimmt die ursprüngliche Endzeit. Über **Anfrage entwerfen** kannst du mit einem verbundenen KI-Modell eine Ausschreibung lesen und einen Text im Chat vorbereiten. Ob und wann du die Prämie erhältst, hängt von Annahme, Lieferung und Bezahlung ab.
+1. **Auftrag aussuchen.** Sag **„Mach so viel Geld wie möglich in 20 min“** oder **„… in 2h“**. Du kannst auch im Fenster **Bezahlte Aufträge** auf **20 Min.**, **1 Std.** oder **2 Std.** klicken. James sucht offene GitHub-Aufträge mit Prämie, sofort und dann alle 15 Minuten. Jeder Treffer zeigt groß die Prämie.
+2. **Mit James erledigen.** Klicke bei einem Treffer auf **Loslegen**. James erklärt in einfachen Worten, was zu tun ist und wie bezahlt wird, macht einen ersten Entwurf und sagt dir den nächsten Schritt. Die Arbeit einreichen musst du selbst. Gezahlt wird, wenn der Auftraggeber sie annimmt.
+3. **Geld abholen.** Siehe unten.
 
-Für eigene Angebote kannst du etwa sagen **„Ich habe zwei Stunden. Layout bringt 100 Euro für 90 Minuten bei 10 Euro Kosten. Korrekturlesen bringt 60 Euro für 45 Minuten ohne Kosten. Welche Aufträge passen zusammen?“** James vergleicht bis zu 16 unabhängige Angebote in derselben Währung und zeigt die Auswahl mit dem höchsten möglichen Überschuss vor Steuern.
+Die Desktop-App braucht Internet und die Werkzeuge **Business** und **Web & Wetter**. **„Stoppe die Auftragssuche“** beendet die Suche. Ein Neustart behält die Endzeit.
 
-Unter **Aufträge vergleichen** kannst du die Ausschreibung auch direkt auswählen oder einen eigenen Auftrag hinzufügen. Prüfe die angebotene Währung und gib Vergütung, Kosten und Aufwand an. Während der Suche rechnet James mit der verbleibenden Zeit. Der Vergleich läuft lokal und funktioniert in der Desktop-App auch ohne KI-Konto. Mit einem verbundenen Modell kannst du über **Arbeitsentwurf erstellen** einen ersten Entwurf für einen Treffer ausarbeiten. Einreichen und Abnahme erfolgen mit dem Auftraggeber.
-
-James speichert deine Eingaben im Auftragsvergleich automatisch auf diesem Gerät, auch wenn noch Beträge fehlen. Sag nach einem Neustart „Zeig die bezahlten Aufträge“ und öffne **Aufträge vergleichen**. Sobald du eine weitere Recherche startest, findest du frühere Eingaben unter **Gespeicherte Vergleiche**. Der Link zur ursprünglichen Ausschreibung bleibt dort erhalten.
+Für eigene Angebote sag zum Beispiel **„Ich habe zwei Stunden. Layout bringt 100 Euro für 90 Minuten. Korrekturlesen bringt 60 Euro für 45 Minuten. Was passt?“** Das Formular dafür steht unter **Für Profis: Aufträge durchrechnen** und speichert deine Eingaben auf diesem Gerät.
 
 ## Geld auszahlen
 
-Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld auszahlen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.
+Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.
 
 - **Algora-Prämie**. Öffne deine Transaktionen, prüfe die Gutschrift und richte bei Bedarf dein Auszahlungskonto ein. [Algora-Transaktionen](https://algora.io/user/transactions)
 - **PayPal-Guthaben**. Öffne die Wallet und wähle „Geld abbuchen“. Prüfe Betrag und Zielkonto bei PayPal. [PayPal-Anleitung](https://www.paypal.com/at/cshelp/article/wie-kann-ich-von-meinem-paypal-konto-geld-abbuchen-help394)

@@ -193,6 +193,10 @@ function mockBackend(): Backend {
   const confirms = new Map<string, (approved: boolean) => void>();
   let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "martin", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: false, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
   let secrets: Record<string, boolean> = {};
+  const DEMO_HITS = [
+    { title: "Beispiel: Tippfehler in einer Anleitung korrigieren", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$50" },
+    { title: "Beispiel: Kleinen Fehler in einer Web-App beheben", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$150" },
+  ];
   let researchStatus: ResearchStatus = {
     state: "idle", started: null, deadline: null, checked: null, hits: [], legacy_report: "", issue: "", demo: true,
   };
@@ -203,7 +207,8 @@ function mockBackend(): Backend {
     if (action === "start") {
       if (settings.tool_permissions?.web === false) throw new Error("Aktiviere die Websuche in den Einstellungen.");
       if (!duration || !Number.isSafeInteger(duration) || duration < 1) throw new Error("Bitte eine positive Laufzeit angeben.");
-      if (researchStatus.state !== "running") researchStatus = { ...researchStatus, state: "running", started: now, deadline: now + duration };
+      // Die Vorschau zeigt erfundene, klar markierte Beispiele; die echte Suche fragt GitHub ab.
+      if (researchStatus.state !== "running") researchStatus = { ...researchStatus, state: "running", started: now, deadline: now + duration, checked: now, hits: DEMO_HITS };
     }
     if (action === "stop" && researchStatus.state === "running") researchStatus.state = "stopped";
     return { ...researchStatus, state: researchStatus.state === "running" && settings.tool_permissions?.web === false ? "paused" : researchStatus.state };
