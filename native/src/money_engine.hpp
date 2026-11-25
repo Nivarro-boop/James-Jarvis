@@ -62,6 +62,8 @@ class MoneyEngine {
   json run_cycle(const EngineAI& ai, long long now, const std::atomic<bool>* cancel);
   /// Freigabe beantworten. Bei „Ja“ zum Veröffentlichen wird das Produkt „freigegeben“; hochladen muss der Mensch.
   json decide(long long approval, bool yes, long long now);
+  /// Produkt, auf das sich eine Freigabe bezieht; 0, wenn es keine solche Freigabe gibt.
+  long long approval_product(long long approval);
   /// Der Mensch hat das Produkt veröffentlicht (Adresse der Verkaufsseite).
   json mark_published(long long product, const std::string& url, long long now);
   /// Echte Buchungen, vom Menschen eingetragen.

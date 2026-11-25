@@ -107,7 +107,8 @@ class App {
   std::atomic<bool> engine_cancel_{false};
   /// Ein Zyklus ist gestartet und sein Thread noch nicht fertig.
   std::atomic<bool> engine_busy_{false};
-  long long last_gumroad_sync_ = 0;
+  /// Routine-Thread und Befehle schreiben beide; daher atomar.
+  std::atomic<long long> last_gumroad_sync_{0};
   /// Legt nach einer Freigabe den Gumroad-Entwurf an (wenn verbunden); Fehler landen im Protokoll.
   void gumroad_draft(long long product);
   json engine_command(const json& args);

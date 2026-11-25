@@ -1368,6 +1368,8 @@ static void test_money_engine() {
   // Ohne Freigabe nicht veröffentlichen; nach dem Ja nur mit https-Adresse.
   CHECK(throws([&] { engine.mark_published(product_id, "https://etsy.com/listing/1", now); }));
   auto approval = st["approvals"][0]["id"].get<long long>();
+  // Die Freigabe kennt ihr Produkt; ein Produkt selbst ist keine Freigabe.
+  CHECK(engine.approval_product(approval) == product_id && engine.approval_product(product_id) == 0 && engine.approval_product(999999) == 0);
   st = engine.decide(approval, true, now + 200);
   CHECK(st["pipeline"]["approvals_open"] == 0 && st["products"][0]["status"] == "freigegeben" && throws([&] { engine.decide(approval, true, now); }));
   CHECK(throws([&] { engine.mark_published(product_id, "etsy.com", now); }));

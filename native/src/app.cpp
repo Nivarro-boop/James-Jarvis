@@ -765,11 +765,12 @@ json App::engine_command(const json& args) {
   auto current = settings();
   if (!current["tool_permissions"].value("business", false)) throw Error("Aktiviere Business in den Einstellungen.");
   if (action == "approve" || action == "reject") {
+    // Nur das Produkt dieser Freigabe; ältere, schon von Hand hochgeladene Produkte nicht erneut zu Gumroad schicken.
+    auto approval = engine_->approval_product(id);
     auto snapshot = engine_->decide(id, action == "approve", now);
     if (action == "approve") {
-      // Das Produkt zur Freigabe; nur bei Gumroad und vorhandenem Schlüssel legt James den Entwurf an.
-      for (const auto& p : snapshot["products"])
-        if (p["status"] == "freigegeben") gumroad_draft(p["id"].get<long long>());
+      // Nur bei Gumroad und vorhandenem Schlüssel legt James den Entwurf an.
+      if (approval > 0) gumroad_draft(approval);
       return engine_->status();
     }
     return snapshot;
@@ -796,7 +797,8 @@ json App::engine_command(const json& args) {
   if (current["provider"] == "mock") throw Error("Die Money Engine braucht eine echte KI; die Demo kann sie nicht ausführen.");
   if (action == "support") {
     auto chars = std::make_shared<std::atomic<long long>>(0);
-    engine_cancel_ = false;
+    // Ein laufender Zyklus, den der Mensch gerade stoppt, soll nicht durch die Kundenantwort weiterlaufen.
+    if (!engine_busy_) engine_cancel_ = false;
     return {{"reply", engine_->support_reply(engine_ai(current, chars), id, args.value("question", ""))}};
   }
   if (action != "run") throw Error("Unbekannte Aktion der Money Engine.");

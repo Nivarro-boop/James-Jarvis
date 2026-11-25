@@ -49,7 +49,12 @@ struct RunningGuard {
   MoneyEngine& engine;
   bool done = false;
   ~RunningGuard() {
-    if (!done) engine.set_running(false);
+    if (done) return;
+    // Läuft beim Abbau nach einer Ausnahme; eine weitere Ausnahme hier (Datenbank belegt) würde das Programm beenden.
+    try {
+      engine.set_running(false);
+    } catch (...) {
+    }
   }
 };
 
@@ -526,6 +531,12 @@ json MoneyEngine::decide(long long approval, bool yes, long long now) {
   auto snapshot = status();
   hooks_.changed(snapshot);
   return snapshot;
+}
+
+long long MoneyEngine::approval_product(long long approval) {
+  auto item = db_.engine_get(approval);
+  if (!item || (*item)["kind"] != "approval") return 0;
+  return (*item)["data"].value("product", 0LL);
 }
 
 std::optional<json> MoneyEngine::gumroad_job(long long product) {
