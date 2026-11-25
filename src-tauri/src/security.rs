@@ -52,7 +52,7 @@ impl ToolPermissions {
         match tool {
             // Rechnen und Anzeigen ohne Daten des Nutzers.
             "clock" | "calc" | "quiz" | "study_timer" | "unit_convert" | "date_calc"
-            | "random_pick" | "set_timer" => true,
+            | "random_pick" | "set_timer" | "delegate_tasks" => true,
             "currency_convert" | "news_headlines" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" => self.web,

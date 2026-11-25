@@ -2,6 +2,7 @@
 //! Jedes Tool hat Name, Beschreibung, JSON-Schema, Risikostufe und eine run-Funktion.
 
 pub mod basic;
+pub mod delegate;
 pub mod earnings;
 pub mod everyday;
 pub mod extended;
@@ -155,6 +156,7 @@ impl Registry {
             Arc::new(skills::ListSkills),
             Arc::new(skills::ForgetSkill),
             Arc::new(skills::SearchConversations),
+            Arc::new(delegate::DelegateTasks),
         ]);
         Self {
             tools,
