@@ -50,7 +50,10 @@ impl Default for ToolPermissions {
 impl ToolPermissions {
     pub fn allows(&self, tool: &str) -> bool {
         match tool {
-            "clock" | "calc" => true,
+            // Rechnen und Anzeigen ohne Daten des Nutzers.
+            "clock" | "calc" | "quiz" | "study_timer" | "unit_convert" | "date_calc"
+            | "random_pick" | "set_timer" => true,
+            "currency_convert" | "news_headlines" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" => self.web,
             "system_info" | "open_app" => self.pc,
@@ -140,6 +143,23 @@ fn validate_object(args: &Value, schema: &Value) -> Result<()> {
                 }
                 for item in items {
                     validate_object(item, &rule["items"])?;
+                }
+                true
+            }
+            Some("array") if rule["items"]["type"] == "string" => {
+                let items = value
+                    .as_array()
+                    .filter(|items| {
+                        rule["maxItems"]
+                            .as_u64()
+                            .is_some_and(|limit| items.len() as u64 <= limit)
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("Ungültige Liste für {key}."))?;
+                if !items.iter().all(|item| {
+                    item.as_str()
+                        .is_some_and(|s| s.len() <= 4000 && !s.contains('\0'))
+                }) {
+                    bail!("Ungültiger Eintrag in {key}.");
                 }
                 true
             }

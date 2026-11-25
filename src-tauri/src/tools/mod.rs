@@ -3,6 +3,7 @@
 
 pub mod basic;
 pub mod earnings;
+pub mod everyday;
 pub mod extended;
 pub mod google_more;
 pub mod google_tools;
@@ -120,6 +121,14 @@ impl Registry {
             Arc::new(google_tools::CalendarEvents),
             Arc::new(google_tools::SendMail),
             Arc::new(google_tools::CreateEvent),
+            Arc::new(everyday::UnitConvert),
+            Arc::new(everyday::DateCalc),
+            Arc::new(everyday::RandomPick),
+            Arc::new(everyday::SetTimer),
+            Arc::new(everyday::StudyTimer),
+            Arc::new(everyday::Quiz),
+            Arc::new(everyday::CurrencyConvert),
+            Arc::new(everyday::NewsHeadlines),
         ];
         Self {
             tools,
