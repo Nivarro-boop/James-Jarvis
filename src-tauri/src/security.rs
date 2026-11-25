@@ -64,7 +64,8 @@ impl ToolPermissions {
             "run_powershell" => self.pc && self.shell,
             "music_search" | "media_control" => self.music,
             "add_note" | "list_notes" | "add_task_list" | "add_task" | "list_tasks"
-            | "complete_task" => self.notes,
+            | "complete_task" | "set_reminder" | "list_reminders" | "cancel_reminder"
+            | "add_routine" | "list_routines" | "delete_routine" => self.notes,
             "earning_research" | "plan_paid_work" => self.business,
             "payout_options" => self.business && self.web,
             "add_income" | "list_income" => self.business,

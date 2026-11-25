@@ -442,6 +442,15 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Lehnt jede Freigabe ab: Routinen laufen ohne den Nutzer und führen nichts Riskantes aus.
+pub struct DenyAll;
+#[async_trait]
+impl Confirmer for DenyAll {
+    async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {
+        false
+    }
+}
+
 /// Lässt riskante Tools immer zu (für Tests).
 pub struct AllowAll;
 #[async_trait]

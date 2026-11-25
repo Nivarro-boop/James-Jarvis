@@ -9,6 +9,7 @@ pub mod google_more;
 pub mod google_tools;
 pub mod memory;
 pub mod paid_work;
+pub mod schedule;
 pub mod system;
 pub mod weather;
 pub mod web;
@@ -136,6 +137,14 @@ impl Registry {
         ];
         let mut tools = tools;
         tools.extend(system::all());
+        tools.extend([
+            Arc::new(schedule::SetReminder) as Arc<dyn Tool>,
+            Arc::new(schedule::ListReminders),
+            Arc::new(schedule::CancelReminder),
+            Arc::new(schedule::AddRoutine),
+            Arc::new(schedule::ListRoutines),
+            Arc::new(schedule::DeleteRoutine),
+        ]);
         Self {
             tools,
             connectors: None,

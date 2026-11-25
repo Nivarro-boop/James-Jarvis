@@ -79,6 +79,19 @@ pub enum UiEvent {
         message: String,
     },
     SettingsChanged,
+    /// Eine fällige Erinnerung; late = James war zum Zeitpunkt nicht offen.
+    Reminder {
+        id: i64,
+        text: String,
+        due: i64,
+        late: bool,
+    },
+    /// Ergebnis einer Routine, die im Hintergrund lief.
+    Routine {
+        id: i64,
+        prompt: String,
+        text: String,
+    },
 }
 
 pub type Emitter = Arc<dyn Fn(UiEvent) + Send + Sync>;

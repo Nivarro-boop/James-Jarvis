@@ -1073,6 +1073,167 @@ fn open_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn window_toggle_maximize(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = if w.is_maximized().unwrap_or(false) {
+            w.unmaximize()
+        } else {
+            w.maximize()
+        };
+    }
+}
+
+#[tauri::command]
+fn list_reminders(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
+    state.db.list_reminders().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_reminder(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    state.db.cancel_reminder(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_routine(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    if !state
+        .settings
+        .lock()
+        .unwrap()
+        .tool_permissions
+        .allows("list_routines")
+    {
+        return Err("Aktiviere „Notizen & Aufgaben“ in den Einstellungen.".into());
+    }
+    state.db.delete_routine(id).map_err(|e| e.to_string())
+}
+
+/// Alles, was eine Routine im Hintergrund braucht.
+#[derive(Clone)]
+struct RoutineEnv {
+    app: AppHandle,
+    db: Arc<Db>,
+    settings: Arc<Mutex<Settings>>,
+    secrets: Arc<Secrets>,
+    http: reqwest::Client,
+    chatgpt_lock: Arc<tokio::sync::Mutex<()>>,
+    registry: Arc<tools::Registry>,
+}
+
+/// Prüft alle 5 Sekunden fällige Erinnerungen und alle 20 Sekunden fällige Routinen.
+fn start_schedule_worker(env: RoutineEnv) {
+    use tools::schedule::{local_stamp, unix_now};
+    tauri::async_runtime::spawn(async move {
+        let emit = emitter(&env.app);
+        let mut routines_checked: Option<std::time::Instant> = None;
+        loop {
+            let now = unix_now();
+            for (id, text, due) in env.db.take_due_reminders(now).unwrap_or_default() {
+                // Wer James länger nicht offen hatte, erfährt, dass die Erinnerung verspätet kommt.
+                let late = now - due > 120;
+                emit(UiEvent::Reminder {
+                    id,
+                    text: text.clone(),
+                    due,
+                    late,
+                });
+                let title = if late {
+                    format!("Verpasste Erinnerung ({})", local_stamp(due))
+                } else {
+                    "Erinnerung".to_string()
+                };
+                desktop::notify(&env.app, &title, &text);
+            }
+            if routines_checked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(20))
+            {
+                routines_checked = Some(std::time::Instant::now());
+                for (id, prompt, at, days) in env.db.due_routines(now).unwrap_or_default() {
+                    run_routine(&env, &emit, id, prompt, at, days).await;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+}
+
+/// Führt eine Routine mit eigenem, leerem Verlauf aus. Aktionen mit Freigabe werden immer abgelehnt.
+async fn run_routine(
+    env: &RoutineEnv,
+    emit: &Emitter,
+    id: i64,
+    prompt: String,
+    at: String,
+    days: i64,
+) {
+    use tools::schedule::{next_routine_run, unix_now};
+    let Ok(next) = next_routine_run(&at, days, unix_now() + 30) else {
+        let _ = env.db.delete_routine(id);
+        return;
+    };
+    let settings = env.settings.lock().unwrap().clone();
+    let result = async {
+        if settings.provider == "mock" {
+            anyhow::bail!("Routinen brauchen eine echte KI; die Demo kann sie nicht ausführen.");
+        }
+        let provider = pick_provider(&settings, &env.secrets, &env.http, &env.chatgpt_lock)?;
+        let mut system = agent_system_prompt(&settings);
+        if settings.tool_permissions.memory {
+            system.push_str(&memory::prompt_block(&env.db.list_memory().unwrap_or_default()));
+        }
+        system.push_str(
+            "\n\nDies ist eine geplante Routine des Nutzers; er ist gerade nicht im Gespräch. Erledige den Auftrag ohne \
+             Rückfragen und antworte kurz. Aktionen, die eine Freigabe brauchen, führst du nicht aus, sondern nennst sie.",
+        );
+        let google_connected = env.secrets.has("google_session");
+        let mut permissions = settings.tool_permissions.clone();
+        permissions.google_read &= google_connected;
+        permissions.google_write &= google_connected;
+        let ctx = tools::ToolCtx {
+            db: env.db.clone(),
+            http: env.http.clone(),
+            city: settings.city.clone(),
+            permissions,
+            provider_name: settings.provider.clone(),
+            secrets: env.secrets.clone(),
+        };
+        let quiet: Emitter = Arc::new(|_| {});
+        let mut local = vec![Msg::user(prompt.clone())];
+        agent::run_turn(
+            provider.as_ref(),
+            env.registry.as_ref(),
+            &ctx,
+            &quiet,
+            &agent::DenyAll,
+            &system,
+            &mut local,
+            0,
+        )
+        .await?;
+        let text = local
+            .last()
+            .filter(|m| m.role == "assistant")
+            .map(|m| m.content.trim().to_string())
+            .unwrap_or_default();
+        Ok(if text.is_empty() {
+            "Keine Antwort.".to_string()
+        } else {
+            text
+        })
+    }
+    .await
+    .unwrap_or_else(|error: anyhow::Error| format!("Fehler: {error}"));
+    let stored: String = result.chars().take(4000).collect();
+    let _ = env.db.routine_done(id, unix_now(), next, &stored);
+    emit(UiEvent::Routine {
+        id,
+        prompt: prompt.clone(),
+        text: result.clone(),
+    });
+    let title: String = prompt.chars().take(40).collect();
+    let body: String = result.chars().take(200).collect();
+    desktop::notify(&env.app, &format!("Routine: {title}"), &body);
+}
+
+#[tauri::command]
 fn window_minimize(app: AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.minimize();
@@ -1139,6 +1300,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let state = AppState::new(&app.handle().clone())?;
@@ -1148,6 +1310,15 @@ pub fn run() {
                 state.settings.clone(),
                 state.http.clone(),
             );
+            start_schedule_worker(RoutineEnv {
+                app: app.handle().clone(),
+                db: state.db.clone(),
+                settings: state.settings.clone(),
+                secrets: state.secrets.clone(),
+                http: state.http.clone(),
+                chatgpt_lock: state.chatgpt_lock.clone(),
+                registry: state.registry.clone(),
+            });
             let connectors = state.settings.lock().unwrap().connectors.clone();
             if !connectors.is_empty() {
                 spawn_connector_refresh(&state, connectors);
@@ -1191,6 +1362,10 @@ pub fn run() {
             clear_history,
             open_url,
             window_minimize,
+            window_toggle_maximize,
+            list_reminders,
+            cancel_reminder,
+            delete_routine,
             window_hide,
             window_close,
         ])

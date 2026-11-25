@@ -92,3 +92,9 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+/// Windows-Benachrichtigung, auch wenn das Fenster verborgen ist (Erinnerungen, Routinen).
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
