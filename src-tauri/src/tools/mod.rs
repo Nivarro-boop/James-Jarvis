@@ -5,6 +5,7 @@ pub mod basic;
 pub mod earnings;
 pub mod everyday;
 pub mod extended;
+pub mod flashcards;
 pub mod google_more;
 pub mod google_tools;
 pub mod memory;
@@ -144,6 +145,10 @@ impl Registry {
             Arc::new(schedule::AddRoutine),
             Arc::new(schedule::ListRoutines),
             Arc::new(schedule::DeleteRoutine),
+            Arc::new(flashcards::FlashcardsAdd),
+            Arc::new(flashcards::FlashcardsReview),
+            Arc::new(flashcards::FlashcardsGrade),
+            Arc::new(flashcards::FlashcardsDeleteDeck),
         ]);
         Self {
             tools,

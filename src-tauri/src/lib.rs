@@ -1083,6 +1083,56 @@ fn window_toggle_maximize(app: AppHandle) {
     }
 }
 
+/// Das Lernkarten-Panel fragt direkt ab, ohne Modell; dieselben Rechte wie die Werkzeuge.
+fn flashcards_allowed(state: &AppState) -> Result<(), String> {
+    if state
+        .settings
+        .lock()
+        .unwrap()
+        .tool_permissions
+        .allows("flashcards_review")
+    {
+        Ok(())
+    } else {
+        Err("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.".into())
+    }
+}
+
+#[tauri::command]
+fn flashcards_session(
+    state: State<'_, AppState>,
+    deck: Option<String>,
+) -> Result<serde_json::Value, String> {
+    flashcards_allowed(&state)?;
+    let deck = deck
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    state
+        .db
+        .flashcard_session(&deck, db::cards::today_number())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn flashcards_grade(
+    state: State<'_, AppState>,
+    id: i64,
+    grade: String,
+) -> Result<serde_json::Value, String> {
+    flashcards_allowed(&state)?;
+    let grade = db::cards::Grade::parse(&grade).ok_or("Unbekannte Bewertung.")?;
+    let today = db::cards::today_number();
+    let card = state
+        .db
+        .grade_card(id, grade, today)
+        .map_err(|e| e.to_string())?
+        .ok_or("Lernkarte nicht gefunden.")?;
+    let stats = state.db.study_stats(today).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "card": card, "stats": stats }))
+}
+
 #[tauri::command]
 fn list_reminders(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
     state.db.list_reminders().map_err(|e| e.to_string())
@@ -1281,7 +1331,7 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Bildschirm („Was steht da?“, „Was ist das für ein Fehler?“), nutze look_at_screen. Was kein eigenes Werkzeug kann, erledigt \
          run_powershell, falls erlaubt: erst lesen, dann ändern, nie ohne klaren Wunsch löschen. \
          Wenn der Nutzer lernen will, erkläre Schritt für Schritt mit einem Beispiel und prüfe das Verständnis mit einer kurzen Rückfrage, \
-         statt nur die Lösung zu nennen. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
+         statt nur die Lösung zu nennen. Lernkarten legst du mit flashcards_add an (eine Sache pro Karte), abgefragt wird mit flashcards_review und flashcards_grade. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
          Sollst du bezahlte Arbeit finden, starte earning_research für die genannte Dauer, in Sekunden umgerechnet. Bei fehlender Dauer frage nach. Für Status und Stopp nutze dieselbe Funktion. \
          Gibt der Nutzer konkrete bezahlte Aufträge zum Vergleich an, verwende plan_paid_work mit dem verfügbaren Zeitbudget. Beachte Fähigkeiten, Kosten, Aufwand und Bedingungen. Erfinde keine Aufträge, Beträge oder Arbeitszeiten. \
          Wenn Treffer vorliegen, nenne eine passende Option mit Quellenlink und dem nächsten Schritt. Erstelle einen Entwurf, wenn der Nutzer danach fragt. Eine ausgeschriebene Prämie wird erst nach Annahme, Lieferung und Bezahlung zur Einnahme. Erfasse nur vom Nutzer bestätigte Einnahmen. \
@@ -1365,6 +1415,8 @@ pub fn run() {
             window_toggle_maximize,
             list_reminders,
             cancel_reminder,
+            flashcards_session,
+            flashcards_grade,
             delete_routine,
             window_hide,
             window_close,

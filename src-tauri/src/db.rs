@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Mutex};
 
+pub mod cards;
 pub mod research;
 pub mod schedule;
 
@@ -22,6 +23,9 @@ CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, conversation_id INT
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
 CREATE TABLE IF NOT EXISTS earning_run (id INTEGER PRIMARY KEY CHECK(id=1), started INTEGER NOT NULL, deadline INTEGER NOT NULL, stopped INTEGER NOT NULL DEFAULT 0, checked INTEGER NOT NULL DEFAULT 0, report TEXT NOT NULL DEFAULT '', issue TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS income (id INTEGER PRIMARY KEY, amount REAL NOT NULL, source TEXT NOT NULL, date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS cards (id INTEGER PRIMARY KEY, deck TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0, reps INTEGER NOT NULL DEFAULT 0, lapses INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, created TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cards_by_due ON cards (due, id);
+CREATE TABLE IF NOT EXISTS study_days (day INTEGER PRIMARY KEY, reviews INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, text TEXT NOT NULL, due INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS reminders_open ON reminders (fired, due);
 CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, prompt TEXT NOT NULL, at TEXT NOT NULL, days INTEGER NOT NULL, next_run INTEGER NOT NULL, last_run INTEGER NOT NULL DEFAULT 0, last_result TEXT NOT NULL DEFAULT '', created TEXT NOT NULL);
