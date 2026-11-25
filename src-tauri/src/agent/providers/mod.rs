@@ -26,6 +26,10 @@ pub struct Msg {
     /// Provider-specific response parts, including Gemini thought signatures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_data: Option<Value>,
+    /// Bild zu einem Werkzeugergebnis (JPEG, Base64), etwa ein Bildschirmfoto. Nur in der laufenden
+    /// Antwortrunde; `compact_tool_results` entfernt es vor der nächsten Nutzerfrage.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub image: Option<String>,
 }
 
 impl Msg {
@@ -36,6 +40,7 @@ impl Msg {
             tool_call_id: None,
             tool_calls: None,
             provider_data: None,
+            image: None,
         }
     }
     pub fn assistant(text: impl Into<String>) -> Self {
@@ -45,6 +50,7 @@ impl Msg {
             tool_call_id: None,
             tool_calls: None,
             provider_data: None,
+            image: None,
         }
     }
     pub fn system(text: impl Into<String>) -> Self {
@@ -54,6 +60,7 @@ impl Msg {
             tool_call_id: None,
             tool_calls: None,
             provider_data: None,
+            image: None,
         }
     }
     pub fn tool_result(call_id: impl Into<String>, text: impl Into<String>) -> Self {
@@ -63,6 +70,7 @@ impl Msg {
             tool_call_id: Some(call_id.into()),
             tool_calls: None,
             provider_data: None,
+            image: None,
         }
     }
 }

@@ -9,6 +9,7 @@ pub mod google_more;
 pub mod google_tools;
 pub mod memory;
 pub mod paid_work;
+pub mod system;
 pub mod weather;
 pub mod web;
 
@@ -34,6 +35,8 @@ pub struct Outcome {
     pub summary: String,
     /// Optionales Panel für die Oberfläche: (kind, title, data).
     pub panel: Option<(String, String, Value)>,
+    /// JPEG-Bild fürs Modell, z. B. ein Bildschirmfoto. Anbieter ohne Bildverständnis lassen es weg.
+    pub image_jpeg: Option<Vec<u8>>,
 }
 
 impl Outcome {
@@ -41,6 +44,7 @@ impl Outcome {
         Self {
             summary: summary.into(),
             panel: None,
+            image_jpeg: None,
         }
     }
     pub fn with_panel(mut self, kind: &str, title: &str, data: Value) -> Self {
@@ -130,6 +134,8 @@ impl Registry {
             Arc::new(everyday::CurrencyConvert),
             Arc::new(everyday::NewsHeadlines),
         ];
+        let mut tools = tools;
+        tools.extend(system::all());
         Self {
             tools,
             connectors: None,

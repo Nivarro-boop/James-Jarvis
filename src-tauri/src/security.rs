@@ -5,7 +5,7 @@ use serde_json::Value;
 
 pub const MAX_MESSAGE_BYTES: usize = 32_000;
 pub const MAX_ARGUMENT_BYTES: usize = 48_000;
-pub const MAX_TOOL_CALLS: usize = 12;
+pub const MAX_TOOL_CALLS: usize = 20;
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// Upper bound for one tool result that is stored in the conversation.
 pub const MAX_TOOL_RESULT_BYTES: usize = 24_000;
@@ -26,7 +26,7 @@ pub struct ToolPermissions {
     pub google_write: bool,
     /// Werkzeuge verbundener Apps (MCP); jeder Aufruf braucht trotzdem eine Freigabe.
     pub connectors: bool,
-    /// PowerShell-Befehle; nur der C++-Kern kennt das Werkzeug. Hier nur, damit die Einstellung gültig bleibt.
+    /// PowerShell-Befehle (run_powershell); standardmäßig aus, braucht zusätzlich „pc“.
     pub shell: bool,
 }
 
@@ -56,7 +56,12 @@ impl ToolPermissions {
             "currency_convert" | "news_headlines" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" => self.web,
-            "system_info" | "open_app" => self.pc,
+            "system_info" | "open_app" | "clipboard_read" | "clipboard_write" | "find_files"
+            | "read_text_file" | "open_file" | "lock_pc" | "list_folder" | "write_text_file"
+            | "create_folder" | "move_file" | "delete_file" | "list_windows" | "window_action"
+            | "set_volume" | "set_brightness" | "power_action" | "look_at_screen" => self.pc,
+            // Beliebige Befehle: eigenes Recht, standardmäßig aus; jeder Aufruf braucht trotzdem eine Freigabe.
+            "run_powershell" => self.pc && self.shell,
             "music_search" | "media_control" => self.music,
             "add_note" | "list_notes" | "add_task_list" | "add_task" | "list_tasks"
             | "complete_task" => self.notes,

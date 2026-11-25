@@ -912,6 +912,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
 
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
         let mut local = history.lock().unwrap().clone();
+        agent::compact_tool_results(&mut local, agent::OLD_TOOL_RESULT_BYTES);
         agent::trim_history(&mut local, security::MAX_HISTORY_BYTES);
         let initial_len = local.len();
         let question = text.clone();
@@ -1114,6 +1115,12 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Führe Aktionen nur aus, wenn der Nutzer sie verlangt; frage bei fehlenden Angaben nach. Wenn der Status einer Aktion unklar ist, weise darauf hin und wiederhole sie nicht automatisch. \
          Zum Recherchieren nutze web_search und read_webpage: Sie laufen im Hintergrund, ohne den Browser zu öffnen. \
          open_web_search und open_link nur, wenn der Nutzer die Seite selbst sehen will. \
+         Am PC hilfst du direkt: Dateien mit list_folder, read_text_file und write_text_file (Pfade aus find_files oder list_folder), \
+         Fenster mit list_windows und window_action, set_volume, set_brightness und power_action. Fragt der Nutzer nach etwas auf seinem \
+         Bildschirm („Was steht da?“, „Was ist das für ein Fehler?“), nutze look_at_screen. Was kein eigenes Werkzeug kann, erledigt \
+         run_powershell, falls erlaubt: erst lesen, dann ändern, nie ohne klaren Wunsch löschen. \
+         Wenn der Nutzer lernen will, erkläre Schritt für Schritt mit einem Beispiel und prüfe das Verständnis mit einer kurzen Rückfrage, \
+         statt nur die Lösung zu nennen. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
          Sollst du bezahlte Arbeit finden, starte earning_research für die genannte Dauer, in Sekunden umgerechnet. Bei fehlender Dauer frage nach. Für Status und Stopp nutze dieselbe Funktion. \
          Gibt der Nutzer konkrete bezahlte Aufträge zum Vergleich an, verwende plan_paid_work mit dem verfügbaren Zeitbudget. Beachte Fähigkeiten, Kosten, Aufwand und Bedingungen. Erfinde keine Aufträge, Beträge oder Arbeitszeiten. \
          Wenn Treffer vorliegen, nenne eine passende Option mit Quellenlink und dem nächsten Schritt. Erstelle einen Entwurf, wenn der Nutzer danach fragt. Eine ausgeschriebene Prämie wird erst nach Annahme, Lieferung und Bezahlung zur Einnahme. Erfasse nur vom Nutzer bestätigte Einnahmen. \

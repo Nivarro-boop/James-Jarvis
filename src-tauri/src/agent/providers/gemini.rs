@@ -10,10 +10,21 @@ pub struct GeminiProvider {
     pub model: String,
 }
 
-fn contents(history: &[Msg]) -> Vec<Value> {
+pub(crate) fn contents(history: &[Msg]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut calls: HashMap<String, (String, bool)> = HashMap::new();
+    // Bilder stehen hinter allen Werkzeugantworten derselben Nachricht.
+    let mut pending: Vec<Value> = Vec::new();
+    let flush = |out: &mut Vec<Value>, pending: &mut Vec<Value>| {
+        if let Some(parts) = out.last_mut().and_then(|last| last["parts"].as_array_mut()) {
+            parts.append(pending);
+        }
+        pending.clear();
+    };
     for m in history {
+        if m.role != "tool" {
+            flush(&mut out, &mut pending);
+        }
         match m.role.as_str() {
             "user" => out.push(json!({"role":"user","parts":[{"text":m.content}]})),
             "assistant" => {
@@ -73,10 +84,14 @@ fn contents(history: &[Msg]) -> Vec<Value> {
                 } else {
                     out.push(json!({"role":"user","parts":[part]}));
                 }
+                if let Some(image) = &m.image {
+                    pending.push(json!({"inlineData":{"mimeType":"image/jpeg","data":image}}));
+                }
             }
             _ => (),
         }
     }
+    flush(&mut out, &mut pending);
     out
 }
 

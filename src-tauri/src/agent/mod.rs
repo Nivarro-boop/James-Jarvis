@@ -14,7 +14,8 @@ pub trait Confirmer: Send + Sync {
     async fn ask(&self, id: &str, title: &str, detail: &str) -> bool;
 }
 
-const MAX_STEPS: usize = 6;
+/// Aufgaben am PC brauchen oft mehrere Runden (ansehen, lesen, ändern, prüfen).
+const MAX_STEPS: usize = 10;
 
 /// How often a model call is repeated after a transient failure.
 const MAX_RETRIES: u32 = 2;
@@ -95,6 +96,22 @@ pub fn trim_history(history: &mut Vec<Msg>, max_bytes: usize) {
         total -= removed;
     }
 }
+
+/// Werkzeugergebnisse früherer Nutzerfragen: lange Texte kürzen, Bilder entfernen. So gehen große
+/// Webseiten, Dateien und Bildschirmfotos nicht mit jeder weiteren Frage erneut an den Anbieter.
+pub fn compact_tool_results(history: &mut [Msg], max_bytes: usize) {
+    for message in history.iter_mut().filter(|m| m.role == "tool") {
+        if message.content.len() > max_bytes + 40 {
+            message.content = clip(std::mem::take(&mut message.content), max_bytes);
+        }
+        if message.image.take().is_some() {
+            message.content.push_str("\n[Bild entfernt]");
+        }
+    }
+}
+
+/// Ältere Werkzeugergebnisse werden auf diese Länge gekürzt.
+pub const OLD_TOOL_RESULT_BYTES: usize = 1500;
 
 /// Shortens an oversized tool result at a character boundary.
 fn clip(mut text: String, max_bytes: usize) -> String {
@@ -384,7 +401,16 @@ pub async fn run_turn(
                         status: "done".into(),
                         detail: Some(summary.clone()),
                     });
-                    history.push(Msg::tool_result(&call.id, summary));
+                    let mut result = Msg::tool_result(&call.id, summary);
+                    result.image =
+                        outcome
+                            .image_jpeg
+                            .filter(|bytes| !bytes.is_empty())
+                            .map(|bytes| {
+                                use base64::Engine;
+                                base64::engine::general_purpose::STANDARD.encode(bytes)
+                            });
+                    history.push(result);
                 }
                 Err(e) => {
                     emit(UiEvent::Activity {

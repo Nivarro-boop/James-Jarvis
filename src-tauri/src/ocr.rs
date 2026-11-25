@@ -16,7 +16,7 @@ pub async fn screenshot_text(image: String) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn recognize(bytes: &[u8]) -> anyhow::Result<String> {
+pub fn recognize(bytes: &[u8]) -> anyhow::Result<String> {
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
@@ -55,6 +55,6 @@ fn recognize(bytes: &[u8]) -> anyhow::Result<String> {
 }
 
 #[cfg(not(windows))]
-fn recognize(_: &[u8]) -> anyhow::Result<String> {
+pub fn recognize(_: &[u8]) -> anyhow::Result<String> {
     anyhow::bail!("Die lokale Texterkennung benötigt Windows.")
 }

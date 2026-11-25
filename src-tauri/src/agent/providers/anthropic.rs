@@ -9,11 +9,17 @@ pub struct AnthropicProvider {
     pub model: String,
 }
 
-fn messages(history: &[Msg]) -> Vec<Value> {
+pub(crate) fn messages(history: &[Msg]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for msg in history {
         if msg.role == "tool" {
-            let block = json!({"type":"tool_result", "tool_use_id":msg.tool_call_id, "content":msg.content});
+            let mut block = json!({"type":"tool_result", "tool_use_id":msg.tool_call_id, "content":msg.content});
+            if let Some(image) = &msg.image {
+                block["content"] = json!([
+                    {"type":"text","text":msg.content},
+                    {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":image}}
+                ]);
+            }
             if let Some(last) = out
                 .last_mut()
                 .filter(|m| m["role"] == "user" && m["content"].is_array())
