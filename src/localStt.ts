@@ -14,12 +14,17 @@ export async function hasGpu(): Promise<boolean> {
   catch { return false; }
 }
 
-/** transformers.js, eingestellt auf die mitgelieferte Rechenbibliothek (public/whisper) statt eines fremden CDN. */
+/** transformers.js mit der mitgelieferten Rechenbibliothek statt eines fremden CDN. Es ist dieselbe Datei wie für die
+ *  Stimme Martin (beide nutzen onnxruntime-web/webgpu), damit die App sie nur einmal enthält. */
 export async function transformersRuntime() {
-  const module = await import("@huggingface/transformers");
+  // ?url erst hier laden: Die Node-Tests importieren dieses Modul ohne Vite.
+  const [module, { default: wasm }] = await Promise.all([
+    import("@huggingface/transformers"),
+    import("onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url"),
+  ]);
   module.env.allowLocalModels = false;
   const onnx = module.env.backends.onnx as { wasm?: { wasmPaths?: unknown } };
-  if (onnx.wasm) onnx.wasm.wasmPaths = { mjs: "/whisper/ort-wasm-simd-threaded.asyncify.mjs", wasm: "/whisper/ort-wasm-simd-threaded.asyncify.wasm" };
+  if (onnx.wasm) onnx.wasm.wasmPaths = { wasm };
   return module;
 }
 
