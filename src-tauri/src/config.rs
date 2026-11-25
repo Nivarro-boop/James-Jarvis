@@ -30,6 +30,8 @@ pub struct Settings {
     pub speak: bool,
     /// Gespräche lokal speichern, damit sie nach einem Neustart weitergehen können.
     pub save_history: bool,
+    /// Nach Aufgaben im Hintergrund prüfen, was James lernen kann (Fakten, Fähigkeiten).
+    pub self_learning: bool,
     pub system_voice: String,
     /// Gewünschte Stimme: "" (automatisch) | female | male
     pub voice_gender: String,
@@ -74,6 +76,7 @@ impl Default for Settings {
             tts_engine: "martin".into(),
             speak: true,
             save_history: true,
+            self_learning: true,
             system_voice: String::new(),
             voice_gender: String::new(),
             elevenlabs_voice: String::new(),

@@ -86,6 +86,11 @@ pub enum UiEvent {
         due: i64,
         late: bool,
     },
+    /// Was die Selbstprüfung neu gelernt hat: Fakten und Fähigkeiten ({name, created}).
+    Learned {
+        facts: Value,
+        skills: Value,
+    },
     /// Ergebnis einer Routine, die im Hintergrund lief.
     Routine {
         id: i64,

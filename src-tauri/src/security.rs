@@ -82,7 +82,13 @@ impl ToolPermissions {
             "earning_research" | "plan_paid_work" => self.business,
             "payout_options" => self.business && self.web,
             "add_income" | "list_income" => self.business,
-            "remember" | "forget_memory" => self.memory,
+            "remember"
+            | "forget_memory"
+            | "save_skill"
+            | "use_skill"
+            | "list_skills"
+            | "forget_skill"
+            | "search_conversations" => self.memory,
             "search_gmail"
             | "list_calendar_events"
             | "drive_search"

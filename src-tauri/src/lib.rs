@@ -12,6 +12,7 @@ mod db;
 mod desktop;
 mod events;
 mod google;
+mod learning;
 mod local_llm;
 mod memory;
 mod network;
@@ -62,6 +63,8 @@ struct AppState {
     conversation: Arc<Mutex<Option<i64>>>,
     turn: Arc<AtomicU64>,
     busy: Arc<AtomicBool>,
+    /// Selbstprüfung nach Antworten (Fakten und Fähigkeiten lernen).
+    learner: Arc<learning::Learner>,
     /// Gesetzt, sobald der Nutzer die laufende Antwort stoppt.
     cancel: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
@@ -142,6 +145,7 @@ impl AppState {
             conversation: Arc::new(Mutex::new(None)),
             turn: Arc::new(AtomicU64::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
+            learner: Arc::new(learning::Learner::default()),
             cancel: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
@@ -842,6 +846,8 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
     }
 
+    // Eine laufende Selbstprüfung macht Platz: Die Antwort an den Nutzer hat Vorrang.
+    state.learner.cancel.store(true, Ordering::SeqCst);
     let emit = emitter(&app);
     let settings = state.settings.lock().unwrap().clone();
     let provider = match pick_provider(&settings, &state.secrets, &state.http, &state.chatgpt_lock)
@@ -856,6 +862,8 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         }
     };
     let registry = state.registry.clone();
+    let learner = state.learner.clone();
+    let raw_provider = provider.clone();
     let db = state.db.clone();
     let http = state.http.clone();
     let history = state.history.clone();
@@ -908,6 +916,9 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
         }
         if settings.tool_permissions.memory {
             system.push_str(&memory::prompt_block(&facts));
+            system.push_str(&learning::skills_prompt(
+                &ctx.db.list_skills().unwrap_or_default(),
+            ));
         }
 
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
@@ -942,6 +953,13 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
             .last()
             .filter(|m| m.role == "assistant" && m.tool_calls.is_none())
             .map(|m| m.content.clone());
+        if result.is_ok()
+            && answer.is_some()
+            && settings.self_learning
+            && settings.tool_permissions.memory
+        {
+            learner.after_turn(raw_provider, &local, initial_len, &question);
+        }
         *history.lock().unwrap() = local;
         if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
             let mut current = conversation.lock().unwrap();
@@ -1134,6 +1152,20 @@ fn flashcards_grade(
 }
 
 #[tauri::command]
+fn delete_skill(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    if !state
+        .settings
+        .lock()
+        .unwrap()
+        .tool_permissions
+        .allows("list_skills")
+    {
+        return Err("Aktiviere das Gedächtnis in den Einstellungen.".into());
+    }
+    state.db.delete_skill(id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn list_reminders(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, String> {
     state.db.list_reminders().map_err(|e| e.to_string())
 }
@@ -1228,6 +1260,7 @@ async fn run_routine(
         let mut system = agent_system_prompt(&settings);
         if settings.tool_permissions.memory {
             system.push_str(&memory::prompt_block(&env.db.list_memory().unwrap_or_default()));
+            system.push_str(&learning::skills_prompt(&env.db.list_skills().unwrap_or_default()));
         }
         system.push_str(
             "\n\nDies ist eine geplante Routine des Nutzers; er ist gerade nicht im Gespräch. Erledige den Auftrag ohne \
@@ -1360,6 +1393,12 @@ pub fn run() {
                 state.settings.clone(),
                 state.http.clone(),
             );
+            learning::start_worker(
+                state.learner.clone(),
+                state.db.clone(),
+                state.busy.clone(),
+                emitter(app.handle()),
+            );
             start_schedule_worker(RoutineEnv {
                 app: app.handle().clone(),
                 db: state.db.clone(),
@@ -1417,6 +1456,7 @@ pub fn run() {
             cancel_reminder,
             flashcards_session,
             flashcards_grade,
+            delete_skill,
             delete_routine,
             window_hide,
             window_close,

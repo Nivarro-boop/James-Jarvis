@@ -11,6 +11,7 @@ pub mod google_tools;
 pub mod memory;
 pub mod paid_work;
 pub mod schedule;
+pub mod skills;
 pub mod system;
 pub mod weather;
 pub mod web;
@@ -149,6 +150,11 @@ impl Registry {
             Arc::new(flashcards::FlashcardsReview),
             Arc::new(flashcards::FlashcardsGrade),
             Arc::new(flashcards::FlashcardsDeleteDeck),
+            Arc::new(skills::SaveSkill),
+            Arc::new(skills::UseSkill),
+            Arc::new(skills::ListSkills),
+            Arc::new(skills::ForgetSkill),
+            Arc::new(skills::SearchConversations),
         ]);
         Self {
             tools,
