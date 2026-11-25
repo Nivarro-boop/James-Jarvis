@@ -71,9 +71,10 @@ add_library(james_core STATIC
   src/google.cpp
   src/mcp.cpp
   src/ocr.cpp
+  src/system_tools.cpp
   src/app.cpp)
 target_include_directories(james_core PUBLIC src)
-target_link_libraries(james_core PUBLIC nlohmann_json::nlohmann_json sqlite3 winhttp crypt32 shell32 ole32 bcrypt ws2_32 user32 windowsapp)
+target_link_libraries(james_core PUBLIC nlohmann_json::nlohmann_json sqlite3 winhttp crypt32 shell32 ole32 bcrypt ws2_32 user32 windowsapp gdi32 dwmapi powrprof)
 target_compile_definitions(james_core PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
 target_compile_options(james_core PUBLIC /W4 /utf-8 /permissive- /EHsc /Zc:__cplusplus)
 # Der Stimm-Server liegt als Python-Skript im Repo und wird in die EXE eingebettet.

@@ -27,6 +27,7 @@
 #include "learning.hpp"
 #include "mcp.hpp"
 #include "security.hpp"
+#include "system_tools.hpp"
 #include "util.hpp"
 
 #include <winsock2.h>
@@ -1552,6 +1553,7 @@ Registry Registry::standard() {
   add_reminder_tools(t);
   add_skill_tools(t);
   add_google_tools(t);
+  add_system_tools(t);
   return r;
 }
 

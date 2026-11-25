@@ -26,6 +26,8 @@ struct Outcome {
   /// Kurzer Text fürs Modell; geht zurück in den Verlauf.
   std::string summary;
   std::optional<Panel> panel;
+  /// JPEG-Bild fürs Modell (Rohdaten), z. B. ein Bildschirmfoto. Anbieter ohne Bildverständnis lassen es weg.
+  std::optional<std::string> image_jpeg;
 };
 
 struct ToolCtx {

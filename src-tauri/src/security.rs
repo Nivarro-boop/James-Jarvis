@@ -26,6 +26,8 @@ pub struct ToolPermissions {
     pub google_write: bool,
     /// Werkzeuge verbundener Apps (MCP); jeder Aufruf braucht trotzdem eine Freigabe.
     pub connectors: bool,
+    /// PowerShell-Befehle; nur der C++-Kern kennt das Werkzeug. Hier nur, damit die Einstellung gültig bleibt.
+    pub shell: bool,
 }
 
 impl Default for ToolPermissions {
@@ -40,6 +42,7 @@ impl Default for ToolPermissions {
             google_read: true,
             google_write: false,
             connectors: true,
+            shell: false,
         }
     }
 }

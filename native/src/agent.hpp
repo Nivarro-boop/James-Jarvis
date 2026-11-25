@@ -28,6 +28,9 @@ struct Msg {
   std::optional<std::string> tool_call_id;
   std::optional<std::vector<ToolCall>> tool_calls;
   std::optional<json> provider_data;
+  /// Bild zu einem Werkzeugergebnis (JPEG, Base64), etwa ein Bildschirmfoto. Nur in der laufenden Antwortrunde;
+  /// compact_tool_results entfernt es vor der nächsten Nutzerfrage.
+  std::optional<std::string> image;
 
   static Msg user(std::string text) { return {"user", std::move(text), {}, {}, {}}; }
   static Msg assistant(std::string text) { return {"assistant", std::move(text), {}, {}, {}}; }

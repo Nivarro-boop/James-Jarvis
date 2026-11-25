@@ -7,12 +7,12 @@
 
 namespace james {
 
-static const char* kPermissionNames[] = {"web",   "pc",          "music",        "notes",     "business",
-                                         "memory", "google_read", "google_write", "connectors"};
+static const char* kPermissionNames[] = {"web",   "pc",          "music",        "notes",      "business",
+                                         "memory", "google_read", "google_write", "connectors", "shell"};
 
 json default_permissions() {
   return {{"web", true},    {"pc", true},          {"music", true},         {"notes", true},      {"business", true},
-          {"memory", true}, {"google_read", true}, {"google_write", false}, {"connectors", true}};
+          {"memory", true}, {"google_read", true}, {"google_write", false}, {"connectors", true}, {"shell", false}};
 }
 
 void validate_permissions(const json& permissions) {
@@ -40,9 +40,13 @@ bool tool_allowed(const json& p, const std::string& tool) {
                                             "date_calc", "random_pick", "set_timer",   "delegate_tasks"};
   if (always.count(tool)) return true;
   if (tool == "currency_convert" || tool == "news_headlines") return flag(p, "web");
-  static const std::set<std::string> pc{"system_info", "open_app",  "clipboard_read", "clipboard_write",
-                                        "find_files",  "read_text_file", "open_file", "lock_pc"};
+  static const std::set<std::string> pc{"system_info",  "open_app",      "clipboard_read", "clipboard_write", "find_files",
+                                        "read_text_file", "open_file",   "lock_pc",        "list_folder",     "write_text_file",
+                                        "create_folder",  "move_file",   "delete_file",    "list_windows",    "window_action",
+                                        "set_volume",     "set_brightness", "power_action", "look_at_screen"};
   if (pc.count(tool)) return flag(p, "pc");
+  // Beliebige Befehle: eigenes Recht, standardmäßig aus; jeder Aufruf braucht trotzdem eine Freigabe.
+  if (tool == "run_powershell") return flag(p, "pc") && flag(p, "shell");
   if (web.count(tool)) return flag(p, "web");
   if (tool == "music_search" || tool == "media_control") return flag(p, "music");
   if (notes.count(tool)) return flag(p, "notes");

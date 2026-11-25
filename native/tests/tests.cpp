@@ -38,6 +38,7 @@
 #include "security.hpp"
 #include "settings.hpp"
 #include "speech.hpp"
+#include "system_tools.hpp"
 #include "tools.hpp"
 #include "util.hpp"
 
@@ -171,8 +172,11 @@ static void test_settings_and_security() {
   bad["speech_pause_ms"] = 900;
   CHECK(throws([&] { validate_settings(bad); }));
   bad = s;
-  bad["tool_permissions"]["shell"] = true;
+  bad["tool_permissions"]["admin"] = true;
   CHECK(throws([&] { validate_settings(bad); }));
+  bad = s;
+  bad["tool_permissions"]["shell"] = true;
+  CHECK(!throws([&] { validate_settings(bad); }));
 
   auto p = default_permissions();
   CHECK(!tool_allowed(p, "shell") && !tool_allowed(p, "send_gmail") && tool_allowed(p, "web_search"));
@@ -1896,6 +1900,85 @@ static int live_engine(const std::string& model) {
   return 0;
 }
 
+static void test_system_tools() {
+  // Rechte: PowerShell nur mit eigenem Recht und PC; die übrigen neuen Werkzeuge hängen am Recht „PC“.
+  auto p = default_permissions();
+  CHECK(!tool_allowed(p, "run_powershell") && tool_allowed(p, "write_text_file") && tool_allowed(p, "look_at_screen") &&
+        tool_allowed(p, "power_action"));
+  p["shell"] = true;
+  CHECK(tool_allowed(p, "run_powershell"));
+  p["pc"] = false;
+  CHECK(!tool_allowed(p, "run_powershell") && !tool_allowed(p, "delete_file") && !tool_allowed(p, "window_action"));
+  auto registry = Registry::standard();
+  for (auto name : {"list_folder", "write_text_file", "create_folder", "move_file", "delete_file", "list_windows", "window_action",
+                    "set_volume", "set_brightness", "power_action", "look_at_screen", "run_powershell"}) {
+    auto tool = registry.get(name);
+    CHECK(tool && tool->confirm);
+  }
+
+  // Pfade: nur im Benutzerordner, nicht AppData, nicht versteckt, keine Tricks mit Endungen oder Datenströmen.
+  auto home = std::filesystem::temp_directory_path() / L"james-home-test";
+  std::filesystem::create_directories(home / L"Documents");
+  auto at = [&](const std::wstring& rest) { return narrow((home / rest).wstring()); };
+  CHECK(writable_user_path(at(L"Documents/neu/liste.md"), home) == std::filesystem::weakly_canonical(home / L"Documents/neu/liste.md"));
+  CHECK(throws([&] { writable_user_path("Documents/liste.md", home); }));
+  CHECK(throws([&] { writable_user_path(narrow(home.wstring()), home); }));
+  CHECK(throws([&] { writable_user_path(at(L"../anderswo.txt"), home); }));
+  CHECK(throws([&] { writable_user_path(at(L"AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.txt"), home); }));
+  CHECK(throws([&] { writable_user_path(at(L".ssh/config.txt"), home); }));
+  CHECK(throws([&] { writable_user_path(at(L"Documents/notiz.txt:versteckt"), home); }));
+  CHECK(throws([&] { writable_user_path(at(L"Documents/CON.txt"), home); }));
+  CHECK(throws([&] { writable_user_path(at(L"Documents/start.bat."), home); }));
+  CHECK(throws([&] { writable_user_path("C:/Windows/System32/x.txt", home); }));
+  CHECK(writable_extension(L"a.MD") && writable_extension(L"tabelle.csv") && writable_extension(L"seite.html"));
+  CHECK(!writable_extension(L"a.bat") && !writable_extension(L"a.PS1") && !writable_extension(L"a.js") && !writable_extension(L"a.exe") &&
+        !writable_extension(L"a.lnk") && !writable_extension(L"ohne"));
+
+  // Hilfen für PowerShell, Bildgröße und Konsolentext.
+  CHECK(powershell_encoded("ab") == "YQBiAA==");
+  CHECK(fit_size(3200, 1800, 1600) == std::pair(1600, 900) && fit_size(800, 600, 1600) == std::pair(800, 600) &&
+        fit_size(100, 5000, 1600) == std::pair(32, 1600));
+  CHECK(console_text("Grüße") == "Grüße" && !console_text("\x81").empty() && console_text("\x81") != "\x81");
+
+  // Programme ohne Fenster: Ausgabe, Exit-Code und Zeitlimit samt Kindprozessen.
+  auto echo = run_captured(L"cmd.exe /d /c echo hallo", home, 10000, 1000);
+  CHECK(!echo.timed_out && echo.exit_code == 0 && echo.output.find("hallo") != std::string::npos);
+  CHECK(run_captured(L"cmd.exe /d /c exit 3", home, 10000, 1000).exit_code == 3);
+  auto started = std::chrono::steady_clock::now();
+  auto slow = run_captured(L"cmd.exe /d /c ping -n 8 127.0.0.1", home, 400, 1000);
+  CHECK(slow.timed_out && std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+  CHECK(run_captured(L"cmd.exe /d /c echo 1234567890", home, 10000, 4).output == "1234");
+  CHECK(throws([&] { run_captured(L"gibt-es-nicht-james.exe", home, 1000, 10); }));
+  std::filesystem::remove_all(home);
+
+  // Bilder aus Werkzeugergebnissen: jeder Anbieter in seiner Form, und nur in der laufenden Runde.
+  std::vector<Msg> history{Msg::user("Was steht da?"), Msg::assistant("")};
+  history[1].tool_calls = std::vector<ToolCall>{{"c1", "look_at_screen", json::object()}, {"c2", "clock", json::object()}};
+  history.push_back(Msg::tool_result("c1", "Foto"));
+  history.back().image = "QUJD";
+  history.push_back(Msg::tool_result("c2", "12:00"));
+  history.push_back(Msg::assistant("Da steht ABC."));
+  std::string system = "s";
+  std::vector<ToolSpec> none;
+  Turn turn{system, history, none};
+  auto openai = openai_messages(turn, true);
+  CHECK(openai.size() == 7 && openai[3]["role"] == "tool" && openai[4]["role"] == "tool" && openai[5]["role"] == "user" &&
+        openai[5]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,QUJD" && openai[6]["role"] == "assistant");
+  CHECK(openai_messages(turn, false).size() == 6);
+  auto anthropic = anthropic_request("claude", turn)["messages"];
+  CHECK(anthropic[2]["content"][0]["content"][1]["source"]["data"] == "QUJD" && anthropic[2]["content"][1]["content"] == "12:00");
+  auto gemini = gemini_contents(history);
+  CHECK(gemini[2]["parts"].size() == 3 && gemini[2]["parts"][1].contains("functionResponse") && gemini[2]["parts"][2]["inlineData"]["data"] == "QUJD");
+  auto chatgpt = chatgpt_input(history);
+  bool image_after_outputs = false;
+  for (size_t i = 1; i < chatgpt.size(); ++i)
+    if (chatgpt[i].value("role", "") == "user" && chatgpt[i]["content"].is_array())
+      image_after_outputs = chatgpt[i - 1]["type"] == "function_call_output" && chatgpt[i]["content"][1]["image_url"] == "data:image/jpeg;base64,QUJD";
+  CHECK(image_after_outputs);
+  compact_tool_results(history, kOldToolResultBytes);
+  CHECK(!history[2].image && history[2].content.ends_with("[Bild entfernt]"));
+}
+
 int main(int argc, char** argv) {
   if (argc > 2 && std::string(argv[1]) == "--live-engine") {
     SetConsoleOutputCP(65001);
@@ -1921,11 +2004,35 @@ int main(int argc, char** argv) {
     return 0;
   }
   SetConsoleOutputCP(65001);
+  // Probelauf eines echten Werkzeugs am PC: james_tests --tool <name> <json> [anbieter]
+  if (argc > 3 && std::string(argv[1]) == "--tool") {
+    Db db;
+    Secrets secrets;
+    auto permissions = default_permissions();
+    permissions["shell"] = true;
+    ToolCtx ctx{db, secrets, "Wien", permissions, argc > 4 ? argv[4] : "openai"};
+    auto registry = Registry::standard();
+    auto tool = registry.get(argv[2]);
+    if (!tool) return 2;
+    try {
+      auto outcome = tool->run(json::parse(argv[3]), ctx);
+      std::printf("%s\n", outcome.summary.c_str());
+      if (outcome.image_jpeg) {
+        write_file_atomic(std::filesystem::temp_directory_path() / L"james-tool.jpg", *outcome.image_jpeg);
+        std::printf("[Bild: %zu Bytes]\n", outcome.image_jpeg->size());
+      }
+      return 0;
+    } catch (const std::exception& error) {
+      std::printf("Fehler: %s\n", error.what());
+      return 1;
+    }
+  }
   test_live();
   test_text_helpers();
   test_calc();
   test_html();
   test_settings_and_security();
+  test_system_tools();
   test_local_llm();
   test_db_and_secrets();
   test_history();

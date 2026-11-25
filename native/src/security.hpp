@@ -10,7 +10,7 @@ using json = nlohmann::json;
 
 constexpr size_t kMaxMessageBytes = 32000;
 constexpr size_t kMaxArgumentBytes = 48000;
-constexpr size_t kMaxToolCalls = 12;
+constexpr size_t kMaxToolCalls = 20;
 constexpr size_t kMaxToolResultBytes = 24000;
 constexpr size_t kMaxHistoryBytes = 120000;
 

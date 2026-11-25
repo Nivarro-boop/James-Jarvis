@@ -15,7 +15,8 @@ const char* const kCancelled = "Antwort abgebrochen.";
 
 namespace {
 
-constexpr int kMaxSteps = 6;
+// Aufgaben am PC brauchen oft mehrere Runden (ansehen, lesen, ändern, prüfen).
+constexpr int kMaxSteps = 10;
 constexpr int kMaxRetries = 2;
 
 size_t message_bytes(const Msg& m) {
@@ -107,8 +108,15 @@ void trim_history(std::vector<Msg>& history, size_t max_bytes) {
 }
 
 void compact_tool_results(std::vector<Msg>& history, size_t max_bytes) {
-  for (auto& m : history)
-    if (m.role == "tool" && m.content.size() > max_bytes + 40) m.content = clip(std::move(m.content), max_bytes);
+  for (auto& m : history) {
+    if (m.role != "tool") continue;
+    if (m.content.size() > max_bytes + 40) m.content = clip(std::move(m.content), max_bytes);
+    // Bilder sind groß und gehören nur zur Runde, in der sie entstanden sind.
+    if (m.image) {
+      m.image.reset();
+      m.content += "\n[Bild entfernt]";
+    }
+  }
 }
 
 std::string clip(std::string text, size_t max_bytes) {
@@ -284,6 +292,7 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
     // Erst alles prüfen und freigeben lassen (Freigaben nacheinander), dann die freigegebenen
     // Werkzeuge gleichzeitig ausführen. Die Ergebnisse landen in der Reihenfolge der Aufrufe im Verlauf.
     std::vector<std::optional<std::string>> results(calls.size());
+    std::vector<std::optional<std::string>> images(calls.size());
     struct Ready {
       size_t index;
       std::shared_ptr<const Tool> tool;
@@ -341,6 +350,7 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
         auto summary = clip(outcome.summary, kMaxToolResultBytes);
         locked(activity(call, item.label, "done", summary));
         results[item.index] = summary;
+        if (outcome.image_jpeg && !outcome.image_jpeg->empty()) images[item.index] = base64_encode(*outcome.image_jpeg);
       } catch (const std::exception& error) {
         locked(activity(call, item.label, "error", std::string(error.what())));
         results[item.index] = std::string("Fehler: ") + error.what();
@@ -356,8 +366,10 @@ void run_turn(const std::shared_ptr<Provider>& provider, const Registry& registr
       for (auto& item : ready) workers.emplace_back([&, &item = item] { execute(item); });
       for (auto& worker : workers) worker.join();
     }
-    for (size_t index = 0; index < calls.size(); ++index)
+    for (size_t index = 0; index < calls.size(); ++index) {
       history.push_back(Msg::tool_result(calls[index].id, results[index].value_or("Fehler: kein Ergebnis")));
+      history.back().image = std::move(images[index]);
+    }
   }
   std::string message = "Zu viele Schritte – abgebrochen. Bereits versuchte Aktionen bitte in der Aktivität prüfen.";
   history.push_back(Msg::assistant(message));
