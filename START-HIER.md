@@ -11,6 +11,15 @@ Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage:
 
 Ohne installiertes Programm bleibt **James starten** gesperrt, damit die erste Frage nicht ins Leere geht. Zum Ausprobieren ohne Installation klicke auf **Erst nur ausprobieren**.
 
+## Automatik: klein auf dem PC, stark in der Cloud
+
+Das Modell auf deinem PC ist schnell und privat, aber für schwierige Aufgaben zu klein. Mit der Automatik beantwortet James leichte Fragen (Uhrzeit, Wetter, Timer, Notizen, kurze Fragen) weiter auf dem PC und gibt schwierige an einen starken Cloud-Anbieter: Programmieren, lange Texte, Analysen, Vergleiche, Übersetzungen, Zusammenfassungen. Kurze Rückfragen wie „mach weiter“ bleiben beim selben Anbieter. Über jeder Antwort steht, wer geantwortet hat.
+
+1. Verbinde einmal einen Cloud-Anbieter: Wähle unter **Einstellungen → Allgemein → KI-Anbieter** zum Beispiel **ChatGPT-Konto** und melde dich an. Stell danach wieder **Ollama** ein.
+2. Wähle unter **Automatik → Schwierige Fragen an** den Anbieter und klicke auf **Speichern**.
+
+Die Entscheidung kostet keine Rechenzeit: James prüft nur den Text der Frage. Ist der Cloud-Anbieter nicht bereit (abgemeldet, kein Internet), antwortet das Modell auf dem PC. Was in die Cloud geht, läuft über dein Konto oder deinen API-Schlüssel. Autopilot und Money Engine nutzen mit eingeschalteter Automatik ebenfalls den Cloud-Anbieter.
+
 ## Verbrauch der lokalen KI
 
 Wie viel das lokale Modell gerechnet hat, zeigt **Einstellungen → Verbrauch** mit Energie, Stromkosten, Tokens und Rechenzeit für heute, den Monat und insgesamt sowie den Werten der letzten Antwort.

@@ -23,6 +23,8 @@ const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
 type LocalProvider = keyof typeof DEFAULT_LOCAL_MODEL;
 const LOCAL_PROVIDERS: LocalProvider[] = ["lmstudio", "ollama"];
 const LOCAL_NAMES: Record<LocalProvider, string> = { lmstudio: "LM Studio", ollama: "Ollama" };
+/** Cloud-Anbieter für die Automatik (schwierige Fragen). */
+const CLOUD_NAMES: Record<string, string> = { chatgpt: "ChatGPT-Konto", anthropic: "Claude (API-Schlüssel)", openai: "OpenAI (API-Schlüssel)", gemini: "Gemini (API-Schlüssel)" };
 type LocalScan = { status: "loading" | "downloading" | "ready" | "error" | "download-error"; models: string[]; port: number; message: string; running?: boolean };
 const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
@@ -579,6 +581,16 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
           <button type="button" className={localReady.length ? "link-btn" : localMissing ? "" : "primary"} disabled={working} onClick={() => void scanLocal()}>{localReady.length ? "Liste aktualisieren" : "Erneut suchen"}</button>
         </div>}
+      </div>}
+      {isLocal && !onboarding && <div className="setting-card auto-route">
+        <h4>Automatik{draft.auto_cloud && <span className="connection">An · {CLOUD_NAMES[draft.auto_cloud] ?? draft.auto_cloud}</span>}</h4>
+        <p>Leichte Fragen beantwortet das Modell auf diesem PC. Schwierige wie Programmieren, lange Texte, Analysen oder Übersetzungen gibt James an einen starken Cloud-Anbieter. Im Gespräch steht jeweils, wer geantwortet hat. Autopilot und Money Engine arbeiten dann auch mit der Cloud.</p>
+        <label>Schwierige Fragen an<select value={draft.auto_cloud ?? ""} onChange={e => update("auto_cloud", e.target.value)}>
+          <option value="">Aus · alles auf diesem PC</option>
+          {Object.entries(CLOUD_NAMES).map(([id, name]) => <option key={id} value={id} disabled={!connected[id] && draft.auto_cloud !== id}>{name}{connected[id] ? "" : " · erst verbinden"}</option>)}
+        </select></label>
+        {draft.auto_cloud && !connected[draft.auto_cloud] && <p className="local-error">{CLOUD_NAMES[draft.auto_cloud] ?? draft.auto_cloud} ist nicht verbunden. Bis dahin antwortet alles lokal.</p>}
+        {!Object.keys(CLOUD_NAMES).some(id => connected[id]) && <p className="muted">Noch kein Cloud-Anbieter verbunden: Wähle oben unter KI-Anbieter zum Beispiel ChatGPT-Konto, melde dich an und stell danach wieder Ollama ein.</p>}
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
       {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon)</label>}

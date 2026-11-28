@@ -22,6 +22,7 @@ mod money_engine;
 mod network;
 mod oauth;
 mod ocr;
+mod router;
 mod secrets;
 mod security;
 mod stripe;
@@ -73,6 +74,8 @@ struct AppState {
     learner: Arc<learning::Learner>,
     /// Gesetzt, sobald der Nutzer die laufende Antwort stoppt.
     cancel: Arc<AtomicBool>,
+    /// Automatik: Die letzte Antwort kam aus der Cloud (kurze Rückfragen bleiben dort).
+    last_cloud: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
     /// Höchstens eine Sprachsynthese gleichzeitig (OpenAI-Stimme); weitere warten.
     speaking: tokio::sync::Mutex<()>,
@@ -126,13 +129,14 @@ impl AppServices {
             "start" => {}
             _ => anyhow::bail!("Unbekannte Autopilot-Aktion."),
         }
-        let settings = self.settings.lock().unwrap().clone();
+        // Mit Automatik arbeitet der Autopilot mit dem Cloud-Anbieter.
+        let settings = router::heavy_settings(&self.settings.lock().unwrap());
         if !settings.tool_permissions.business || !settings.tool_permissions.web {
             anyhow::bail!("Aktiviere Business und Web & Wetter in den Einstellungen.");
         }
         let name = settings.provider.as_str();
         if matches!(name, "mock" | "ollama" | "lmstudio") {
-            anyhow::bail!("Der Autopilot braucht ChatGPT oder einen API-Schlüssel. Die KI auf diesem PC ist für echte Aufträge zu schwach.");
+            anyhow::bail!("Der Autopilot braucht ChatGPT oder einen API-Schlüssel. Die KI auf diesem PC ist für echte Aufträge zu schwach. Schalte in den Einstellungen die Automatik ein, dann nutzt er den Cloud-Anbieter.");
         }
         let token = self
             .secrets
@@ -188,6 +192,9 @@ impl AppServices {
 impl AppServices {
     /// KI für die Money Engine: Texte ohne Werkzeuge und Recherche nur mit Websuche; Freigaben werden immer abgelehnt.
     fn engine_ai(&self, settings: &Settings) -> anyhow::Result<money_engine::EngineAi> {
+        // Mit Automatik recherchiert und schreibt die Money Engine mit dem Cloud-Anbieter.
+        let heavy = router::heavy_settings(settings);
+        let settings = &heavy;
         use futures_util::future::BoxFuture;
         use std::sync::atomic::AtomicI64;
         let name = settings.provider.as_str();
@@ -701,6 +708,7 @@ impl AppState {
             busy: Arc::new(AtomicBool::new(false)),
             learner: Arc::new(learning::Learner::default()),
             cancel: Arc::new(AtomicBool::new(false)),
+            last_cloud: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
             voice: voice_server::VoiceServer::new(),
@@ -1514,7 +1522,37 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
     // Eine laufende Selbstprüfung macht Platz: Die Antwort an den Nutzer hat Vorrang.
     state.learner.cancel.store(true, Ordering::SeqCst);
     let emit = emitter(&app);
-    let settings = state.settings.lock().unwrap().clone();
+    let base = state.settings.lock().unwrap().clone();
+    // Automatik: leichte Fragen lokal, schwere in die Cloud. Klappt die Cloud nicht, antwortet das lokale Modell.
+    let mut route = router::Route::Local;
+    let mut route_note = None;
+    if let Some(cloud) = router::auto_cloud(&base) {
+        let wanted = router::route(&text, state.last_cloud.load(Ordering::SeqCst));
+        route_note = Some("Auf diesem PC".to_string());
+        if let router::Route::Cloud(reason) = wanted {
+            match pick_provider(
+                &router::settings_for(&base, wanted),
+                &state.secrets,
+                &state.http,
+                &state.chatgpt_lock,
+            ) {
+                Ok(_) => {
+                    route = wanted;
+                    route_note = Some(format!("{} · {reason}", router::label(cloud)));
+                }
+                Err(e) => {
+                    route_note = Some(format!(
+                        "Auf diesem PC, weil {} nicht bereit ist: {e}",
+                        router::label(cloud)
+                    ))
+                }
+            }
+        }
+    }
+    let settings = router::settings_for(&base, route);
+    state
+        .last_cloud
+        .store(route != router::Route::Local, Ordering::SeqCst);
     let provider = match pick_provider(&settings, &state.secrets, &state.http, &state.chatgpt_lock)
     {
         Ok(provider) => provider,
@@ -1557,6 +1595,15 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
             text: text.clone(),
             source: "chat".into(),
         });
+        if let Some(note) = route_note {
+            emit(UiEvent::Activity {
+                id: format!("route-{turn}"),
+                tool: "auto_route".into(),
+                label: format!("Automatik: {note}"),
+                status: "done".into(),
+                detail: None,
+            });
+        }
 
         // Das Gedächtnis steht nur im Prompt, wenn der Nutzer es erlaubt.
         let facts = if settings.tool_permissions.memory {

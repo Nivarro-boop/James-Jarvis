@@ -12,6 +12,9 @@ pub struct Settings {
     pub city: String,
     /// chatgpt | anthropic | openai | gemini | mock
     pub provider: String,
+    /// Automatik: schwere Fragen an diesen Cloud-Anbieter (chatgpt | openai | anthropic | gemini), "" = aus.
+    /// Wirkt nur, wenn `provider` ein lokales Modell ist.
+    pub auto_cloud: String,
     /// Gewähltes Modell je Provider.
     pub lmstudio_port: u16,
     pub models: HashMap<String, String>,
@@ -66,6 +69,7 @@ impl Default for Settings {
             user_name: String::new(),
             city: String::new(),
             provider: "lmstudio".into(),
+            auto_cloud: String::new(),
             lmstudio_port: 1235,
             models,
             effort: "low".into(),
@@ -112,6 +116,11 @@ impl Settings {
         .contains(&self.provider.as_str())
         {
             anyhow::bail!("Unbekannter KI-Anbieter.");
+        }
+        if !self.auto_cloud.is_empty()
+            && !crate::router::CLOUD_PROVIDERS.contains(&self.auto_cloud.as_str())
+        {
+            anyhow::bail!("Unbekannter Cloud-Anbieter für die Automatik.");
         }
         for (label, value, limit) in [
             ("Name", self.user_name.as_str(), 200),
