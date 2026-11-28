@@ -83,6 +83,18 @@ Grenzen zu deinem Schutz: höchstens 3 Einreichungen pro Lauf, nur Änderungen a
 
 ## Money Engine: dein kleines Online-Geschäft
 
+### Umzugskisten-Planer verkaufen
+
+Öffne **Money Engine → Direktverkauf**. **Planer auf diesem PC öffnen** zeigt das fertige Produkt. Käufer können Kisten nummerieren, Räume und Inhalte durchsuchen, Etiketten drucken und ihre Daten sichern.
+
+1. Richte im Dodo-Dashboard dein Verkäuferkonto und die Auszahlung ein. Der Kontoinhaber schließt dort die persönliche Verifizierung ab. [Dodo Payments](https://app.dodopayments.com)
+2. Erstelle unter **Developer → API Keys** einen Live-Schlüssel für Produkte und Zahlungen. Füge ihn in James ein und klicke auf **Verkauf für 4,90 € aktivieren**.
+3. James legt das Angebot an, lädt den Planer hoch und prüft den Download. Danach erscheint der wiederverwendbare Kauflink. Du kannst ihn teilen oder das Produkt in deinem Dodo-Storefront listen. [Storefront einrichten](https://docs.dodopayments.com/features/storefront)
+
+Bei jedem Kauf verarbeitet Dodo die Zahlung und stellt die Datei bereit, auch bei ausgeschaltetem PC. Solange James läuft, prüft er stündlich das Angebot und zeigt die letzten zehn erfolgreichen Kaufzahlungen samt Erstattungsstatus. Guthaben und Auszahlungstermine stehen in deinem Dodo-Konto. Ob und wann jemand kauft, hängt von der Nachfrage und der Sichtbarkeit des Angebots ab.
+
+### Weitere Produktideen entwickeln
+
 Mit der KI auf deinem PC (Ollama) dauert ein Zyklus rund anderthalb Minuten. James legt dafür in Ollama einmalig die Variante „…-james“ deines Modells mit 16.384 Tokens Kontext an; sie nutzt dieselben Modelldateien, es wird nichts neu geladen.
 
 Klick links auf das **Geldbörsen-Symbol** oder sag **„Money Engine“**. Mit **Zyklus starten** arbeitet James die Pipeline ab, einen Schritt je Modul:
@@ -91,13 +103,11 @@ Klick links auf das **Geldbörsen-Symbol** oder sag **„Money Engine“**. Mit 
 2. **Market Research** prüft Nachfrage und Konkurrenz mit Quellen und verwirft schwache Ideen. Ohne Beleg gibt es kein „weiter“.
 3. **Product Creator** erstellt das Produkt im Ordner **Produktordner** und lässt es von der Qualitätsprüfung streng prüfen; bei Mängeln überarbeitet er es einmal.
 4. **Sales Manager** schreibt den Verkaufstext mit **Preisvorschlag** und fragt dich: **Veröffentlichen freigeben** oder **Ablehnen**.
-5. Nach deinem Ja lädst **du** das Produkt auf Etsy oder Gumroad hoch und trägst die Adresse ein. Verkäufe und Ausgaben trägst du ein; nur das zählt als echte Zahl.
-
-**Gumroad verbinden** (im Dashboard): In Gumroad unter Einstellungen → Erweitert eine Anwendung anlegen, „Generate access token“ wählen und den Schlüssel bei James speichern. Dann legt James nach deinem Ja das Produkt samt Dateien als **unveröffentlichten Entwurf** auf Gumroad an. Du prüfst es dort und klickst selbst auf Veröffentlichen. Alle 6 Stunden holt James von Gumroad, was veröffentlicht ist und was verkauft wurde, und trägt die Verkäufe als echte Einnahmen ein.
+5. Nach deinem Ja kannst du den Entwurf auf Etsy hochladen und die Verkaufsadresse eintragen. Einnahmen und Ausgaben für diese Produkte erfasst du direkt in James.
 
 **Jeden Tag selbst arbeiten** lässt James täglich einen Zyklus laufen. **Kundenfrage beantworten** entwirft eine Antwort, die du prüfst und selbst sendest. Bericht und Protokoll stehen unten im Dashboard. Die Marktanalyse und die Begründung für digitale Produkte stehen in `docs/MONEY-ENGINE.md`.
 
-Wichtig: Veröffentlichen, Verträge, Konten und Zahlungen macht immer ein zuständiger Erwachsener. Wer regelmäßig verkauft, betreibt ein Gewerbe; Gewerbe und Steuern vorher klären lassen.
+Das Verkäuferkonto, die Annahme der Vertragsbedingungen und das Auszahlungskonto richtet die zuständige kontoführende Person beim Anbieter ein.
 
 ## Wo ist mein Geld?
 
@@ -118,8 +128,10 @@ Schaltest du **Mehr KI-Leistung aus Einnahmen** ein, startet James selbst einen 
 
 ## Geld auszahlen
 
-Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Wähle den Anbieter, der deinen Auftrag tatsächlich vergütet hat. Bei einer anderen Plattform findest du den Zahlungsweg in der Ausschreibung oder beim Auftraggeber.
+Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge → Geld abholen**. Für Produktverkäufe findest du die Links auch unter **Money Engine → Erfasste Finanzen → Wie bekomme ich mein Geld?** Wähle die Plattform, über die der Kunde bezahlt hat.
 
+- Bei **Dodo Payments** zeigt dein Verkäuferkonto Kaufzahlungen, verfügbares Guthaben und Auszahlungen für den Direktverkauf. [Dodo-Dashboard](https://app.dodopayments.com)
+- Bei **Etsy** siehst du im **Shop-Manager → Finanzen → Zahlkonto**, welcher Betrag zur Überweisung bereitsteht. [Etsy-Zahlkonto](https://www.etsy.com/your/account/payments)
 - **Algora-Prämie**. Öffne deine Transaktionen, prüfe die Gutschrift und richte bei Bedarf dein Auszahlungskonto ein. [Algora-Transaktionen](https://algora.io/user/transactions)
 - **PayPal-Guthaben**. Öffne die Wallet und wähle „Geld abbuchen“. Prüfe Betrag und Zielkonto bei PayPal. [PayPal-Anleitung](https://www.paypal.com/at/cshelp/article/wie-kann-ich-von-meinem-paypal-konto-geld-abbuchen-help394)
 - **Eigenes Stripe-Konto**. Prüfe im Dashboard verfügbare Beträge, Auszahlungsplan und Status. Ob eine manuelle Auszahlung möglich ist, hängt von deinem Konto ab. [Stripe-Auszahlungen](https://docs.stripe.com/payouts)

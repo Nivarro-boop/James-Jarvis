@@ -41,6 +41,9 @@ jobs:
       - name: Frontend testen
         run: npm run test
 
+      - name: Stimmserver testen
+        run: python -B -m unittest discover -s voice-server
+
       - name: Frontend bauen (TypeScript + Vite)
         run: npm run build
 

@@ -400,7 +400,7 @@ function mockBackend(): Backend {
     } else if (/quiz|teste mich|test mich/i.test(text)) {
       emit({ type: "activity", id: "a" + id, tool: "quiz", label: "Quiz: Hauptstädte Europas", status: "done", detail: null });
       emit({ type: "panel", id: "p" + id, kind: "quiz", title: "Quiz — Hauptstädte Europas", data: { topic: "Hauptstädte Europas", questions: [
-        { question: "Was ist die Hauptstadt von Österreich?", options: ["Salzburg", "Wien", "Graz", "Innsbruck"], answer: 1, explanation: "Wien ist Hauptstadt und zugleich das größte Bundesland Österreichs." },
+        { question: "Was ist die Hauptstadt von Österreich?", options: ["Salzburg", "Wien", "Graz", "Innsbruck"], answer: 1, explanation: "Wien ist die Hauptstadt Österreichs und zugleich ein eigenes Bundesland." },
         { question: "Welche Stadt ist die Hauptstadt der Schweiz?", options: ["Zürich", "Genf", "Bern", "Basel"], answer: 2, explanation: "Bern ist Bundesstadt und Sitz von Regierung und Parlament; Zürich ist nur die größte Stadt." },
         { question: "Wie heißt die Hauptstadt von Portugal?", options: ["Porto", "Lissabon", "Faro"], answer: 1, explanation: "Lissabon liegt an der Mündung des Tejo." },
         { question: "Welche Hauptstadt liegt an der Donau?", options: ["Prag", "Warschau", "Budapest", "Berlin"], answer: 2, explanation: "Budapest, Wien, Bratislava und Belgrad liegen an der Donau; Prag liegt an der Moldau." },

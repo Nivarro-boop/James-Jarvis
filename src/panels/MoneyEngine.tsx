@@ -1,13 +1,13 @@
 // Dashboard der Jarvis Money Engine: Pipeline, Freigaben, Produkte, echte Zahlen, Ideen, Bericht und Protokoll.
-// Veröffentlichen, Verträge und Zahlungen macht immer der Mensch; hier gibt er nur frei und trägt Ergebnisse ein.
 
 import { useEffect, useState } from "react";
 import { BarChart3, Code2, FolderOpen, Radar, Store, Wallet } from "lucide-react";
 import { getBackend } from "../backend";
-import { verifyAndSaveKey } from "../setupLogic";
 import { centsOf, moneyText } from "../earnings";
 import { useStore } from "../store";
 import { PanelLink } from "./PanelLink";
+import { PayoutPanel } from "./PayoutPanel";
+import { DodoShop, type DodoState } from "./DodoShop";
 
 type Item = { id: number; status: string; data: any; created: number; updated: number };
 export interface EngineStatus {
@@ -16,7 +16,7 @@ export interface EngineStatus {
   finance: { income: Record<string, number>; expenses: Record<string, number>; profit: Record<string, number>; estimated_costs: Record<string, number> };
   approvals: Item[]; products: Item[]; ideas: Item[];
   log: { id: number; time: number; module: string; level: string; text: string }[];
-  report: string; demo?: boolean;
+  report: string; demo?: boolean; dodo?: DodoState;
 }
 
 const STATUS: Record<string, string> = {
@@ -65,6 +65,8 @@ export function MoneyEnginePanel({ data }: { data: any }) {
     { icon: Wallet, title: "Revenue Tracker", text: "Echte Einnahmen und Kosten", value: `Gewinn ${totals(status.finance.profit)}`, key: "Revenue" },
   ];
   return <div className="engine">
+    <DodoShop state={status.dodo ?? {}} demo={!!status.demo} busy={busy} act={act} />
+    <h4>Weitere Produktideen entwickeln</h4>
     <ol className="engine-pipeline">
       {stages.map(({ icon: Icon, title, text, value, key }) => <li key={title} className={status.running && (stage === key || (key === "Product Creator" && stage === "Qualitätsprüfung")) ? "active" : ""}>
         <Icon aria-hidden="true" /><strong>{title}</strong><small>{text}</small><span>{value}</span></li>)}
@@ -79,8 +81,7 @@ export function MoneyEnginePanel({ data }: { data: any }) {
     </div>
     {status.demo && <p className="panel-note">Browservorschau: Beispieldaten, nichts davon ist echt. Die Engine arbeitet nur in der Desktop-App mit echter KI.</p>}
     {error && <p role="alert">{error}</p>}
-    <p className="panel-note">Wichtige Aktionen wie Veröffentlichen, Verträge und Zahlungen brauchen deine Freigabe und machst du selbst.</p>
-    <Gumroad demo={!!status.demo} busy={busy} act={act} />
+    <p className="panel-note">Für eigene Produktideen erstellt James Entwürfe zur Freigabe.</p>
 
     {status.approvals.length > 0 && <section className="engine-section"><h4>Freigaben ({status.approvals.length})</h4>
       <ul className="engine-list">{status.approvals.map(a => <li key={a.id} className="engine-approval">
@@ -98,7 +99,8 @@ export function MoneyEnginePanel({ data }: { data: any }) {
         : <ul className="engine-list">{status.products.map(product => <ProductRow key={product.id} product={product} busy={busy} act={act} />)}</ul>}
     </section>
 
-    <section className="engine-section"><h4>Finanzen (nur echte Zahlen)</h4>
+    <section className="engine-section"><h4>{status.demo ? "Finanzen (Beispieldaten)" : "Erfasste Finanzen"}</h4>
+      <small className="muted">Dodo-Zahlungen stehen oben beim Direktverkauf. Diese Summen enthalten die Buchungen der übrigen Produkte.</small>
       <div className="cash-row">
         <span><small>Einnahmen</small><strong>{totals(status.finance.income)}</strong></span>
         <span><small>Ausgaben</small><strong>{totals(status.finance.expenses)}</strong></span>
@@ -106,6 +108,7 @@ export function MoneyEnginePanel({ data }: { data: any }) {
       </div>
       <small className="muted">KI-Kosten (Schätzung, nicht in den echten Zahlen): {totals(status.finance.estimated_costs)}</small>
       <Expense busy={busy} act={act} />
+      <details><summary>Wie bekomme ich mein Geld?</summary><PayoutPanel productsOnly /></details>
     </section>
 
     {status.ideas.length > 0 && <section className="engine-section"><h4>Ideen</h4>
@@ -142,7 +145,7 @@ function ProductRow({ product, busy, act }: { product: Item; busy: boolean; act:
       {d.url && <PanelLink href={d.url}>Verkaufsseite ↗</PanelLink>}
       <div className="engine-inline">
         <input value={amount} onChange={e => setAmount(e.target.value)} inputMode="decimal" placeholder="Betrag in €" aria-label="Verkaufsbetrag in Euro" />
-        <button type="button" disabled={busy || cents === null} onClick={() => void act({ action: "sale", id: product.id, cents, currency: "EUR", note: "" }).then(() => setAmount(""))}>Verkauf eintragen</button>
+        <button type="button" disabled={busy || cents === null} onClick={() => void act({ action: "sale", id: product.id, cents, currency: "EUR", note: "" }).then(result => { if (result) setAmount(""); })}>Verkauf eintragen</button>
       </div>
       <details><summary>Kundenfrage beantworten</summary>
         <textarea value={question} onChange={e => setQuestion(e.target.value)} rows={3} placeholder="Frage des Kunden einfügen" aria-label="Kundenfrage" />
@@ -160,40 +163,6 @@ function Expense({ busy, act }: { busy: boolean; act: (args: Record<string, unkn
   return <details><summary>Ausgabe eintragen</summary><div className="engine-inline">
     <input value={amount} onChange={e => setAmount(e.target.value)} inputMode="decimal" placeholder="Betrag in €" aria-label="Ausgabe in Euro" />
     <input value={note} onChange={e => setNote(e.target.value)} placeholder="Wofür? z. B. Etsy-Gebühr" aria-label="Wofür" />
-    <button type="button" disabled={busy || cents === null || !note.trim()} onClick={() => void act({ action: "expense", cents, currency: "EUR", note }).then(() => { setAmount(""); setNote(""); })}>Eintragen</button>
+    <button type="button" disabled={busy || cents === null || !note.trim()} onClick={() => void act({ action: "expense", cents, currency: "EUR", note }).then(result => { if (result) { setAmount(""); setNote(""); } })}>Eintragen</button>
   </div></details>;
-}
-
-const GUMROAD_SETTINGS = "https://app.gumroad.com/settings/advanced";
-
-/** Gumroad verbinden: Nach deinem Ja legt James das Produkt als Entwurf an, Verkäufe holt er alle 6 Stunden selbst. */
-function Gumroad({ demo, busy, act }: { demo: boolean; busy: boolean; act: (args: Record<string, unknown>) => Promise<any> }) {
-  const connected = useStore(s => !!s.secrets.gumroad);
-  const [key, setKey] = useState("");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  if (demo) return null;
-  if (connected) return <div className="engine-inline">
-    <span className="connection">Gumroad verbunden</span>
-    <button type="button" disabled={busy} onClick={() => void act({ action: "gumroad_sync" })}>Verkäufe von Gumroad holen</button>
-  </div>;
-  const save = async () => {
-    setSaving(true); setError("");
-    try {
-      const backend = await getBackend();
-      await verifyAndSaveKey(backend, "gumroad", key);
-      const boot = await backend.bootstrap();
-      useStore.setState({ secrets: boot.secrets ?? {} });
-      setKey("");
-    } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setSaving(false); }
-  };
-  return <details className="engine-section"><summary>Gumroad verbinden (weniger Handarbeit)</summary>
-    <p className="panel-note">Dann legt James freigegebene Produkte samt Dateien als unveröffentlichten Entwurf auf Gumroad an, und Verkäufe kommen automatisch in die Finanzen. Veröffentlichen klickst du selbst in Gumroad. In Gumroad unter Einstellungen → Erweitert eine Anwendung anlegen und „Generate access token“ wählen.</p>
-    <div className="engine-inline">
-      <input type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} placeholder="Gumroad-Zugangsschlüssel" aria-label="Gumroad-Zugangsschlüssel" />
-      <button type="button" className="primary" disabled={saving || !key.trim()} onClick={() => void save()}>Prüfen und speichern</button>
-    </div>
-    <PanelLink href={GUMROAD_SETTINGS}>Gumroad-Einstellungen öffnen ↗</PanelLink>
-    {error && <p role="alert">{error}</p>}
-  </details>;
 }

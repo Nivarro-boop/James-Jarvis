@@ -9,6 +9,7 @@ name = "jarvis_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+zip = { version = "4", default-features = false }
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

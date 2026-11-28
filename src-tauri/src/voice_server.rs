@@ -317,6 +317,13 @@ impl VoiceServer {
                     return Ok(());
                 }
                 if let Some(error) = health["error"].as_str().filter(|e| !e.is_empty()) {
+                    // Ein Ladefehler ist für diesen Prozess endgültig. Der nächste Start darf es neu versuchen.
+                    let mut running = self.running.lock().await;
+                    if running.as_ref().is_some_and(|server| server.token == token) {
+                        if let Some(mut server) = running.take() {
+                            let _ = server.child.kill().await;
+                        }
+                    }
                     bail!("Die Qwen-Stimme konnte nicht laden: {error}");
                 }
             }
@@ -354,13 +361,6 @@ impl VoiceServer {
             );
         }
         Ok(response.bytes().await?.to_vec())
-    }
-
-    /// Ends the server, for example to free the graphics memory.
-    pub async fn stop(&self) {
-        if let Some(mut server) = self.running.lock().await.take() {
-            let _ = server.child.kill().await;
-        }
     }
 }
 

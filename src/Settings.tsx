@@ -1,7 +1,7 @@
 import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
 import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
-import { setupProblems, verifyAndSaveKey } from "./setupLogic";
+import { localModelAvailable, setupProblems, verifyAndSaveKey } from "./setupLogic";
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
 import { localVoiceLabel, localVoiceRemove, localVoiceStored, localVoiceSynthesize } from "./localTts";
 import { permissionGroups, permissionsFrom } from "./security";
@@ -23,7 +23,7 @@ const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
 type LocalProvider = keyof typeof DEFAULT_LOCAL_MODEL;
 const LOCAL_PROVIDERS: LocalProvider[] = ["lmstudio", "ollama"];
 const LOCAL_NAMES: Record<LocalProvider, string> = { lmstudio: "LM Studio", ollama: "Ollama" };
-type LocalScan = { status: "loading" | "downloading" | "ready" | "error"; models: string[]; port: number; message: string; running?: boolean };
+type LocalScan = { status: "loading" | "downloading" | "ready" | "error" | "download-error"; models: string[]; port: number; message: string; running?: boolean };
 const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
   openai: "https://platform.openai.com/api-keys",
@@ -248,6 +248,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const problems = setupProblems(draft, connected, keys);
   /** Bei der Einrichtung lädt die Stimme nach dem Start im Hintergrund (`updateSettings`). */
   const save = async () => {
+    if (startBlocked) return;
     const accountProblems = setupProblems(draft, connected, keys, false);
     if (accountProblems.length) {
       setError(accountProblems.join(" "));
@@ -402,7 +403,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       models: { ...s.models, [provider]: model ?? (found.includes(s.models[provider]) ? s.models[provider] : found.includes(standard) ? standard : found[0] ?? "") },
     }));
   };
-  const scanLocal = async (download = false) => {
+  const scanLocal = async (download = false, retry = false) => {
     if (!isLocal) return;
     const generation = ++scanGeneration.current;
     const stale = () => generation !== scanGeneration.current;
@@ -437,7 +438,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       const withAny = order.find(p => (found(p)?.models.length ?? 0) > 0);
       const reachable = order.find(p => found(p));
       target = withStandard ?? withAny ?? reachable ?? primary;
-      wantDownload = !withAny && !!reachable && !autoDownloaded.current.has(target);
+      wantDownload = !withAny && !!reachable && (retry || !autoDownloaded.current.has(target));
     }
     let result = found(target);
     if (wantDownload && result && !result.models.includes(DEFAULT_LOCAL_MODEL[target])) {
@@ -449,7 +450,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         if (stale()) return;
         setScan(target, { models: result.models, port: result.port, running: result.running !== false });
       } catch (e) {
-        if (!stale()) setScan(target, { status: "error", message: messageOf(e) });
+        if (!stale()) setScan(target, { status: "download-error", models: result.models, port: result.port, message: messageOf(e) });
         return;
       }
     }
@@ -457,15 +458,16 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   };
   useEffect(() => {
     if (section !== "general" || !isLocal) { scanGeneration.current++; return; }
-    if (skipScan.current) { skipScan.current = false; return; }
-    void scanLocal();
+    if (skipScan.current) skipScan.current = false;
+    else void scanLocal();
+    return () => { scanGeneration.current++; };
   }, [selected, section]);
   // Nach der Installation von Ollama oder LM Studio: beim Zurückkehren ins Fenster selbst weitersuchen.
   useEffect(() => {
     if (section !== "general" || !isLocal) return;
     const again = () => {
       const scans = LOCAL_PROVIDERS.map(p => localScans[p]);
-      if (scans.some(s => !s || s.status === "loading" || s.status === "downloading")) return;
+      if (scans.some(s => !s || s.status === "loading" || s.status === "downloading" || s.status === "download-error")) return;
       if (scans.some(s => s!.status === "ready" && s!.models.length > 0)) return;
       void scanLocal();
     };
@@ -478,9 +480,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const localMissing = isLocal && LOCAL_PROVIDERS.every(p => localScans[p]?.status === "error");
   const localDownloading = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "downloading");
   // Bei der Einrichtung startet James erst, wenn ein lokales Modell da ist; sonst schlüge die erste Frage fehl.
-  const startBlocked = onboarding && isLocal && (localBusy || localMissing);
+  const selectedModelReady = localModelAvailable(draft.models[selected], scan);
+  const startBlocked = onboarding && isLocal && (localBusy || !selectedModelReady);
+  const downloadError = LOCAL_PROVIDERS.map(p => localScans[p]).find(s => s?.status === "download-error");
   const startLabel = working ? "Bitte warten …" : !onboarding ? "Speichern" : !isLocal ? "James starten"
-    : localDownloading ? "Modell lädt …" : localBusy ? "Suche Modelle …" : localMissing ? "KI-Programm fehlt" : "James starten";
+    : localDownloading ? "Modell lädt …" : localBusy ? "Suche Modelle …" : localMissing ? "KI-Programm fehlt" : !selectedModelReady ? "Modell fehlt" : "James starten";
   const usage = useStore(s => s.localUsage);
   const modelDownload = useStore(s => s.modelDownload);
   const chooseSetup = (id: string) => {
@@ -530,7 +534,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           ? <><progress className="voice-progress" max={1} value={modelDownload} aria-label={`${DEFAULT_LOCAL_LABEL} wird geladen`} />Lade {DEFAULT_LOCAL_LABEL} · {Math.floor(modelDownload * 100)} %</>
           : <><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} (rund 3 GB, einmalig) …</>}</span>
           : localBusy ? <span className="local-scan"><span className="spinner" aria-hidden="true" />Suche KI auf diesem PC …</span>
-          : localReady.length > 0 ? <span className="connection">Bereit · {draft.models[selected]}</span>
+          : selectedModelReady ? <span className="connection">Bereit · {draft.models[selected]}</span>
           : localMissing ? <div className="local-install">
             <p>Dafür braucht James das kostenlose Programm Ollama. Installiere es und komm zurück, James macht dann den Rest.</p>
             <div className="setting-actions">
@@ -538,7 +542,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
               <button type="button" className="link-btn" disabled={working} onClick={() => chooseSetup("mock")}>Erst nur ausprobieren</button>
             </div>
           </div>
-          : <div className="setting-actions"><span className="local-error">Kein Modell gefunden.</span><button type="button" disabled={working} onClick={() => void scanLocal()}>Erneut suchen</button></div>}
+          : <div className="setting-actions"><span className="local-error">{downloadError?.message || "Kein Modell gefunden."}</span><button type="button" disabled={working} onClick={() => void scanLocal(false, true)}>{downloadError ? "Download erneut versuchen" : "Erneut suchen"}</button></div>}
       </div>}
       {isLocal && !onboarding && <div className="setting-card local-model">
         <h4>Lokale Modelle{localReady.length > 0 && <span className="connection">Verbunden</span>}{!localBusy && localReady.length === 0 && <span className="connection bad">Keine Modelle</span>}</h4>
@@ -549,7 +553,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
               : s.status === "downloading" ? <span className="local-scan" role="status">{modelDownload !== null
                 ? <><progress className="voice-progress" max={1} value={modelDownload} aria-label={`${DEFAULT_LOCAL_LABEL} wird geladen`} />Lade {DEFAULT_LOCAL_LABEL} · {Math.floor(modelDownload * 100)} % von rund 3 GB</>
                 : <><span className="spinner" aria-hidden="true" />Lade {DEFAULT_LOCAL_LABEL} herunter (rund 3 GB, einmalig) …</>}</span>
-              : s.status === "error" ? <span className="local-error">{s.message}</span>
+            : s.status === "error" || s.status === "download-error" ? <span className="local-error">{s.message}</span>
               : <span className="muted">{s.models.length === 1 ? "1 Modell" : `${s.models.length} Modelle`}{s.running === false ? " installiert · startet beim ersten Chat" : ""}</span>}
           </li>;
         })}</ul>

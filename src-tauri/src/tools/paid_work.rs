@@ -103,7 +103,7 @@ impl Tool for PayoutOptions {
         "payout_options"
     }
     fn description(&self) -> &'static str {
-        "Zeigt die Auszahlungswege für Algora-Prämien, PayPal- und Stripe-Guthaben. Der Nutzer öffnet seinen Anbieter und verwaltet dort seine Auszahlung. Dieses Werkzeug zeigt weder einen Kontostand noch einen Zahlungsstatus an."
+        "Zeigt die Auszahlungswege für Produktverkäufe über Dodo Payments oder Etsy, Algora-Prämien sowie Zahlungen über PayPal oder Stripe. Der Nutzer öffnet seinen Anbieter und prüft dort Guthaben und Auszahlungstermin."
     }
     fn label(&self, _: &Value) -> String {
         "Auszahlungswege anzeigen".into()

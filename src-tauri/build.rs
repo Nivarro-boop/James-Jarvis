@@ -1,4 +1,18 @@
 fn main() {
+    use std::io::Write;
+    let planner = "products/Umzugskisten-Planer.html";
+    println!("cargo:rerun-if-changed={planner}");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let archive = std::fs::File::create(output.join("Umzugskisten-Planer.zip")).unwrap();
+    let mut zip = zip::ZipWriter::new(archive);
+    zip.start_file(
+        "Umzugskisten-Planer.html",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(&std::fs::read(planner).unwrap()).unwrap();
+    zip.finish().unwrap();
+
     let source = "google-client.local.json";
     println!("cargo:rerun-if-changed={source}");
     let client = match std::fs::read(source) {

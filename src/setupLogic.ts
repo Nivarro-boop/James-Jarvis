@@ -10,6 +10,11 @@ type KeyBackend = {
   setSecret(key: string, value: string): Promise<boolean>;
 };
 
+/** A saved model name can outlive the model installed on the computer. */
+export function localModelAvailable(model: string | undefined, scan?: { status: string; models: string[] }): boolean {
+  return !!model && scan?.status === "ready" && scan.models.includes(model);
+}
+
 /** Never replace a working stored key with one the provider rejected. */
 export async function verifyAndSaveKey(backend: KeyBackend, provider: string, input: string): Promise<void> {
   const value = input.trim();

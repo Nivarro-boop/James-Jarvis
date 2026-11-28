@@ -9,6 +9,7 @@ fn endpoint(provider: &str) -> Result<&'static str> {
         "anthropic" => Ok("https://api.anthropic.com/v1/models"),
         "gemini" => Ok("https://generativelanguage.googleapis.com/v1beta/models"),
         "github" => Ok("https://api.github.com/user"),
+        "dodo" => Ok("https://live.dodopayments.com/products?page_size=1"),
         _ => bail!("Unbekannter Anbieter für die Schlüsselprüfung."),
     }
 }
@@ -38,7 +39,7 @@ pub async fn check(http: &reqwest::Client, provider: &str, key: &str) -> Result<
     let url = endpoint(provider)?;
     let request = http.get(url).timeout(Duration::from_secs(15));
     let request = match provider {
-        "openai" => request.bearer_auth(key),
+        "openai" | "dodo" => request.bearer_auth(key),
         "anthropic" => request
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01"),

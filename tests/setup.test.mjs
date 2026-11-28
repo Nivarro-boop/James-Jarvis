@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { setupProblems, verifyAndSaveKey } from "../src/setupLogic.ts";
+import { localModelAvailable, setupProblems, verifyAndSaveKey } from "../src/setupLogic.ts";
 import { speakText } from "../src/speech.ts";
 import { contextChanged } from "../src/security.ts";
 
@@ -17,6 +17,15 @@ test("local Ollama requires a model but no cloud credentials", () => {
   const draft = { provider: "ollama", models: { ollama: "qwen2.5:7b" } };
   assert.deepEqual(setupProblems(draft, {}, {}), []);
   assert.equal(setupProblems({ ...draft, models: {} }, {}, {}).length, 1);
+});
+
+test("local setup requires the selected model in a completed scan", () => {
+  assert.equal(localModelAvailable("qwen"), false);
+  for (const status of ["loading", "downloading", "error", "download-error"]) {
+    assert.equal(localModelAvailable("qwen", { status, models: ["qwen"] }), false);
+  }
+  assert.equal(localModelAvailable("qwen", { status: "ready", models: ["different"] }), false);
+  assert.equal(localModelAvailable("qwen", { status: "ready", models: ["qwen"] }), true);
 });
 
 test("demo works without credentials, but cloud microphone needs its own key", () => {

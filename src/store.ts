@@ -233,7 +233,7 @@ export const useStore = create<Store>((set, get) => ({
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
-        void prepareLocalVoice(boot.settings ?? {});
+        if (boot.settings?.setup_done) void prepareLocalVoice(boot.settings);
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();
     await initPromise;

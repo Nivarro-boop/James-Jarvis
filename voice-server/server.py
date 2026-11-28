@@ -43,13 +43,12 @@ def load_model(name: str) -> None:
             dtype=torch.bfloat16 if cuda else torch.float32,
             attn_implementation="sdpa",
         )
-        state.update(model=model, name=name, ready=True)
-        # A first short sentence warms up the GPU kernels.
-        with generate_lock:
-            model.generate_custom_voice(text="Hallo.", language="German", speaker="Ryan")
+        # The first synthesis also checks that this device can run the model.
+        model.generate_custom_voice(text="Hallo.", language="German", speaker="Ryan")
+        state.update(model=model, name=name, error="", ready=True)
         print("READY", flush=True)
     except Exception as error:  # reported through /health
-        state["error"] = f"{type(error).__name__}: {error}"
+        state.update(model=None, ready=False, error=f"{type(error).__name__}: {error}")
         traceback.print_exc()
 
 
@@ -99,15 +98,23 @@ class Handler(BaseHTTPRequestHandler):
             if length <= 0 or length > 64_000:
                 return self._json(400, {"error": "Ungültige Anfrage."})
             request = json.loads(self.rfile.read(length))
-            text = str(request.get("text", "")).strip()
-            speaker = str(request.get("speaker") or "Ryan")
-            language = str(request.get("language") or "German")
-            instruct = str(request.get("instruct") or "")[:300]
-            if not text or len(text) > MAX_TEXT or speaker not in SPEAKERS or language not in LANGUAGES:
-                return self._json(400, {"error": "Ungültiger Text, Sprecher oder Sprache."})
-            kwargs = {"text": text, "language": language, "speaker": speaker}
-            if instruct:
-                kwargs["instruct"] = instruct
+        except (ValueError, RecursionError):
+            return self._json(400, {"error": "Ungültige Anfrage."})
+        if not isinstance(request, dict):
+            return self._json(400, {"error": "JSON-Objekt erwartet."})
+        text = request.get("text")
+        speaker = request.get("speaker", "Ryan")
+        language = request.get("language", "German")
+        instruct = request.get("instruct", "")
+        if not (isinstance(text, str) and 0 < len(text.strip()) <= MAX_TEXT
+                and isinstance(speaker, str) and speaker in SPEAKERS
+                and isinstance(language, str) and language in LANGUAGES
+                and isinstance(instruct, str)):
+            return self._json(400, {"error": "Ungültiger Text, Sprecher oder Sprache."})
+        kwargs = {"text": text.strip(), "language": language, "speaker": speaker}
+        if instruct:
+            kwargs["instruct"] = instruct[:300]
+        try:
             with generate_lock:
                 wavs, rate = state["model"].generate_custom_voice(**kwargs)
             data = wav_bytes(wavs[0], rate)
@@ -156,10 +163,10 @@ def main() -> None:
     if args.parent:
         threading.Thread(target=exit_with_parent, args=(args.parent,), daemon=True).start()
     Handler.token = args.token
-    threading.Thread(target=load_model, args=(args.model,), daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"LISTENING {args.port}", flush=True)
-    server.serve_forever()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        threading.Thread(target=load_model, args=(args.model,), daemon=True).start()
+        print(f"LISTENING {args.port}", flush=True)
+        server.serve_forever()
 
 
 if __name__ == "__main__":

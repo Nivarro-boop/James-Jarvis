@@ -328,7 +328,7 @@ impl EngineAi {
 }
 
 pub struct Hooks {
-    pub notify: Arc<dyn Fn(&str, &str) + Send + Sync>,
+    pub notify: crate::autopilot::Notify,
     pub changed: Arc<dyn Fn(Value) + Send + Sync>,
 }
 
@@ -381,6 +381,17 @@ impl MoneyEngine {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    pub fn planner_preview(&self) -> Result<PathBuf> {
+        let dir = self.folder.join("Direktverkauf");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("Umzugskisten-Planer.html");
+        write_atomic(
+            &path,
+            include_bytes!("../products/Umzugskisten-Planer.html"),
+        )?;
+        Ok(path)
     }
 
     pub fn is_running(&self) -> bool {
@@ -448,19 +459,39 @@ impl MoneyEngine {
     }
 
     /// Alles fürs Dashboard: Pipeline, Freigaben, Produkte, Ideen, Finanzen, Protokoll, Bericht.
+    pub fn dodo_state(&self) -> Result<Value> {
+        Ok(self
+            .db
+            .engine_items("dodo_shop", 1)?
+            .into_iter()
+            .next()
+            .map(|item| item["data"].clone())
+            .unwrap_or_else(|| json!({})))
+    }
+
+    pub fn save_dodo(&self, data: &Value, now: i64) -> Result<Value> {
+        if let Some(row) = self.db.engine_items("dodo_shop", 1)?.first() {
+            self.db
+                .engine_update(int(row, "id"), "shop", Some(data), now)?;
+        } else {
+            self.db.engine_put("dodo_shop", "shop", data, now)?;
+        }
+        Ok(self.changed())
+    }
+
     pub fn status(&self) -> Value {
         let db = &self.db;
         let ideas = db.engine_items("idea", 200).unwrap_or_default();
         let products = db.engine_items("product", 200).unwrap_or_default();
         let approvals = db.engine_items("approval", 100).unwrap_or_default();
-        let money = db.engine_money_list(1000).unwrap_or_default();
+        let money = db.engine_money_list(15).unwrap_or_default();
         let report = db
             .engine_items("report", 1)
             .unwrap_or_default()
             .first()
             .map(|r| text(&r["data"], "text"))
             .unwrap_or_default();
-        let finance = engine_finance(&money);
+        let finance = engine_finance(&db.engine_money_totals().unwrap_or_default());
         let (open, decided): (Vec<Value>, Vec<Value>) = approvals
             .iter()
             .cloned()
@@ -474,6 +505,7 @@ impl MoneyEngine {
             "running": running,
             "step": step,
             "daily": cfg["daily"].as_bool().unwrap_or(false),
+            "dodo": self.dodo_state().unwrap_or(Value::Null),
             "last_cycle": int(&cfg, "last_cycle"),
             "folder": self.folder.to_string_lossy(),
             "pipeline": {
@@ -490,7 +522,7 @@ impl MoneyEngine {
             "decided": decided.into_iter().take(5).collect::<Vec<_>>(),
             "products": products.into_iter().take(20).collect::<Vec<_>>(),
             "ideas": ideas.into_iter().take(12).collect::<Vec<_>>(),
-            "money": money.into_iter().take(15).collect::<Vec<_>>(),
+            "money": money,
             "log": db.engine_logs(15).unwrap_or_default(),
             "report": report,
         })
@@ -574,7 +606,7 @@ impl MoneyEngine {
         self.step(&format!("Market Research: prüft „{}“ …", clip(&title, 50)));
         let judged = judge_research(&extract_json(&ai.research(JSON_ONLY, format!(
             "Du bist die Marktforschung. Prüfe mit web_search Nachfrage und Konkurrenz für dieses digitale Produkt (Suchanfragen, Marktplätze \
-             wie Etsy oder Gumroad, Foren). Idee: {title}. Nische: {}. Käufer: {}. Bewerte ehrlich: demand 1 bis 5, competition 1 bis 5 \
+             wie Etsy, Foren). Idee: {title}. Nische: {}. Käufer: {}. Bewerte ehrlich: demand 1 bis 5, competition 1 bis 5 \
              (5 = wenig Konkurrenz), Preisspanne vergleichbarer Produkte in Euro, Belege mit Link. Erfinde keine Zahlen; was du nicht findest, \
              lässt du weg.\nJSON: {{\"demand\": n, \"competition\": n, \"price_low\": n, \"price_high\": n, \"evidence\": [{{\"url\": \
              \"https://...\", \"note\": \"...\"}}], \"reasons\": \"...\"}}",
@@ -762,9 +794,9 @@ impl MoneyEngine {
             _ => "unbekannt".into(),
         };
         let listing = extract_json(&ai.ask(JSON_ONLY, format!(
-            "Du bist das Marketing. Schreibe den Verkaufstext für Gumroad oder Etsy: ehrlich, ohne übertriebene Versprechen, ohne erfundene \
+            "Du bist das Marketing. Schreibe den Verkaufstext für Etsy: ehrlich, ohne übertriebene Versprechen, ohne erfundene \
              Bewertungen oder Verkaufszahlen. Produkt: {name}. Beschreibung: {}. Käufer: {}. Preise vergleichbarer Produkte: {range}.\n\
-             JSON: {{\"title\": \"...\", \"description\": \"...\", \"tags\": [\"...\"], \"price_eur\": n, \"platform\": \"Gumroad oder Etsy\"}}",
+             JSON: {{\"title\": \"...\", \"description\": \"...\", \"tags\": [\"...\"], \"price_eur\": n}}",
             text(&data, "description"), text(&data, "buyer")
         )).await?)?;
         let title = field(&listing, "title", 140);
@@ -785,11 +817,7 @@ impl MoneyEngine {
             .map(|t| t.trim().to_string())
             .take(13)
             .collect();
-        let platform = if field(&listing, "platform", 20) == "Etsy" {
-            "Etsy"
-        } else {
-            "Gumroad"
-        };
+        let platform = "Etsy";
         let dir = PathBuf::from(field(&data, "folder", 1000));
         write_atomic(
             &dir.join("VERKAUFSTEXT.md"),
@@ -801,11 +829,9 @@ impl MoneyEngine {
         )?;
         data["listing"] = json!({ "title": title, "description": description, "tags": tags,
                                   "price_eur": price, "platform": platform });
-        self.db
-            .engine_update(id, "freigabe_nötig", Some(&data), now)?;
-        self.db.engine_put(
-            "approval",
-            "offen",
+        self.db.engine_request_approval(
+            id,
+            &data,
             &json!({ "action": "veröffentlichen", "product": id, "title": title, "price_eur": price,
                      "platform": platform, "text": utf8_prefix(&description, 600) }),
             now,
@@ -926,31 +952,7 @@ impl MoneyEngine {
 
     /// Freigabe beantworten. Bei „Ja“ wird das Produkt „freigegeben“; hochladen muss der Mensch (oder Gumroad-Entwurf).
     pub fn decide(&self, approval: i64, yes: bool, now: i64) -> Result<Value> {
-        let item = self.db.engine_get(approval)?;
-        let Some(item) = item.filter(|i| i["kind"] == "approval" && i["status"] == "offen") else {
-            bail!("Diese Freigabe gibt es nicht oder sie ist schon beantwortet.");
-        };
-        self.db
-            .engine_update(approval, if yes { "ja" } else { "nein" }, None, now)?;
-        let data = &item["data"];
-        let product = int(data, "product");
-        if product > 0 {
-            if let Some(p) = self.db.engine_get(product)? {
-                let mut pdata = p["data"].clone();
-                if yes {
-                    pdata["todo"] = json!(format!(
-                        "Auf {} hochladen und danach die Adresse eintragen.",
-                        data["platform"].as_str().unwrap_or("Gumroad")
-                    ));
-                }
-                self.db.engine_update(
-                    product,
-                    if yes { "freigegeben" } else { "abgelehnt" },
-                    Some(&pdata),
-                    now,
-                )?;
-            }
-        }
+        let data = self.db.engine_decide(approval, yes, now)?;
         self.note(
             now,
             "Sales Manager",
@@ -1003,74 +1005,27 @@ impl MoneyEngine {
     }
 
     pub fn attach_gumroad(&self, product: i64, draft: &Value, now: i64) -> Result<Value> {
-        let Some(item) = self.db.engine_get(product)? else {
-            bail!("Produkt nicht gefunden.");
+        let Some(gid) = draft["id"].as_str().filter(|id| !id.is_empty()) else {
+            bail!("Dem Gumroad-Entwurf fehlt die Produkt-ID.");
         };
-        let mut data = item["data"].clone();
-        data["gumroad_id"] = json!(draft["id"].as_str().unwrap_or(""));
-        data["gumroad_url"] = json!(draft["short_url"].as_str().unwrap_or(""));
-        data["todo"] = json!("Entwurf liegt auf Gumroad: dort prüfen und veröffentlichen. James erkennt das und holt die Verkäufe.");
-        self.db.engine_update(
+        let name = self.db.engine_attach_gumroad(
             product,
-            item["status"].as_str().unwrap_or("freigegeben"),
-            Some(&data),
+            gid,
+            draft["short_url"].as_str().unwrap_or(""),
             now,
         )?;
         self.note(
             now,
             "Sales Manager",
             "info",
-            &format!(
-                "Gumroad-Entwurf angelegt: „{}“.",
-                data["name"].as_str().unwrap_or("")
-            ),
+            &format!("Gumroad-Entwurf angelegt: „{name}“."),
         );
         Ok(self.changed())
     }
 
     /// Gleicht mit Gumroad ab: veröffentlichte Entwürfe gelten als veröffentlicht, neue Verkäufe (USD) als echte Einnahme.
     pub fn sync_gumroad(&self, sales: &BTreeMap<String, Value>, now: i64) -> Result<Value> {
-        let (mut published, mut booked) = (0, 0i64);
-        for item in self.db.engine_items("product", 200)? {
-            let mut data = item["data"].clone();
-            let gid = data["gumroad_id"].as_str().unwrap_or("").to_string();
-            let Some(s) = sales.get(&gid).filter(|_| !gid.is_empty()) else {
-                continue;
-            };
-            let id = int(&item, "id");
-            let mut status = item["status"].as_str().unwrap_or("").to_string();
-            if status == "freigegeben" && s["published"].as_bool().unwrap_or(false) {
-                status = "veröffentlicht".into();
-                let url = match s["short_url"].as_str() {
-                    Some(u) if !u.is_empty() => u.to_string(),
-                    _ => data["gumroad_url"].as_str().unwrap_or("").to_string(),
-                };
-                data["url"] = json!(url);
-                data["published_at"] = json!(now);
-                if let Some(map) = data.as_object_mut() {
-                    map.remove("todo");
-                }
-                published += 1;
-            }
-            let total = int(s, "sales_usd_cents");
-            let already = int(&data, "gumroad_booked_cents");
-            let delta = total - already;
-            if delta > 0 {
-                self.db.engine_money(
-                    now,
-                    "einnahme",
-                    delta,
-                    "USD",
-                    &format!("Verkauf: {}", data["name"].as_str().unwrap_or("")),
-                    "Gumroad (automatisch)",
-                    false,
-                    id,
-                )?;
-                booked += delta;
-            }
-            data["gumroad_booked_cents"] = json!(total.max(already));
-            self.db.engine_update(id, &status, Some(&data), now)?;
-        }
+        let (published, booked) = self.db.engine_sync_gumroad(sales, now)?;
         if published > 0 || booked > 0 {
             self.note(
                 now,
@@ -1089,28 +1044,16 @@ impl MoneyEngine {
     pub fn mark_published(&self, product: i64, url: &str, now: i64) -> Result<Value> {
         static HTTPS: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^https://\S{4,400}$").unwrap());
-        let item = self.db.engine_get(product)?;
-        let Some(item) = item.filter(|i| i["kind"] == "product" && i["status"] == "freigegeben")
-        else {
-            bail!("Nur freigegebene Produkte können als veröffentlicht gelten.");
-        };
         let address = url.trim();
         if !HTTPS.is_match(address) {
             bail!("Bitte die vollständige https-Adresse der Verkaufsseite eintragen.");
         }
-        let mut data = item["data"].clone();
-        data["url"] = json!(address);
-        data["published_at"] = json!(now);
-        if let Some(map) = data.as_object_mut() {
-            map.remove("todo");
-        }
-        self.db
-            .engine_update(product, "veröffentlicht", Some(&data), now)?;
+        let name = self.db.engine_publish(product, address, now)?;
         self.note(
             now,
             "Sales Manager",
             "info",
-            &format!("Veröffentlicht: „{}“.", data["name"].as_str().unwrap_or("")),
+            &format!("Veröffentlicht: „{name}“."),
         );
         Ok(self.changed())
     }
@@ -1310,6 +1253,24 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_counts_bookings_older_than_the_recent_list() {
+        let (engine, _, _) = engine();
+        engine
+            .db
+            .engine_money(1, "einnahme", 500, "EUR", "", "", false, 0)
+            .unwrap();
+        for _ in 0..1000 {
+            engine
+                .db
+                .engine_money(2, "ausgabe", 1, "EUR", "", "", false, 0)
+                .unwrap();
+        }
+        let status = engine.status();
+        assert_eq!(status["finance"]["profit"]["EUR"], -500);
+        assert_eq!(status["money"].as_array().unwrap().len(), 15);
+    }
+
+    #[test]
     fn report_and_lessons_use_only_real_numbers() {
         let status = json!({"pipeline": {"ideas": 3, "researched": 1, "rejected": 1, "products": 1,
             "approvals_open": 0, "freigegeben": 1, "published": 0}, "finance": engine_finance(&[])});
@@ -1410,6 +1371,14 @@ mod tests {
         assert_eq!(engine.approval_product(approval), id);
         engine.decide(approval, true, 1001).unwrap();
         assert!(engine.decide(approval, true, 1001).is_err());
+        assert!(engine.gumroad_job(id).is_none());
+        // Bestehende Gumroad-Produkte aus früheren Versionen weiter abgleichen.
+        let mut legacy = engine.db.engine_get(id).unwrap().unwrap()["data"].clone();
+        legacy["listing"]["platform"] = json!("Gumroad");
+        engine
+            .db
+            .engine_update(id, "freigegeben", Some(&legacy), 1001)
+            .unwrap();
         let job = engine.gumroad_job(id).unwrap();
         assert_eq!(job["price_cents"], 450);
         assert_eq!(job["files"].as_array().unwrap().len(), 2);

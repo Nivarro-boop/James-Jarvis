@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
@@ -10,7 +10,6 @@ import { VoiceControl } from "./VoiceControl";
 import { Settings, type SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
-import { PanelHost } from "./panels/PanelHost";
 import { ReminderAlerts } from "./panels/Reminders";
 import { readAnswer, stopReading, useStore } from "./store";
 import type { ChatMessage } from "./types";
@@ -18,6 +17,8 @@ import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
 
 import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+
+const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -473,7 +474,7 @@ export function App() {
             </> : <Welcome onActivate={activate} live={live} paused={suspended} />}
             <Feed key={conversationVersion} />
           </div>
-          <PanelHost />
+          {hasPanels && <Suspense fallback={<p role="status">Ansicht wird geladen …</p>}><PanelHost /></Suspense>}
         </main>
         <VoiceDock live={live} onLive={setLive} suspended={suspended} onSetup={openVoiceSettings} />
       </div>

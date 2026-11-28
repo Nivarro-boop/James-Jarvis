@@ -11,6 +11,7 @@ mod connectors;
 mod credentials;
 mod db;
 mod desktop;
+mod dodo;
 mod events;
 mod google;
 mod gumroad;
@@ -87,6 +88,8 @@ struct AppState {
 
 /// Dienste des Hauptprogramms für Werkzeuge und Befehle der Oberfläche.
 struct AppServices {
+    dodo_sync_lock: tokio::sync::Mutex<()>,
+    last_dodo_sync: std::sync::atomic::AtomicI64,
     autopilot: Arc<autopilot::Autopilot>,
     engine: Arc<money_engine::MoneyEngine>,
     db: Arc<Db>,
@@ -374,6 +377,46 @@ impl AppServices {
     }
 
     /// Befehle der Money Engine aus Oberfläche und Werkzeug. Fehler sind Meldungen für den Nutzer.
+    async fn sync_dodo(&self) -> anyhow::Result<serde_json::Value> {
+        let _guard = self.dodo_sync_lock.lock().await;
+        let now = unix_now();
+        self.last_dodo_sync.store(now, Ordering::SeqCst);
+        let token = self
+            .secrets
+            .get("dodo_api_key")
+            .ok_or_else(|| anyhow::anyhow!("Hinterlege den Live-Schlüssel von Dodo Payments."))?;
+        let shop = dodo::Shop {
+            http: &self.http,
+            token: &token,
+            api: dodo::API,
+        };
+        let mut state = self.engine.dodo_state()?;
+        let published = shop.publish(state["product_id"].as_str()).await;
+        match published {
+            Ok(id) => {
+                state["product_id"] = serde_json::json!(id);
+                state["url"] = serde_json::json!(format!(
+                    "https://checkout.dodopayments.com/buy/{id}?quantity=1"
+                ));
+                state["checked"] = serde_json::json!(now);
+                state["error"] = serde_json::Value::Null;
+                match shop.recent_payments(&id).await {
+                    Ok(payments) => {
+                        state["payments"] = serde_json::json!(payments);
+                        state["payments_checked"] = serde_json::json!(now);
+                        state["payments_error"] = serde_json::Value::Null;
+                    }
+                    Err(e) => state["payments_error"] = serde_json::json!(e.to_string()),
+                }
+            }
+            Err(e) => {
+                state["error"] = serde_json::json!(e.to_string());
+                state["url"] = serde_json::Value::Null;
+            }
+        }
+        self.engine.save_dodo(&state, now)
+    }
+
     async fn engine_command(&self, args: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let action = args["action"].as_str().unwrap_or("");
         let now = unix_now();
@@ -384,11 +427,22 @@ impl AppServices {
         if action == "status" {
             return Ok(self.engine.status());
         }
+        if action == "planner_preview" {
+            open::that_detached(self.engine.planner_preview()?)?;
+            return Ok(self.engine.status());
+        }
         let settings = self.settings.lock().unwrap().clone();
         if !settings.tool_permissions.business {
             anyhow::bail!("Aktiviere Business in den Einstellungen.");
         }
         match action {
+            "dodo_sync" => {
+                anyhow::ensure!(
+                    settings.tool_permissions.web,
+                    "Aktiviere Web & Wetter für den Zugriff auf Dodo Payments."
+                );
+                return self.sync_dodo().await;
+            }
             "approve" | "reject" => {
                 // Nur das Produkt dieser Freigabe; ältere, schon von Hand hochgeladene Produkte nicht erneut senden.
                 let product = self.engine.approval_product(id);
@@ -478,7 +532,20 @@ impl AppServices {
 
     /// Im Hintergrund: alle 6 Stunden Verkäufe von Gumroad holen und den täglichen Zyklus starten.
     async fn engine_tick(&self) {
+        if !self.settings.lock().unwrap().tool_permissions.business {
+            return;
+        }
         let now = unix_now();
+        let web = self.settings.lock().unwrap().tool_permissions.web;
+        if web
+            && self.secrets.has("dodo_api_key")
+            && now - self.last_dodo_sync.load(Ordering::SeqCst) >= 3600
+        {
+            if let Err(e) = self.sync_dodo().await {
+                self.engine
+                    .note(now, "Dodo Payments", "warnung", &e.to_string());
+            }
+        }
         if let Some(token) = self.secrets.get("gumroad_api_key") {
             if now - self.last_gumroad_sync.load(Ordering::SeqCst) >= 6 * 3600 {
                 if let Err(error) = self.gumroad_sync(&token).await {
@@ -606,6 +673,8 @@ impl AppState {
             )
         };
         let services = Arc::new(AppServices {
+            dodo_sync_lock: tokio::sync::Mutex::new(()),
+            last_dodo_sync: std::sync::atomic::AtomicI64::new(0),
             autopilot,
             engine,
             db: db.clone(),
@@ -822,6 +891,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             "google": state.secrets.has("google_session"),
             "github": state.secrets.has("github_api_key"),
             "gumroad": state.secrets.has("gumroad_api_key"),
+            "dodo": state.secrets.has("dodo_api_key"),
         },
         "tools": state.registry.specs_for(&settings.tool_permissions).iter().map(|s| &s.name).collect::<Vec<_>>(),
         "connectors": state.connectors.status(),
@@ -936,6 +1006,7 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         "elevenlabs_api_key",
         "github_api_key",
         "gumroad_api_key",
+        "dodo_api_key",
     ];
     // Zugangsschlüssel gehören zu einer eingerichteten Verbindung.
     let connector_token = connectors::token_owner(&key).is_some_and(|id| {
