@@ -170,8 +170,11 @@ const SPOKEN: [RegExp, string][] = [
   [/(\d)\s?EUR\b/g, "$1 Euro"],
   [/\b(\d{1,2}):(\d{2}):\d{2}(?=\s?Uhr\b)/g, "$1:$2"],
   // 10:05 Uhr → 10 Uhr 5; 10:00 Uhr → 10 Uhr
-  [/\b(\d{1,2}):00(?:\s?Uhr)?/g, "$1 Uhr"],
-  [/\b(\d{1,2}):0?(\d{1,2})(?:\s?Uhr)?/g, "$1 Uhr $2"],
+  // Nur echte Uhrzeiten: mit "Uhr" dahinter oder nach um/ab/bis/gegen/von/seit. Ein Spielstand 2:1 bleibt.
+  [/\b(\d{1,2}):00\s?Uhr\b/g, "$1 Uhr"],
+  [/\b(\d{1,2}):0?(\d{1,2})\s?Uhr\b/g, "$1 Uhr $2"],
+  [/(?<=\b(?:[Uu]m|[Aa]b|[Bb]is|[Gg]egen|[Vv]on|[Ss]eit)\s)(\d{1,2}):00\b/g, "$1 Uhr"],
+  [/(?<=\b(?:[Uu]m|[Aa]b|[Bb]is|[Gg]egen|[Vv]on|[Ss]eit)\s)(\d{1,2}):0?(\d{1,2})\b/g, "$1 Uhr $2"],
   // Tausenderpunkte würden als Satzende gelesen: 1.730,50 → 1730,50
   [/(?<=\d)\.(?=\d{3}(?:\D|$))/g, ""],
   [/\s[–—-]\s/g, ", "],

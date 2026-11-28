@@ -47,6 +47,17 @@ fn main() {
             "window_minimize",
             "window_hide",
             "window_close",
+            "window_toggle_maximize",
+            "manage_autopilot",
+            "manage_money_engine",
+            "local_usage",
+            "reset_local_usage",
+            "list_reminders",
+            "cancel_reminder",
+            "flashcards_session",
+            "flashcards_grade",
+            "delete_skill",
+            "delete_routine",
         ]),
     ))
     .expect("Tauri permissions could not be generated");

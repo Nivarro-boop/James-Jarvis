@@ -39,6 +39,10 @@ pub struct Settings {
     pub openai_voice: String,
     pub hotkey: String,
     pub autostart: bool,
+    /// Verbrauchsanzeige: Leistung des PCs beim Rechnen in Watt (5 bis 3000).
+    pub power_watts: i64,
+    /// Strompreis in Euro je kWh (0 bis 5).
+    pub power_price: f64,
     pub setup_done: bool,
     pub google_client_id: String,
     /// Von OpenAI beim ersten Login ausgestellte Client-ID (kein Geheimnis).
@@ -83,6 +87,8 @@ impl Default for Settings {
             openai_voice: String::new(),
             hotkey: "Alt+J".into(),
             autostart: false,
+            power_watts: 120,
+            power_price: 0.3,
             setup_done: false,
             google_client_id: String::new(),
             chatgpt_client_id: String::new(),
@@ -166,6 +172,12 @@ impl Settings {
         }
         if !crate::tts::valid_voice(&self.openai_voice) {
             anyhow::bail!("Unbekannte OpenAI-Stimme.");
+        }
+        if !(5..=3000).contains(&self.power_watts) {
+            anyhow::bail!("Die Leistung des PCs muss zwischen 5 und 3000 Watt liegen.");
+        }
+        if !(0.0..=5.0).contains(&self.power_price) {
+            anyhow::bail!("Der Strompreis muss zwischen 0 und 5 Euro je kWh liegen.");
         }
         crate::connectors::validate(&self.connectors)?;
         if serde_json::to_vec(self)?.len() > 64_000 {

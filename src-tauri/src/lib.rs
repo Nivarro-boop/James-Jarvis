@@ -3,6 +3,7 @@
 
 use crate::network::ResponseExt;
 mod agent;
+mod autopilot;
 mod chatgpt;
 mod config;
 mod confirmations;
@@ -12,9 +13,11 @@ mod db;
 mod desktop;
 mod events;
 mod google;
+mod gumroad;
 mod learning;
 mod local_llm;
 mod memory;
+mod money_engine;
 mod network;
 mod oauth;
 mod ocr;
@@ -22,6 +25,7 @@ mod secrets;
 mod security;
 mod tools;
 mod tts;
+mod usage;
 mod voice_server;
 mod webfetch;
 
@@ -75,6 +79,441 @@ struct AppState {
     pending: Arc<PendingConfirmations>,
     /// Hinweise vom Start, z. B. beiseitegelegte defekte Dateien.
     startup_warnings: Vec<String>,
+    /// Autopilot und andere Dienste, die Werkzeuge des Hauptagenten nutzen.
+    services: Arc<AppServices>,
+    /// Verbrauch lokaler Modelle.
+    usage: Arc<usage::UsageMeter>,
+}
+
+/// Dienste des Hauptprogramms für Werkzeuge und Befehle der Oberfläche.
+struct AppServices {
+    autopilot: Arc<autopilot::Autopilot>,
+    engine: Arc<money_engine::MoneyEngine>,
+    db: Arc<Db>,
+    settings: Arc<Mutex<Settings>>,
+    secrets: Arc<Secrets>,
+    http: reqwest::Client,
+    chatgpt_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Letzter Abgleich mit Gumroad (Unix-Sekunden).
+    last_gumroad_sync: std::sync::atomic::AtomicI64,
+}
+
+fn unix_now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl AppServices {
+    /// Startet, zeigt, prüft oder stoppt den Autopiloten. Fehler sind Meldungen für die Oberfläche.
+    async fn autopilot_command(
+        &self,
+        action: &str,
+        seconds: Option<i64>,
+        funded: bool,
+    ) -> anyhow::Result<serde_json::Value> {
+        match action {
+            "status" => return Ok(self.autopilot.status()),
+            "stop" => return Ok(self.autopilot.stop()),
+            "check" => {
+                let token = self.secrets.get("github_api_key").ok_or_else(|| {
+                    anyhow::anyhow!("Ohne GitHub-Schlüssel kann James den Stand nicht prüfen.")
+                })?;
+                return self.autopilot.check_payments(&token).await;
+            }
+            "start" => {}
+            _ => anyhow::bail!("Unbekannte Autopilot-Aktion."),
+        }
+        let settings = self.settings.lock().unwrap().clone();
+        if !settings.tool_permissions.business || !settings.tool_permissions.web {
+            anyhow::bail!("Aktiviere Business und Web & Wetter in den Einstellungen.");
+        }
+        let name = settings.provider.as_str();
+        if matches!(name, "mock" | "ollama" | "lmstudio") {
+            anyhow::bail!("Der Autopilot braucht ChatGPT oder einen API-Schlüssel. Die KI auf diesem PC ist für echte Aufträge zu schwach.");
+        }
+        let token = self
+            .secrets
+            .get("github_api_key")
+            .ok_or_else(|| anyhow::anyhow!("Bitte zuerst einen GitHub-Schlüssel hinterlegen."))?;
+        let seconds = seconds.ok_or_else(|| anyhow::anyhow!("Bitte eine Dauer angeben."))?;
+        let provider = pick_provider(&settings, &self.secrets, &self.http, &self.chatgpt_lock)?;
+        self.autopilot.start(
+            seconds,
+            provider,
+            token,
+            chrono::Utc::now().timestamp(),
+            name == "chatgpt",
+            funded,
+        )
+    }
+
+    /// Im Hintergrund: alle 6 Stunden den Geld-Stand holen und bei Bedarf einen Lauf aus den Einnahmen starten.
+    async fn autopilot_tick(&self, app: &AppHandle) {
+        let now = chrono::Utc::now().timestamp();
+        let Some(token) = self.secrets.get("github_api_key") else {
+            return;
+        };
+        let allowed = {
+            let settings = self.settings.lock().unwrap();
+            settings.tool_permissions.business && settings.tool_permissions.web
+        };
+        if !allowed {
+            return;
+        }
+        // So landen bezahlte Prämien auch ohne neuen Lauf in der Kasse.
+        if now - self.autopilot.last_check() >= 6 * 3600 {
+            let _ = self.autopilot.check_payments(&token).await;
+        }
+        if !self.autopilot.wants_funded_run(now) {
+            return;
+        }
+        // Kein passender Anbieter oder schon ein Lauf: beim nächsten Mal erneut.
+        if self
+            .autopilot_command("start", Some(7200), true)
+            .await
+            .is_ok()
+        {
+            desktop::notify(
+                app,
+                "Autopilot startet",
+                "Bezahlt aus deinen Einnahmen: James arbeitet 2 Stunden an neuen Aufträgen.",
+            );
+        }
+    }
+}
+
+impl AppServices {
+    /// KI für die Money Engine: Texte ohne Werkzeuge und Recherche nur mit Websuche; Freigaben werden immer abgelehnt.
+    fn engine_ai(&self, settings: &Settings) -> anyhow::Result<money_engine::EngineAi> {
+        use futures_util::future::BoxFuture;
+        use std::sync::atomic::AtomicI64;
+        let name = settings.provider.as_str();
+        // Pauschale (ChatGPT-Plan) und lokale KI kosten nichts je Token; sonst gilt der Preis aus der Autopilot-Kasse.
+        let price_per_million = if matches!(name, "chatgpt" | "ollama" | "lmstudio") {
+            0.0
+        } else {
+            self.autopilot.status()["ledger"]["price_per_million"]
+                .as_f64()
+                .unwrap_or(5.0)
+        };
+        let provider: Arc<dyn Provider> = Arc::new(agent::Cancellable {
+            inner: pick_provider(settings, &self.secrets, &self.http, &self.chatgpt_lock)?,
+            cancel: self.engine.cancel.clone(),
+        });
+        let characters = Arc::new(AtomicI64::new(0));
+        let ask: money_engine::AskFn = {
+            let (provider, characters) = (provider.clone(), characters.clone());
+            Arc::new(
+                move |system: String,
+                      prompt: String|
+                      -> BoxFuture<'static, anyhow::Result<String>> {
+                    let (provider, characters) = (provider.clone(), characters.clone());
+                    Box::pin(async move {
+                        let messages = vec![Msg::user(prompt.clone())];
+                        let mut out = String::new();
+                        {
+                            let mut sink = |chunk: agent::providers::Chunk| {
+                                if let agent::providers::Chunk::Text(text) = chunk {
+                                    out.push_str(&text);
+                                }
+                            };
+                            provider
+                                .run(
+                                    agent::providers::Turn {
+                                        system: &system,
+                                        messages: &messages,
+                                        tools: &[],
+                                    },
+                                    &mut sink,
+                                )
+                                .await?;
+                        }
+                        characters.fetch_add(
+                            (system.len() + prompt.len() + out.len()) as i64,
+                            Ordering::SeqCst,
+                        );
+                        Ok(out)
+                    })
+                },
+            )
+        };
+        let research: money_engine::AskFn = {
+            let characters = characters.clone();
+            let (db, http, secrets) = (self.db.clone(), self.http.clone(), self.secrets.clone());
+            let (city, provider_name, web) = (
+                settings.city.clone(),
+                settings.provider.clone(),
+                settings.tool_permissions.web,
+            );
+            // Nur Websuche und Seiten lesen: kurze Werkzeugliste, damit auch lokale Modelle Platz für die Ergebnisse haben.
+            let registry = Arc::new(tools::Registry::only(&["web_search", "read_webpage"]));
+            Arc::new(
+                move |system: String,
+                      prompt: String|
+                      -> BoxFuture<'static, anyhow::Result<String>> {
+                    let (provider, characters, registry) =
+                        (provider.clone(), characters.clone(), registry.clone());
+                    let ctx = tools::ToolCtx {
+                        db: db.clone(),
+                        http: http.clone(),
+                        city: city.clone(),
+                        permissions: security::ToolPermissions {
+                            web,
+                            pc: false,
+                            music: false,
+                            notes: false,
+                            business: false,
+                            memory: false,
+                            google_read: false,
+                            google_write: false,
+                            connectors: false,
+                            shell: false,
+                        },
+                        provider_name: provider_name.clone(),
+                        secrets: secrets.clone(),
+                        services: None,
+                    };
+                    Box::pin(async move {
+                        let quiet: Emitter = Arc::new(|_| {});
+                        let mut local = vec![Msg::user(prompt)];
+                        agent::run_turn(
+                            provider.as_ref(),
+                            registry.as_ref(),
+                            &ctx,
+                            &quiet,
+                            &agent::DenyAll,
+                            &system,
+                            &mut local,
+                            0,
+                        )
+                        .await?;
+                        let used =
+                            system.len() + local.iter().map(|m| m.content.len()).sum::<usize>();
+                        characters.fetch_add(used as i64, Ordering::SeqCst);
+                        Ok(local
+                            .last()
+                            .filter(|m| m.role == "assistant")
+                            .map(|m| m.content.clone())
+                            .unwrap_or_default())
+                    })
+                },
+            )
+        };
+        Ok(money_engine::EngineAi {
+            ask,
+            research,
+            characters,
+            price_per_million,
+        })
+    }
+
+    /// Legt nach einer Freigabe den Gumroad-Entwurf an, wenn ein Schlüssel da ist und das Produkt zu Gumroad soll.
+    async fn gumroad_draft(&self, product: i64) {
+        let Some(token) = self.secrets.get("gumroad_api_key") else {
+            return;
+        };
+        let Some(job) = self.engine.gumroad_job(product) else {
+            return;
+        };
+        let gumroad = gumroad::Gumroad {
+            http: &self.http,
+            token: &token,
+        };
+        let result: anyhow::Result<()> = async {
+            let mut urls = Vec::new();
+            for path in job["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str())
+            {
+                let path = PathBuf::from(path);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                urls.push(gumroad.upload(&name, tokio::fs::read(&path).await?).await?);
+            }
+            let tags: Vec<String> = job["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect();
+            let draft = gumroad
+                .create_draft(
+                    job["name"].as_str().unwrap_or(""),
+                    job["description"].as_str().unwrap_or(""),
+                    job["price_cents"].as_i64().unwrap_or(0),
+                    &tags,
+                    &urls,
+                )
+                .await?;
+            self.engine.attach_gumroad(product, &draft, unix_now())?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.engine.note(
+                unix_now(),
+                "Sales Manager",
+                "fehler",
+                &format!("Gumroad-Entwurf nicht angelegt: {error} Bitte selbst hochladen."),
+            );
+        }
+    }
+
+    async fn gumroad_sync(&self, token: &str) -> anyhow::Result<serde_json::Value> {
+        self.last_gumroad_sync.store(unix_now(), Ordering::SeqCst);
+        let sales = gumroad::Gumroad {
+            http: &self.http,
+            token,
+        }
+        .sales()
+        .await?;
+        self.engine.sync_gumroad(&sales, unix_now())
+    }
+
+    /// Befehle der Money Engine aus Oberfläche und Werkzeug. Fehler sind Meldungen für den Nutzer.
+    async fn engine_command(&self, args: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        let action = args["action"].as_str().unwrap_or("");
+        let now = unix_now();
+        let id = args["id"].as_i64().unwrap_or(0);
+        let cents = args["cents"].as_i64().unwrap_or(0);
+        let text = |key: &str| args[key].as_str().unwrap_or("").to_string();
+        let currency = args["currency"].as_str().unwrap_or("EUR").to_string();
+        if action == "status" {
+            return Ok(self.engine.status());
+        }
+        let settings = self.settings.lock().unwrap().clone();
+        if !settings.tool_permissions.business {
+            anyhow::bail!("Aktiviere Business in den Einstellungen.");
+        }
+        match action {
+            "approve" | "reject" => {
+                // Nur das Produkt dieser Freigabe; ältere, schon von Hand hochgeladene Produkte nicht erneut senden.
+                let product = self.engine.approval_product(id);
+                let snapshot = self.engine.decide(id, action == "approve", now)?;
+                if action == "reject" {
+                    return Ok(snapshot);
+                }
+                if product > 0 {
+                    self.gumroad_draft(product).await;
+                }
+                return Ok(self.engine.status());
+            }
+            "gumroad_sync" => {
+                let token = self
+                    .secrets
+                    .get("gumroad_api_key")
+                    .ok_or_else(|| anyhow::anyhow!("Bitte zuerst Gumroad verbinden."))?;
+                return self.gumroad_sync(&token).await;
+            }
+            "published" => return self.engine.mark_published(id, &text("url"), now),
+            "sale" => {
+                return self
+                    .engine
+                    .record_sale(id, cents, &currency, &text("note"), now)
+            }
+            "expense" => {
+                return self
+                    .engine
+                    .record_expense(cents, &currency, &text("note"), now)
+            }
+            "daily" => {
+                return self
+                    .engine
+                    .set_daily(args["daily"].as_bool().unwrap_or(false), now)
+            }
+            "stop" => {
+                self.engine.cancel.store(true, Ordering::SeqCst);
+                return Ok(self.engine.status());
+            }
+            "open_folder" => {
+                std::fs::create_dir_all(self.engine.folder())?;
+                open::that_detached(self.engine.folder())?;
+                return Ok(serde_json::Value::Null);
+            }
+            _ => {}
+        }
+        if settings.provider == "mock" {
+            anyhow::bail!(
+                "Die Money Engine braucht eine echte KI; die Demo kann sie nicht ausführen."
+            );
+        }
+        if action == "support" {
+            // Ein laufender Zyklus, den der Mensch gerade stoppt, soll nicht durch die Kundenantwort weiterlaufen.
+            if !self.engine.is_running() {
+                self.engine.cancel.store(false, Ordering::SeqCst);
+            }
+            let ai = self.engine_ai(&settings)?;
+            let reply = self
+                .engine
+                .support_reply(&ai, id, &text("question"))
+                .await?;
+            return Ok(serde_json::json!({ "reply": reply }));
+        }
+        if action != "run" {
+            anyhow::bail!("Unbekannte Aktion der Money Engine.");
+        }
+        if !settings.tool_permissions.web {
+            anyhow::bail!("Aktiviere Web & Wetter: Die Marktforschung braucht die Websuche.");
+        }
+        self.engine.begin()?;
+        let ai = match self.engine_ai(&settings) {
+            Ok(ai) => ai,
+            Err(error) => {
+                self.engine.release();
+                return Err(error);
+            }
+        };
+        let engine = self.engine.clone();
+        tauri::async_runtime::spawn(async move {
+            engine.run_cycle(&ai, now).await;
+        });
+        let mut snapshot = self.engine.status();
+        snapshot["running"] = serde_json::json!(true);
+        snapshot["step"] = serde_json::json!("Startet …");
+        Ok(snapshot)
+    }
+
+    /// Im Hintergrund: alle 6 Stunden Verkäufe von Gumroad holen und den täglichen Zyklus starten.
+    async fn engine_tick(&self) {
+        let now = unix_now();
+        if let Some(token) = self.secrets.get("gumroad_api_key") {
+            if now - self.last_gumroad_sync.load(Ordering::SeqCst) >= 6 * 3600 {
+                if let Err(error) = self.gumroad_sync(&token).await {
+                    self.engine.note(
+                        now,
+                        "Revenue Tracker",
+                        "warnung",
+                        &format!("Gumroad nicht erreichbar: {error}"),
+                    );
+                }
+            }
+        }
+        if self.engine.wants_daily_cycle(now) {
+            // Kein passender Anbieter: beim nächsten Durchlauf erneut.
+            let _ = self
+                .engine_command(&serde_json::json!({ "action": "run" }))
+                .await;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl tools::Services for AppServices {
+    async fn money_engine(&self, action: &str) -> anyhow::Result<serde_json::Value> {
+        self.engine_command(&serde_json::json!({ "action": action }))
+            .await
+    }
+
+    async fn autopilot(
+        &self,
+        action: &str,
+        seconds: Option<i64>,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.autopilot_command(action, seconds, false).await
+    }
 }
 
 /// Legt eine nicht lesbare Datei unter neuem Namen ab, damit James trotzdem
@@ -131,13 +570,58 @@ impl AppState {
             .https_only(true)
             .build()?;
         let connectors = Arc::new(connectors::Hub::new()?);
+        let settings = Arc::new(Mutex::new(settings));
+        let secrets = Arc::new(secrets);
+        let chatgpt_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let autopilot = {
+            let (notify_app, emit) = (app.clone(), emitter(app));
+            autopilot::Autopilot::new(
+                Some(dir.join("autopilot.json")),
+                http.clone(),
+                autopilot::Hooks {
+                    notify: Arc::new(move |title: &str, text: &str| {
+                        desktop::notify(&notify_app, title, text)
+                    }),
+                    changed: Arc::new(move |status: serde_json::Value| {
+                        emit(UiEvent::Autopilot { status })
+                    }),
+                },
+            )
+        };
+        let db = Arc::new(db);
+        let db_for_usage = db.clone();
+        let engine = {
+            let (notify_app, emit) = (app.clone(), emitter(app));
+            money_engine::MoneyEngine::new(
+                db.clone(),
+                dir.join("Money Engine"),
+                money_engine::Hooks {
+                    notify: Arc::new(move |title: &str, text: &str| {
+                        desktop::notify(&notify_app, title, text)
+                    }),
+                    changed: Arc::new(move |status: serde_json::Value| {
+                        emit(UiEvent::MoneyEngine { status })
+                    }),
+                },
+            )
+        };
+        let services = Arc::new(AppServices {
+            autopilot,
+            engine,
+            db: db.clone(),
+            last_gumroad_sync: std::sync::atomic::AtomicI64::new(0),
+            settings: settings.clone(),
+            secrets: secrets.clone(),
+            http: http.clone(),
+            chatgpt_lock: chatgpt_lock.clone(),
+        });
         Ok(Self {
-            settings: Arc::new(Mutex::new(settings)),
+            settings,
             settings_path,
-            secrets: Arc::new(secrets),
-            chatgpt_lock: Arc::new(tokio::sync::Mutex::new(())),
+            secrets,
+            chatgpt_lock,
             google_lock: tokio::sync::Mutex::new(()),
-            db: Arc::new(db),
+            db,
             http,
             registry: Arc::new(tools::Registry::standard().with_connectors(connectors.clone())),
             connectors,
@@ -152,6 +636,12 @@ impl AppState {
             voice: voice_server::VoiceServer::new(),
             pending: Arc::new(PendingConfirmations::default()),
             startup_warnings,
+            services,
+            usage: {
+                let meter = usage::UsageMeter::new(db_for_usage, emitter(app));
+                usage::install(meter.clone());
+                meter
+            },
         })
     }
 }
@@ -330,6 +820,8 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             "elevenlabs": state.secrets.has("elevenlabs_api_key"),
             "chatgpt": state.secrets.has("chatgpt_session"),
             "google": state.secrets.has("google_session"),
+            "github": state.secrets.has("github_api_key"),
+            "gumroad": state.secrets.has("gumroad_api_key"),
         },
         "tools": state.registry.specs_for(&settings.tool_permissions).iter().map(|s| &s.name).collect::<Vec<_>>(),
         "connectors": state.connectors.status(),
@@ -338,6 +830,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             .map(|c| &c.id)
             .collect::<Vec<_>>(),
         "warnings": state.startup_warnings,
+        "local_usage": state.usage.summary(),
     })
 }
 
@@ -441,6 +934,8 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         "openai_api_key",
         "gemini_api_key",
         "elevenlabs_api_key",
+        "github_api_key",
+        "gumroad_api_key",
     ];
     // Zugangsschlüssel gehören zu einer eingerichteten Verbindung.
     let connector_token = connectors::token_owner(&key).is_some_and(|id| {
@@ -526,12 +1021,12 @@ async fn chatgpt_models(state: State<'_, AppState>) -> Result<serde_json::Value,
         .await
         .map_err(|e| e.to_string())?;
     let status = response.status();
-    let body: serde_json::Value = response.bounded_json().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
         return Err(format!(
             "Modellliste konnte nicht geladen werden ({status})."
         ));
     }
+    let body: serde_json::Value = response.bounded_json().await.map_err(|e| e.to_string())?;
     let models: Vec<serde_json::Value> = body["models"]
         .as_array()
         .into_iter()
@@ -696,8 +1191,9 @@ async fn transcribe_audio(
             }
         })?;
     let status = response.status();
-    let body: serde_json::Value = response.bounded_json().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
+        // Fehlerantworten sind nicht immer JSON; der Status soll trotzdem beim Nutzer ankommen.
+        let body: serde_json::Value = response.bounded_json().await.unwrap_or_default();
         return Err(format!(
             "Spracherkennung ({status}): {}",
             body.pointer("/error/message")
@@ -705,6 +1201,7 @@ async fn transcribe_audio(
                 .unwrap_or("API-Fehler")
         ));
     }
+    let body: serde_json::Value = response.bounded_json().await.map_err(|e| e.to_string())?;
     body["text"]
         .as_str()
         .map(str::to_owned)
@@ -837,6 +1334,74 @@ fn cancel_turn(state: State<'_, AppState>) {
     state.pending.deny_all();
 }
 
+/// Autopilot aus der Oberfläche: start, stop, status, check oder config.
+#[tauri::command]
+async fn manage_autopilot(
+    state: State<'_, AppState>,
+    action: String,
+    duration_seconds: Option<i64>,
+    self_funded: Option<bool>,
+    percent: Option<i64>,
+    price: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    let services = state.services.clone();
+    let result = if action == "config" {
+        services.autopilot.configure(
+            self_funded.unwrap_or(false),
+            percent.unwrap_or(50),
+            price.unwrap_or(5.0),
+        )
+    } else {
+        services
+            .autopilot_command(&action, duration_seconds, false)
+            .await
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// Verbrauch lokaler Modelle: heute, Monat, insgesamt und die letzte Anfrage.
+#[tauri::command]
+fn local_usage(state: State<'_, AppState>) -> serde_json::Value {
+    state.usage.summary()
+}
+
+#[tauri::command]
+fn reset_local_usage(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    state.usage.reset().map_err(|e| e.to_string())
+}
+
+/// Money Engine aus der Oberfläche: status, run, stop, approve, reject, published, sale, expense, daily,
+/// support, gumroad_sync oder open_folder.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn manage_money_engine(
+    state: State<'_, AppState>,
+    action: String,
+    id: Option<i64>,
+    cents: Option<i64>,
+    currency: Option<String>,
+    note: Option<String>,
+    url: Option<String>,
+    daily: Option<bool>,
+    question: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let args = money_engine::args_object(vec![
+        ("action", serde_json::json!(action)),
+        ("id", serde_json::json!(id)),
+        ("cents", serde_json::json!(cents)),
+        ("currency", serde_json::json!(currency)),
+        ("note", serde_json::json!(note)),
+        ("url", serde_json::json!(url)),
+        ("daily", serde_json::json!(daily)),
+        ("question", serde_json::json!(question)),
+    ]);
+    let services = state.services.clone();
+    services
+        .engine_command(&args)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<(), String> {
     let text = text.trim().to_string();
@@ -872,6 +1437,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
     let busy = state.busy.clone();
     let pending = state.pending.clone();
     let secrets = state.secrets.clone();
+    let services: Arc<dyn tools::Services> = state.services.clone();
     let cancel = state.cancel.clone();
     cancel.store(false, Ordering::SeqCst);
     let provider = agent::Cancellable {
@@ -909,6 +1475,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String) -> Res
             permissions,
             provider_name: settings.provider.clone(),
             secrets,
+            services: Some(services),
         };
         let mut system = agent_system_prompt(&settings);
         if !google_connected {
@@ -1204,6 +1771,9 @@ struct RoutineEnv {
 /// Prüft alle 5 Sekunden fällige Erinnerungen und alle 20 Sekunden fällige Routinen.
 fn start_schedule_worker(env: RoutineEnv) {
     use tools::schedule::{local_stamp, unix_now};
+    let env = Arc::new(env);
+    // Ids laufender Routinen: dieselbe Routine startet nie doppelt, Erinnerungen laufen weiter.
+    let running: Arc<std::sync::Mutex<std::collections::HashSet<i64>>> = Arc::default();
     tauri::async_runtime::spawn(async move {
         let emit = emitter(&env.app);
         let mut routines_checked: Option<std::time::Instant> = None;
@@ -1229,12 +1799,46 @@ fn start_schedule_worker(env: RoutineEnv) {
             {
                 routines_checked = Some(std::time::Instant::now());
                 for (id, prompt, at, days) in env.db.due_routines(now).unwrap_or_default() {
-                    run_routine(&env, &emit, id, prompt, at, days).await;
+                    let Some(slot) = RunningSlot::claim(&running, id) else {
+                        continue;
+                    };
+                    let env = env.clone();
+                    let emit = emit.clone();
+                    // Eigene Aufgabe: eine lange oder abstürzende Routine hält die Erinnerungen nicht auf.
+                    tauri::async_runtime::spawn(async move {
+                        let _slot = slot;
+                        run_routine(&env, &emit, id, prompt, at, days).await;
+                    });
                 }
             }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
+}
+
+/// Reserviert eine Routinen-Id, solange sie läuft; gibt sie beim Ende frei, auch nach einem Panic.
+struct RunningSlot {
+    set: Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
+    id: i64,
+}
+
+impl RunningSlot {
+    fn claim(set: &Arc<std::sync::Mutex<std::collections::HashSet<i64>>>, id: i64) -> Option<Self> {
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(id).then(|| RunningSlot {
+            set: set.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for RunningSlot {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
+    }
 }
 
 /// Führt eine Routine mit eigenem, leerem Verlauf aus. Aktionen mit Freigabe werden immer abgelehnt.
@@ -1277,6 +1881,7 @@ async fn run_routine(
             permissions,
             provider_name: settings.provider.clone(),
             secrets: env.secrets.clone(),
+            services: None,
         };
         let quiet: Emitter = Arc::new(|_| {});
         let mut local = vec![Msg::user(prompt.clone())];
@@ -1305,7 +1910,14 @@ async fn run_routine(
     .await
     .unwrap_or_else(|error: anyhow::Error| format!("Fehler: {error}"));
     let stored: String = result.chars().take(4000).collect();
-    let _ = env.db.routine_done(id, unix_now(), next, &stored);
+    // Wurde die Routine inzwischen geändert oder gelöscht, gehört das Ergebnis nicht mehr zu ihr.
+    if !env
+        .db
+        .routine_done(id, &prompt, &at, days, unix_now(), next, &stored)
+        .unwrap_or(false)
+    {
+        return;
+    }
     emit(UiEvent::Routine {
         id,
         prompt: prompt.clone(),
@@ -1366,6 +1978,8 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Wenn der Nutzer lernen will, erkläre Schritt für Schritt mit einem Beispiel und prüfe das Verständnis mit einer kurzen Rückfrage, \
          statt nur die Lösung zu nennen. Lernkarten legst du mit flashcards_add an (eine Sache pro Karte), abgefragt wird mit flashcards_review und flashcards_grade. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
          Sollst du bezahlte Arbeit finden, starte earning_research für die genannte Dauer, in Sekunden umgerechnet. Bei fehlender Dauer frage nach. Für Status und Stopp nutze dieselbe Funktion. \
+         Will der Nutzer, dass du allein arbeitest und einreichst, während er weg ist (Autopilot), nutze start_autopilot mit der Dauer; Stand und Stopp über autopilot_status. \
+         Fragt der Nutzer, wo sein Geld ist oder wie er es bekommt, nutze money_status. \
          Gibt der Nutzer konkrete bezahlte Aufträge zum Vergleich an, verwende plan_paid_work mit dem verfügbaren Zeitbudget. Beachte Fähigkeiten, Kosten, Aufwand und Bedingungen. Erfinde keine Aufträge, Beträge oder Arbeitszeiten. \
          Wenn Treffer vorliegen, nenne eine passende Option mit Quellenlink und dem nächsten Schritt. Erstelle einen Entwurf, wenn der Nutzer danach fragt. Eine ausgeschriebene Prämie wird erst nach Annahme, Lieferung und Bezahlung zur Einnahme. Erfasse nur vom Nutzer bestätigte Einnahmen. \
          Bei Auszahlungswünschen zeige payout_options. Guthaben, Bankverbindung und Zahlungsstatus stehen beim jeweiligen Anbieter. Frage im Chat niemals nach Bankzugangsdaten. \
@@ -1408,6 +2022,16 @@ pub fn run() {
                 chatgpt_lock: state.chatgpt_lock.clone(),
                 registry: state.registry.clone(),
             });
+            {
+                let (services, handle) = (state.services.clone(), app.handle().clone());
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        services.autopilot_tick(&handle).await;
+                        services.engine_tick().await;
+                    }
+                });
+            }
             let connectors = state.settings.lock().unwrap().connectors.clone();
             if !connectors.is_empty() {
                 spawn_connector_refresh(&state, connectors);
@@ -1421,6 +2045,10 @@ pub fn run() {
             refresh_connectors,
             check_connector,
             manage_earning_research,
+            manage_autopilot,
+            manage_money_engine,
+            local_usage,
+            reset_local_usage,
             calculate_paid_work,
             get_bootstrap,
             save_settings,
@@ -1463,4 +2091,27 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("James konnte nicht starten");
+}
+
+#[cfg(test)]
+mod schedule_worker_tests {
+    use super::RunningSlot;
+    use std::sync::Arc;
+
+    #[test]
+    fn running_slot_blocks_duplicates_and_frees_after_panic() {
+        let set = Arc::default();
+        let slot = RunningSlot::claim(&set, 7).unwrap();
+        assert!(RunningSlot::claim(&set, 7).is_none());
+        assert!(RunningSlot::claim(&set, 8).is_some());
+        drop(slot);
+        assert!(RunningSlot::claim(&set, 7).is_some());
+        let set2 = set.clone();
+        let _ = std::thread::spawn(move || {
+            let _slot = RunningSlot::claim(&set2, 9).unwrap();
+            panic!("Routine abgestürzt");
+        })
+        .join();
+        assert!(RunningSlot::claim(&set, 9).is_some());
+    }
 }

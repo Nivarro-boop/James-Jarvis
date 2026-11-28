@@ -12,7 +12,17 @@ use providers::{Chunk, Msg, Provider, Turn};
 #[async_trait]
 pub trait Confirmer: Send + Sync {
     async fn ask(&self, id: &str, title: &str, detail: &str) -> bool;
+    /// true, sobald der Nutzer die laufende Antwort gestoppt hat.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
+
+/// Abgelehnte Werkzeuge eines Nutzerauftrags, geteilt mit allen Hilfsagenten.
+type DeniedTools = std::sync::Mutex<std::collections::HashSet<String>>;
+
+/// Ergebnistext für Werkzeuge, die nach einem Stopp nicht mehr ausgeführt werden.
+pub const TOOL_CANCELLED: &str = "Nicht ausgeführt: Antwort wurde gestoppt.";
 
 /// Aufgaben am PC brauchen oft mehrere Runden (ansehen, lesen, ändern, prüfen).
 const MAX_STEPS: usize = 10;
@@ -114,7 +124,7 @@ pub fn compact_tool_results(history: &mut [Msg], max_bytes: usize) {
 pub const OLD_TOOL_RESULT_BYTES: usize = 1500;
 
 /// Shortens an oversized tool result at a character boundary.
-fn clip(mut text: String, max_bytes: usize) -> String {
+pub fn clip(mut text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text;
     }
@@ -187,7 +197,16 @@ pub async fn run_turn(
     turn: u64,
 ) -> anyhow::Result<()> {
     run_turn_at(
-        provider, registry, ctx, emit, confirm, system, history, turn, 0,
+        provider,
+        registry,
+        ctx,
+        emit,
+        confirm,
+        system,
+        history,
+        turn,
+        0,
+        &DeniedTools::default(),
     )
     .await
 }
@@ -204,6 +223,7 @@ async fn run_turn_at(
     history: &mut Vec<Msg>,
     turn: u64,
     depth: u32,
+    denied_tools: &DeniedTools,
 ) -> anyhow::Result<()> {
     let direct = history
         .last()
@@ -213,7 +233,6 @@ async fn run_turn_at(
         .as_ref()
         .map_or(provider, |command| command as &dyn Provider);
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
-    let mut denied_tools = std::collections::HashSet::new();
     for _ in 0..MAX_STEPS {
         emit(UiEvent::State {
             state: "thinking".into(),
@@ -368,7 +387,7 @@ async fn run_turn_at(
             });
 
             if tool.risk() == Risk::Confirm {
-                if denied_tools.contains(&call.name) {
+                if denied_tools.lock().unwrap().contains(&call.name) {
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
                         tool: call.name.clone(),
@@ -395,7 +414,7 @@ async fn run_turn_at(
                     call.name, ctx.provider_name, arguments
                 );
                 if !confirm.ask(&call.id, &label, &detail).await {
-                    denied_tools.insert(call.name.clone());
+                    denied_tools.lock().unwrap().insert(call.name.clone());
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
                         tool: call.name.clone(),
@@ -413,11 +432,35 @@ async fn run_turn_at(
             ready.push((index, tool, label));
         }
 
+        // Nach einem Stopp laufen auch bereits freigegebene Werkzeuge nicht mehr an.
+        if !ready.is_empty() && confirm.cancelled() {
+            for (index, _, label) in ready.drain(..) {
+                let call = &calls[index];
+                emit(UiEvent::Activity {
+                    id: call.id.clone(),
+                    tool: call.name.clone(),
+                    label,
+                    status: "denied".into(),
+                    detail: Some(TOOL_CANCELLED.into()),
+                });
+                results[index] = Some(Msg::tool_result(&call.id, TOOL_CANCELLED));
+            }
+        }
+
         let finished = futures_util::future::join_all(ready.iter().map(|(index, tool, _)| {
             let call = &calls[*index];
             async move {
                 let outcome = if call.name == DELEGATE_TOOL {
-                    delegate(provider, registry, ctx, emit, confirm, &call.arguments).await
+                    delegate(
+                        provider,
+                        registry,
+                        ctx,
+                        emit,
+                        confirm,
+                        &call.arguments,
+                        denied_tools,
+                    )
+                    .await
                 } else {
                     tool.run(call.arguments.clone(), ctx).await
                 };
@@ -525,6 +568,9 @@ impl Confirmer for PrefixedConfirmer<'_> {
             .ask(id, &format!("{} – {title}", self.prefix), detail)
             .await
     }
+    fn cancelled(&self) -> bool {
+        self.inner.cancelled()
+    }
 }
 
 /// Erledigt Teilaufgaben gleichzeitig mit je einem Hilfsagenten: eigener, leerer Verlauf, kurzer eigener Prompt,
@@ -537,6 +583,7 @@ fn delegate<'a>(
     emit: &'a Emitter,
     confirm: &'a dyn Confirmer,
     args: &'a serde_json::Value,
+    denied_tools: &'a DeniedTools,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<crate::tools::Outcome>> + Send + 'a>,
 > {
@@ -633,6 +680,7 @@ fn delegate<'a>(
                     &mut history,
                     0,
                     1,
+                    denied_tools,
                 )
                 .await;
                 let (text, ok) = match outcome {
@@ -711,6 +759,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         }
     }
 
@@ -1023,6 +1072,92 @@ mod tests {
             .iter()
             .any(|e| matches!(e, UiEvent::AssistantDone { .. })));
         assert!(events.iter().any(|e| matches!(e, UiEvent::Speak { .. })));
+    }
+
+    // Confirmer nach einem Stopp: lehnt ab und meldet den Abbruch.
+    struct Stopped;
+    #[async_trait]
+    impl Confirmer for Stopped {
+        async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {
+            panic!("nach einem Stopp keine Freigabe mehr anfragen")
+        }
+        fn cancelled(&self) -> bool {
+            true
+        }
+    }
+
+    // Test-Provider: ruft einmal `name`, antwortet danach mit Text.
+    struct CallOnce(&'static str);
+    #[async_trait]
+    impl Provider for CallOnce {
+        fn id(&self) -> &'static str {
+            "test"
+        }
+        async fn run(&self, turn: Turn<'_>, sink: &mut providers::Sink<'_>) -> anyhow::Result<()> {
+            if turn.messages.iter().any(|m| m.role == "tool") {
+                sink(Chunk::Text("Ok.".into()));
+            } else {
+                sink(Chunk::ToolCall(providers::ToolCall {
+                    id: "c1".into(),
+                    name: self.0.into(),
+                    arguments: serde_json::json!({}),
+                }));
+            }
+            sink(Chunk::Done);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stop_prevents_queued_safe_tools_from_running() {
+        let (emit, log) = emitter();
+        let mut history = vec![Msg::user("Wie spät ist es?")];
+        block(run_turn(
+            &CallOnce("clock"),
+            &Registry::standard(),
+            &ctx(),
+            &emit,
+            &PrefixedConfirmer {
+                inner: &Stopped,
+                prefix: "Teilaufgabe 1".into(),
+            },
+            "",
+            &mut history,
+            1,
+        ))
+        .unwrap();
+        assert!(history
+            .iter()
+            .any(|m| m.role == "tool" && m.content == TOOL_CANCELLED));
+        let events = log.lock().unwrap();
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, UiEvent::Panel { kind, .. } if kind == "clock")));
+    }
+
+    #[test]
+    fn denial_is_shared_across_agents_of_one_request() {
+        let (emit, _log) = emitter();
+        let denied = DeniedTools::default();
+        denied.lock().unwrap().insert("list_notes".into());
+        let mut history = vec![Msg::user("Teilaufgabe: Notizen")];
+        // AllowAll würde freigeben; die geteilte Ablehnung muss vorher greifen.
+        block(run_turn_at(
+            &CallOnce("list_notes"),
+            &Registry::standard(),
+            &ctx(),
+            &emit,
+            &AllowAll,
+            "",
+            &mut history,
+            0,
+            1,
+            &denied,
+        ))
+        .unwrap();
+        assert!(history
+            .iter()
+            .any(|m| m.role == "tool" && m.content.starts_with("Freigabe bereits abgelehnt")));
     }
 
     // Test-Provider: Der Hauptagent verteilt zwei Teilaufgaben und ruft zugleich calc; Hilfsagenten rufen clock

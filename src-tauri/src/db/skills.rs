@@ -1,4 +1,4 @@
-//! Gelernte Fähigkeiten und die Suche in früheren Gesprächen. Gleiche Tabelle und Regeln wie im C++-Kern.
+//! Gelernte Fähigkeiten und die Suche in früheren Gesprächen. Gleiche Tabelle und Regeln wie im früheren C++-Kern.
 
 use super::{now, Db};
 use anyhow::{bail, Result};

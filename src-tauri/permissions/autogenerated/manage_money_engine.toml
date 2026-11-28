@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-manage-money-engine"
+description = "Enables the manage_money_engine command without any pre-configured scope."
+commands.allow = ["manage_money_engine"]
+
+[[permission]]
+identifier = "deny-manage-money-engine"
+description = "Denies the manage_money_engine command without any pre-configured scope."
+commands.deny = ["manage_money_engine"]

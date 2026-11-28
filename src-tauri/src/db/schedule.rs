@@ -1,4 +1,4 @@
-//! Erinnerungen und Routinen. Gleiche Tabellen und Grenzen wie im C++-Kern (native/src/db.cpp),
+//! Erinnerungen und Routinen. Gleiche Tabellen und Grenzen wie im früheren C++-Kern (native/src/db.cpp),
 //! damit eine vorhandene Datenbank in beiden Versionen gilt.
 
 use super::{now, Db};
@@ -111,12 +111,50 @@ impl Db {
         Ok(list)
     }
 
-    pub fn routine_done(&self, id: i64, ran: i64, next_run: i64, result: &str) -> Result<()> {
+    /// Speichert das Ergebnis nur, wenn die Routine unverändert ist (Id kann nach Löschen neu vergeben sein).
+    #[allow(clippy::too_many_arguments)]
+    pub fn routine_done(
+        &self,
+        id: i64,
+        prompt: &str,
+        at: &str,
+        days: i64,
+        ran: i64,
+        next_run: i64,
+        result: &str,
+    ) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE routines SET last_run = ?1, next_run = ?2, last_result = ?3 WHERE id = ?4",
-            params![ran, next_run, result, id],
-        )?;
-        Ok(())
+        Ok(conn.execute(
+            "UPDATE routines SET last_run = ?1, next_run = ?2, last_result = ?3 \
+             WHERE id = ?4 AND prompt = ?5 AND at = ?6 AND days = ?7",
+            params![ran, next_run, result, id, prompt, at, days],
+        )? > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::Db;
+
+    #[test]
+    fn routine_done_ignores_changed_or_reused_ids() {
+        let db = Db::memory().unwrap();
+        let id = db.add_routine("Wetter", "07:00", 31, 0).unwrap();
+        assert!(db
+            .routine_done(id, "Wetter", "07:00", 31, 1, 100, "Sonnig")
+            .unwrap());
+        assert!(!db
+            .routine_done(id, "Anderes", "07:00", 31, 1, 100, "x")
+            .unwrap());
+        assert!(!db
+            .routine_done(id, "Wetter", "08:00", 31, 1, 100, "x")
+            .unwrap());
+        assert!(!db
+            .routine_done(id, "Wetter", "07:00", 1, 1, 100, "x")
+            .unwrap());
+        assert!(db.delete_routine(id).unwrap());
+        assert!(!db
+            .routine_done(id, "Wetter", "07:00", 31, 1, 100, "x")
+            .unwrap());
     }
 }

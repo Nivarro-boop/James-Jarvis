@@ -1,5 +1,5 @@
 //! Lernkarten mit Wiederholungsplan (vereinfachtes SM-2), Tageszählung und Lernserie.
-//! Gleiche Tabellen, Regeln und Grenzen wie im C++-Kern (native/src/learn.cpp, native/src/db.cpp).
+//! Gleiche Tabellen, Regeln und Grenzen wie im früheren C++-Kern (native/src/learn.cpp, native/src/db.cpp).
 
 use super::{now, Db};
 use anyhow::{bail, Result};

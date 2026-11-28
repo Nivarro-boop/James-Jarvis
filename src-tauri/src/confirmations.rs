@@ -1,6 +1,13 @@
 //! One-shot approvals generated locally, never using model-supplied IDs.
 use crate::events::{Emitter, UiEvent};
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
 use tokio::{sync::oneshot, time::Instant};
 
 struct Entry {
@@ -29,6 +36,24 @@ impl Drop for Cleanup<'_> {
 
 impl PendingConfirmations {
     pub async fn ask(&self, title: &str, detail: &str, emit: &Emitter, lifetime: Duration) -> bool {
+        self.ask_unless(title, detail, emit, lifetime, &AtomicBool::new(false))
+            .await
+    }
+
+    /// Wie `ask`, lehnt aber sofort ab, wenn `cancel` gesetzt ist. Der Stopp wird
+    /// nach dem Eintragen erneut geprüft: Ein `deny_all`, das zwischen Prüfung und
+    /// Eintrag lief, hätte die neue Anfrage sonst übersehen.
+    pub async fn ask_unless(
+        &self,
+        title: &str,
+        detail: &str,
+        emit: &Emitter,
+        lifetime: Duration,
+        cancel: &AtomicBool,
+    ) -> bool {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let expires = Instant::now() + lifetime;
         let (sender, receiver) = oneshot::channel();
@@ -41,6 +66,9 @@ impl PendingConfirmations {
             id: id.clone(),
             emit,
         };
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
         emit(UiEvent::Confirm {
             id,
             title: title.into(),
@@ -136,6 +164,26 @@ mod tests {
         });
         assert!(!pending.ask("a", "b", &emit, Duration::from_secs(60)).await);
         assert!(pending.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn stop_between_check_and_insert_denies_without_prompt() {
+        let pending = PendingConfirmations::default();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let copy = events.clone();
+        let emit: Emitter = Arc::new(move |event| copy.lock().unwrap().push(event));
+        let cancel = AtomicBool::new(true);
+        assert!(
+            !pending
+                .ask_unless("a", "b", &emit, Duration::from_secs(60), &cancel)
+                .await
+        );
+        assert!(pending.entries.lock().unwrap().is_empty());
+        assert!(!events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, UiEvent::Confirm { .. })));
     }
 
     #[tokio::test]

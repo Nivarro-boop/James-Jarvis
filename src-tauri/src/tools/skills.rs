@@ -1,4 +1,4 @@
-//! Fähigkeiten speichern, laden, anzeigen, löschen und frühere Gespräche durchsuchen. Gleiche Texte wie im C++-Kern.
+//! Fähigkeiten speichern, laden, anzeigen, löschen und frühere Gespräche durchsuchen. Gleiche Texte wie im früheren C++-Kern.
 
 use super::{Outcome, Risk, Tool, ToolCtx};
 use crate::learning::{clean_skill, search_words, snippet};
@@ -232,6 +232,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         };
         let skill = json!({ "name": "Wetter", "use_when": "Morgens", "steps": "1. get_weather" });
         assert_eq!(

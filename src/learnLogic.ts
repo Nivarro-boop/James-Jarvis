@@ -52,7 +52,7 @@ export function normalizeSession(data: any): FlashcardSession {
 
 export interface CardState { ease: number; interval: number; reps: number; lapses: number; due: number }
 
-/** Derselbe Plan wie im C++-Kern (learn.cpp): Tage sind fortlaufende Nummern. */
+/** Derselbe Plan wie im Rust-Kern (learn.cpp): Tage sind fortlaufende Nummern. */
 export function schedule(card: CardState, grade: Grade, today: number): CardState {
   const next = { ...card };
   const grow = (factor: number) => Math.max(card.interval + 1, Math.round(card.interval * factor));

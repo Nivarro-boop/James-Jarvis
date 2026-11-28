@@ -1,6 +1,6 @@
 //! Selbstlernen nach dem Vorbild von Hermes Agent: Fähigkeiten aus Erfahrung, regelmäßige Selbstprüfung
 //! („Gehört das ins Gedächtnis oder wird es eine Fähigkeit?“) und Suche in alten Gesprächen.
-//! Gleiche Regeln und Texte wie im C++-Kern (native/src/learning.cpp, App::maybe_learn und App::learn_loop).
+//! Gleiche Regeln und Texte wie im früheren C++-Kern (native/src/learning.cpp, App::maybe_learn und App::learn_loop).
 
 use crate::agent::providers::{Chunk, Msg, Provider, Turn};
 use crate::db::{Db, Table};

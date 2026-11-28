@@ -91,6 +91,18 @@ pub enum UiEvent {
         facts: Value,
         skills: Value,
     },
+    /// Neuer Stand des Autopiloten.
+    Autopilot {
+        status: Value,
+    },
+    /// Neuer Stand des Verbrauchszählers lokaler Modelle.
+    LocalUsage {
+        usage: Value,
+    },
+    /// Neuer Stand der Money Engine.
+    MoneyEngine {
+        status: Value,
+    },
     /// Ergebnis einer Routine, die im Hintergrund lief.
     Routine {
         id: i64,

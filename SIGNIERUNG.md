@@ -14,8 +14,10 @@ Für Einzelpersonen außerhalb der USA und Kanadas ist das der übliche Weg.
 4. James bauen und signieren:
 
 ```powershell
-cmake --build native/build --config Release
+npm run tauri build -- --no-bundle
 .\scripts\sign-james.ps1
+npm run tauri bundle -- --bundles nsis --no-binary-patching
+.\scripts\sign-james.ps1 -Files (Get-ChildItem src-tauri\target\release\bundle\nsis\*-setup.exe).FullName
 ```
 
 Das Skript sucht `signtool.exe` aus dem Windows SDK und nimmt das einzige gültige Code-Signing-Zertifikat. Es signiert mit SHA-256 und Zeitstempel und prüft danach, ob Windows der Signatur vertraut. Mit Zeitstempel bleibt die Signatur gültig, wenn das Zertifikat später abläuft.
@@ -25,7 +27,7 @@ Das Skript sucht `signtool.exe` aus dem Windows SDK und nimmt das einzige gülti
 - Zeitstempel-Dienst des eigenen Anbieters: `-TimestampUrl <Adresse>` (Standard: DigiCert).
 - Nur den Ablauf testen, ohne Kauf: Mit `-PfxPath <Datei>` und `-AllowUntrusted` signiert das Skript mit einem selbst erstellten Zertifikat. Windows vertraut so einer Signatur nicht.
 
-Signiert wird nur `James.exe`; der Ordner `ui` enthält HTML und JavaScript ohne Signatur. Jede Änderung an der EXE nach dem Signieren macht die Signatur ungültig: erst bauen, dann signieren, dann packen.
+Zuerst wird `src-tauri\target\release\jarvis.exe` signiert, dann der Installer ohne nachträgliche Änderung der App gepackt und zuletzt der Installer selbst signiert. Jede Änderung an der EXE nach dem Signieren macht die Signatur ungültig.
 
 **Was die Signatur bringt:** Smart App Control lässt Programme mit gültiger Signatur einer anerkannten Stelle laufen, auch wenn Microsoft sie noch nicht kennt. SmartScreen zeigt bei einem neuen Herausgeber anfangs trotzdem „Der Computer wurde durch Windows geschützt“, nennt dann aber deinen Namen als Herausgeber. Die Warnung verschwindet, sobald genug Leute das Programm geladen haben. Jede Version mit demselben Zertifikat signieren, damit dieser Ruf erhalten bleibt.
 
@@ -52,6 +54,6 @@ Der Workflow baut zuerst `jarvis.exe`, signiert die App, packt sie ohne nachträ
 
 ## Build ausführen
 
-Unter **Actions → Release → Run workflow** den gewünschten Zweig auswählen. Der Installer erscheint nach einem erfolgreichen Lauf als Workflow-Artefakt `James-Setup`. Ein `v…`-Tag erstellt zusätzlich ein GitHub-Release; ein manuell gestarteter Lauf veröffentlicht kein Release.
+Unter **Actions → Release → Run workflow** den gewünschten Zweig auswählen. Der Installer erscheint nach einem erfolgreichen Lauf als Workflow-Artefakt `Jarvis-Setup`. Ein `v…`-Tag erstellt zusätzlich ein GitHub-Release; ein manuell gestarteter Lauf veröffentlicht kein Release.
 
 Vor der Weitergabe sollten Installation und Start auf einem passenden Windows-Rechner geprüft werden. Ein Cloud-Build allein bestätigt weder die Anmeldung bei einem KI-Anbieter noch die Funktionsfähigkeit auf jedem Zielgerät.

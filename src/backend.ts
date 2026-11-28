@@ -55,12 +55,12 @@ interface Backend {
   voiceServerStart(): Promise<void>;
   /** WAV als Base64. */
   voiceServerSpeak(text: string, gender?: string): Promise<string>;
-  /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht; nur im C++-Kern und in der Demo. */
+  /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht. */
   flashcardsSession(deck?: string): Promise<FlashcardSession>;
   flashcardsGrade(id: number, grade: Grade): Promise<{ card: Flashcard; stats: StudyStats }>;
   listReminders(): Promise<{ id: number; text: string; due: number }[]>;
   cancelReminder(id: number): Promise<boolean>;
-  /** Selbst gelernte Fähigkeiten und Routinen (C++-Kern). */
+  /** Selbst gelernte Fähigkeiten und Routinen löschen. */
   deleteSkill(id: number): Promise<boolean>;
   deleteRoutine(id: number): Promise<boolean>;
   listMemory(): Promise<MemoryEntry[]>;
@@ -82,60 +82,16 @@ interface Backend {
 }
 
 type Invoke = <T = any>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-type WebView = { postMessage(message: unknown): void; addEventListener(type: "message", fn: (e: { data: any }) => void): void };
-
-/** Fenster des C++-Kerns (WebView2): Befehle per postMessage. */
-const nativeView: WebView | undefined = (globalThis as any).__JAMES_NATIVE__ ? (globalThis as any).chrome?.webview : undefined;
-export const isNative = !!nativeView;
-export const isDesktop = isNative || typeof (globalThis as any).__TAURI_INTERNALS__ !== "undefined";
-
-/** Brücke zum C++-Kern: jede Anfrage bekommt eine Nummer, die Antwort kommt mit derselben zurück. */
-function nativeBridge(view: WebView): { invoke: Invoke; listen: (fn: (ev: UiEvent) => void) => void } {
-  let next = 0;
-  const waiting = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-  const listeners: ((ev: UiEvent) => void)[] = [];
-  view.addEventListener("message", ({ data }) => {
-    if (data?.event === "jarvis") return listeners.forEach(fn => fn(data.payload));
-    const entry = waiting.get(data?.id);
-    if (!entry) return;
-    waiting.delete(data.id);
-    if (data.ok) entry.resolve(data.result);
-    else entry.reject(new Error(String(data.error ?? "Unbekannter Fehler")));
-  });
-  // Eigene Titelleiste: Ziehen und Doppelklick wie bei einem normalen Fenster.
-  const dragTarget = (target: EventTarget | null) => {
-    const element = target instanceof Element ? target : null;
-    return !!element?.closest("[data-tauri-drag-region]") && !element.closest("button, a, input, textarea, select");
-  };
-  window.addEventListener("mousedown", e => {
-    if (e.button === 0 && e.detail === 1 && dragTarget(e.target)) view.postMessage({ id: -1, cmd: "window_drag" });
-  });
-  window.addEventListener("dblclick", e => {
-    if (dragTarget(e.target)) view.postMessage({ id: -1, cmd: "window_toggle_maximize" });
-  });
-  return {
-    invoke: (cmd, args = {}) => new Promise((resolve, reject) => {
-      const id = ++next;
-      waiting.set(id, { resolve, reject });
-      view.postMessage({ id, cmd, args });
-    }),
-    listen: fn => { listeners.push(fn); },
-  };
-}
+/** Läuft im Desktop-Programm (Tauri), sonst im Browser mit der Demo. */
+export const isDesktop = typeof (globalThis as any).__TAURI_INTERNALS__ !== "undefined";
 
 async function realBackend(): Promise<Backend> {
   let invoke: Invoke;
   const listeners: Listener[] = [];
-  if (nativeView) {
-    const bridge = nativeBridge(nativeView);
-    invoke = bridge.invoke;
-    bridge.listen(ev => listeners.forEach(fn => fn(ev)));
-  } else {
-    const core = await import("@tauri-apps/api/core");
-    const { listen } = await import("@tauri-apps/api/event");
-    invoke = core.invoke as Invoke;
-    await listen<UiEvent>("jarvis", (e) => listeners.forEach((fn) => fn(e.payload)));
-  }
+  const core = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  invoke = core.invoke as Invoke;
+  await listen<UiEvent>("jarvis", (e) => listeners.forEach((fn) => fn(e.payload)));
   return {
     planWork: request => invoke("calculate_paid_work", { request }),
     research: (action, durationSeconds) => invoke("manage_earning_research", { action, durationSeconds }),
@@ -184,8 +140,7 @@ async function realBackend(): Promise<Backend> {
     openUrl: (url) => invoke("open_url", { url }),
     minimize: () => void invoke("window_minimize"),
     toggleMaximize: () => {
-      if (nativeView) void invoke("window_toggle_maximize");
-      else void import("@tauri-apps/api/window").then(w => w.getCurrentWindow().toggleMaximize());
+      void import("@tauri-apps/api/window").then(w => w.getCurrentWindow().toggleMaximize());
     },
     hide: () => void invoke("window_hide"),
     close: () => void invoke("window_close"),
@@ -268,7 +223,7 @@ function mockBackend(): Backend {
     usage = { today: add(usage.today), month: add(usage.month), total: add(usage.total), last: { prompt_tokens: prompt, completion_tokens: completion, ms, estimated: false, gpu_mj: gpu } };
     emit({ type: "local_usage", usage });
   };
-  // Lernkarten der Demo: wie im C++-Kern, nur im Speicher dieses Fensters.
+  // Lernkarten der Demo: wie im Rust-Kern, nur im Speicher dieses Fensters.
   const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000);
   type DemoCard = Omit<Flashcard, "due" | "overdue" | "fresh"> & CardState;
   let cardId = 0;
@@ -302,7 +257,7 @@ function mockBackend(): Backend {
     const due = cards.filter(c => c.due <= today() && (!deck || c.deck === deck)).sort((a, b) => a.due - b.due || a.id - b.id);
     return { deck, cards: due.slice(0, 30).map(cardView), stats: studyStats() };
   };
-  // Erinnerungen der Demo: wie im C++-Kern, nur mit Zeitgebern in diesem Fenster.
+  // Erinnerungen der Demo: wie im Rust-Kern, nur mit Zeitgebern in diesem Fenster.
   let reminderId = 0;
   let reminders: { id: number; text: string; due: number }[] = [];
   const reminderTimers = new Map<number, ReturnType<typeof setTimeout>>();
@@ -391,7 +346,7 @@ function mockBackend(): Backend {
         if (!cancelled) await answer(id, "Die Browservorschau zeigt dein Zeitbudget im Auftragsfenster. Die Desktop-App führt die Live-Suche aus.");
       } catch (e) { if (!cancelled) await answer(id, e instanceof Error ? e.message : String(e)); }
     } else if (/vergleich|parallel|hilfsagent|subagent|gleichzeitig/i.test(text)) {
-      // Wie im C++-Kern: drei Hilfsagenten arbeiten gleichzeitig, das Panel zeigt ihren Stand live.
+      // Wie im Rust-Kern: drei Hilfsagenten arbeiten gleichzeitig, das Panel zeigt ihren Stand live.
       const plan = [
         { title: "Laptop A: Akku und Gewicht", steps: ["Websuche: Laptop A Test Akkulaufzeit", "Wikipedia: Laptop A"], result: "**Laptop A** hält im Test rund 14 Stunden durch und wiegt 1,2 kg. Quelle: [notebookcheck.com](https://www.notebookcheck.com/)" },
         { title: "Laptop B: Akku und Gewicht", steps: ["Websuche: Laptop B Akkulaufzeit", "Umrechnen: lb → kg"], result: "**Laptop B** schafft etwa 11 Stunden, wiegt 3,1 lb (1,4 kg). Quelle: [computerbase.de](https://www.computerbase.de/)" },

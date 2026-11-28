@@ -150,8 +150,13 @@ function PayTrack({ pay }: { pay: string }) {
 function Cash({ ledger, flatRate, disabled, onChange }: { ledger: Ledger; flatRate: boolean; disabled: boolean;
   onChange: (selfFunded: boolean, percent: number, price: number) => void }) {
   const [price, setPrice] = useState(String(ledger.price_per_million).replace(".", ","));
+  const [dirty, setDirty] = useState(false);
+  // Neuer Wert vom Kern übernimmt das Feld, solange man nicht gerade selbst tippt.
+  useEffect(() => { if (!dirty) setPrice(String(ledger.price_per_million).replace(".", ",")); }, [ledger.price_per_million, dirty]);
   const income = Object.entries(ledger.income);
   const savePrice = () => {
+    if (!dirty) return;
+    setDirty(false);
     const value = Number(price.replace(",", "."));
     if (Number.isFinite(value) && value >= 0 && value <= 200 && value !== ledger.price_per_million) onChange(ledger.self_funded, ledger.percent, value);
   };
@@ -168,7 +173,7 @@ function Cash({ ledger, flatRate, disabled, onChange }: { ledger: Ledger; flatRa
       <label>Anteil der Einnahmen<select value={ledger.percent} disabled={disabled} onChange={e => onChange(true, Number(e.target.value), ledger.price_per_million)}>
         {[25, 50, 75, 100].map(p => <option key={p} value={p}>{p} %</option>)}</select></label>
       {!flatRate && <label>KI-Preis je 1 Mio. Tokens (USD)<input inputMode="decimal" value={price} disabled={disabled}
-        onChange={e => setPrice(e.target.value)} onBlur={savePrice} /></label>}
+        onChange={e => { setPrice(e.target.value); setDirty(true); }} onBlur={savePrice} /></label>}
     </div>}
     {ledger.entries.length > 0 && <ul className="cash-entries">{ledger.entries.slice(0, 5).map((e, i) => <li key={i} className={e.kind === "einnahme" ? "cash-plus" : ""}>
       <span>{e.kind === "einnahme" ? "+" : "−"}{moneyText(e.cents, e.currency)}</span><small>{e.text}</small></li>)}</ul>}

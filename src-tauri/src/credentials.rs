@@ -8,6 +8,7 @@ fn endpoint(provider: &str) -> Result<&'static str> {
         "openai" => Ok("https://api.openai.com/v1/models"),
         "anthropic" => Ok("https://api.anthropic.com/v1/models"),
         "gemini" => Ok("https://generativelanguage.googleapis.com/v1beta/models"),
+        "github" => Ok("https://api.github.com/user"),
         _ => bail!("Unbekannter Anbieter für die Schlüsselprüfung."),
     }
 }
@@ -24,11 +25,17 @@ fn status_result(status: reqwest::StatusCode) -> Result<()> {
 }
 
 pub async fn check(http: &reqwest::Client, provider: &str, key: &str) -> Result<()> {
-    let url = endpoint(provider)?;
     let key = key.trim();
     if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_control) {
         bail!("Bitte einen gültigen API-Schlüssel ohne Zeilenumbrüche eingeben.");
     }
+    // Gumroad erwartet den Schlüssel als Formularfeld und meldet Fehler im Text der Antwort.
+    if provider == "gumroad" {
+        return crate::gumroad::Gumroad { http, token: key }
+            .check_token()
+            .await;
+    }
+    let url = endpoint(provider)?;
     let request = http.get(url).timeout(Duration::from_secs(15));
     let request = match provider {
         "openai" => request.bearer_auth(key),
@@ -36,12 +43,29 @@ pub async fn check(http: &reqwest::Client, provider: &str, key: &str) -> Result<
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01"),
         "gemini" => request.header("x-goog-api-key", key),
+        "github" => request
+            .bearer_auth(key)
+            .header("User-Agent", "James-Desktop")
+            .header("Accept", "application/vnd.github+json"),
         _ => unreachable!(),
     };
     let response = request.send().await.map_err(|_| {
         anyhow::anyhow!("Der Anbieter konnte nicht erreicht werden. Bitte Internetverbindung prüfen und erneut versuchen.")
     })?;
-    status_result(response.status())
+    status_result(response.status())?;
+    // Klassische GitHub-Schlüssel nennen ihre Rechte; ohne „public_repo“ kann der Autopilot nichts einreichen.
+    if provider == "github" {
+        if let Some(scopes) = response
+            .headers()
+            .get("x-oauth-scopes")
+            .and_then(|v| v.to_str().ok())
+        {
+            if !scopes.contains("repo") {
+                bail!("Der GitHub-Schlüssel braucht das Recht „public_repo“.");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -50,7 +74,7 @@ mod tests {
 
     #[test]
     fn only_known_providers_have_fixed_https_endpoints() {
-        for provider in ["openai", "anthropic", "gemini"] {
+        for provider in ["openai", "anthropic", "gemini", "github"] {
             assert!(endpoint(provider).unwrap().starts_with("https://"));
         }
         assert!(endpoint("https://example.com").is_err());

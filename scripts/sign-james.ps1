@@ -13,7 +13,7 @@
 
 .EXAMPLE
   .\scripts\sign-james.ps1
-  Nimmt das einzige gültige Code-Signing-Zertifikat aus dem Speicher und signiert native\build\Release\James.exe.
+  Nimmt das einzige gültige Code-Signing-Zertifikat aus dem Speicher und signiert src-tauri\target\release\jarvis.exe.
 
 .EXAMPLE
   .\scripts\sign-james.ps1 -Thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
@@ -24,7 +24,7 @@
   Signiert mit einer PFX-Datei. Das Passwort kommt aus JAMES_PFX_PASSWORD oder wird abgefragt.
 #>
 param(
-  [string[]]$Files = @("native\build\Release\James.exe"),
+  [string[]]$Files = @("src-tauri\target\release\jarvis.exe"),
   [string]$Thumbprint,
   [string]$PfxPath,
   # Zeitstempel-Dienst der Zertifizierungsstelle; ein leerer Wert signiert ohne Zeitstempel (nur zum Testen).
@@ -84,7 +84,7 @@ $script:signtool = Find-SignTool
 # @(...) hält auch eine einzelne Datei als Liste; sonst zerlegt das Splatting den Pfad in Buchstaben.
 $targets = @(foreach ($file in $Files) {
   $path = if ([System.IO.Path]::IsPathRooted($file)) { $file } else { Join-Path $root $file }
-  if (-not (Test-Path $path -PathType Leaf)) { throw "Datei fehlt: $path. Zuerst bauen: cmake --build native/build --config Release" }
+  if (-not (Test-Path $path -PathType Leaf)) { throw "Datei fehlt: $path. Zuerst bauen: npm run tauri build -- --no-bundle" }
   (Resolve-Path $path).Path
 })
 

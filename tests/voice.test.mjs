@@ -214,3 +214,11 @@ test("speech envelope follows loudness and stays silent for silence", async () =
   assert.equal(levelAt(values, Number.NaN), 0);
   assert.deepEqual([...envelope(new Float32Array(100), rate)], [0, 0, 0]);
 });
+
+test("spokenForm liest nur echte Uhrzeiten als Uhr", async () => {
+  const { spokenForm } = await import("../src/speech.ts");
+  assert.equal(spokenForm("Bayern gewinnt 2:1"), "Bayern gewinnt 2:1");
+  assert.equal(spokenForm("Treffen um 9:30"), "Treffen um 9 Uhr 30");
+  assert.equal(spokenForm("ab 8:00 geöffnet"), "ab 8 Uhr geöffnet");
+  assert.equal(spokenForm("Start 14:15 Uhr"), "Start 14 Uhr 15");
+});

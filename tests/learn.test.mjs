@@ -6,7 +6,7 @@ import {
 } from "../src/learnLogic.ts";
 
 test("schedule matches the native plan", () => {
-  // Same sequence as test_learning in native/tests/tests.cpp.
+  // Same sequence as the card tests in src-tauri/src/db/cards.rs.
   let card = { ease: 2.5, interval: 0, reps: 0, lapses: 0, due: 100 };
   card = schedule(card, "good", 100);
   assert.deepEqual([card.interval, card.due], [1, 101]);

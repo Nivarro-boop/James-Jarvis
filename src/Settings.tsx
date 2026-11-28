@@ -113,8 +113,9 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
   });
   const toggle = (id: string, enabled: boolean) => run(async () => { await store(saved.map(c => c.id === id ? { ...c, enabled } : c)); await refresh(); });
   const remove = (id: string) => run(async () => {
+    // Erst den Schlüssel löschen: scheitert das, bleibt die Verbindung sichtbar und man kann es erneut versuchen.
+    await (await getBackend()).setSecret(`connector_${id}_token`, "");
     await store(saved.filter(c => c.id !== id));
-    await (await getBackend()).setSecret(`connector_${id}_token`, "").catch(() => {});
     await refresh();
   });
   const saveToken = (id: string) => run(async () => {
@@ -197,7 +198,6 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   // Bei der Einrichtung ist das Mikrofon an; James ist ein Sprachassistent. Abwählen bleibt möglich.
   const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "martin" } : {}),
     ...(!settings.setup_done ? { mic_enabled: true, transcription_model: "local" } : {}),
-    // Der C++-Kern kennt die ChatGPT-Anmeldung noch nicht: dann startet James mit der lokalen KI.
     tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
   const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
   const [keys, setKeys] = useState<Record<string, string>>({});

@@ -10,6 +10,3 @@ src-tauri/gen/schemas/
 # Lokale Hilfsdateien von Hosting-/Vorschau-Werkzeugen (enthalten Zugangscodes)
 .hsk/
 .claude/launch.json
-
-# C++-Build
-native/build/

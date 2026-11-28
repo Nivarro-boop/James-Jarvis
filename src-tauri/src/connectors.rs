@@ -638,10 +638,22 @@ pub struct Status {
     pub has_token: bool,
 }
 
+/// SHA-256-Fingerabdruck eines Schlüssels, damit er nicht im Klartext gemerkt wird.
+fn token_print(token: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match token {
+        Some(token) => Sha256::digest(token.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        None => String::new(),
+    }
+}
+
 /// Hält die laufenden Verbindungen und ihre Werkzeuge.
 pub struct Hub {
     http: reqwest::Client,
-    clients: tokio::sync::Mutex<HashMap<String, (Connector, Arc<Client>)>>,
+    clients: tokio::sync::Mutex<HashMap<String, (Connector, String, Arc<Client>)>>,
     tools: RwLock<Vec<Arc<RemoteTool>>>,
     status: RwLock<Vec<Status>>,
 }
@@ -669,13 +681,27 @@ impl Hub {
         secrets: &crate::secrets::Secrets,
     ) -> Vec<Status> {
         let mut clients = self.clients.lock().await;
-        clients.retain(|id, (old, _)| list.iter().any(|c| c.enabled && &c.id == id && c == old));
+        // Fingerabdruck des Schlüssels: ein geänderter oder gelöschter Schlüssel verbindet neu.
+        let prints: HashMap<String, String> = list
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    token_print(secrets.get(&token_key(&c.id)).as_deref()),
+                )
+            })
+            .collect();
+        clients.retain(|id, (old, print, _)| {
+            prints.get(id) == Some(print)
+                && list.iter().any(|c| c.enabled && &c.id == id && c == old)
+        });
         let mut statuses = Vec::new();
         let mut tools = Vec::new();
         for connector in list.iter().filter(|c| c.enabled) {
             let has_token = secrets.has(&token_key(&connector.id));
             let client = match clients.get(&connector.id) {
-                Some((_, client)) => Ok(client.clone()),
+                Some((_, _, client)) => Ok(client.clone()),
                 None => Client::connect(
                     connector,
                     &self.http,
@@ -700,7 +726,8 @@ impl Hub {
                         has_token,
                     });
                     tools.extend(found);
-                    clients.insert(connector.id.clone(), (connector.clone(), client));
+                    let print = prints.get(&connector.id).cloned().unwrap_or_default();
+                    clients.insert(connector.id.clone(), (connector.clone(), print, client));
                 }
                 Err(error) => {
                     clients.remove(&connector.id);
@@ -773,6 +800,14 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn token_print_changes_with_token() {
+        assert_eq!(token_print(None), "");
+        assert_eq!(token_print(Some("a")), token_print(Some("a")));
+        assert_ne!(token_print(Some("a")), token_print(Some("b")));
+        assert_ne!(token_print(Some("a")), token_print(None));
     }
 
     #[test]

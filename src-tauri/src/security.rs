@@ -80,7 +80,8 @@ impl ToolPermissions {
             | "flashcards_grade"
             | "flashcards_delete_deck" => self.notes,
             "earning_research" | "plan_paid_work" => self.business,
-            "payout_options" => self.business && self.web,
+            "payout_options" | "start_autopilot" | "autopilot_status" | "money_status"
+            | "money_engine" => self.business && self.web,
             "add_income" | "list_income" => self.business,
             "remember"
             | "forget_memory"

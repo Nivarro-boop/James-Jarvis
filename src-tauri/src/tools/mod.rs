@@ -1,6 +1,7 @@
 //! Tool-Registry: ein einheitliches Format für alle Fähigkeiten.
 //! Jedes Tool hat Name, Beschreibung, JSON-Schema, Risikostufe und eine run-Funktion.
 
+pub mod autopilot;
 pub mod basic;
 pub mod delegate;
 pub mod earnings;
@@ -65,6 +66,17 @@ pub struct ToolCtx {
     pub permissions: crate::security::ToolPermissions,
     pub provider_name: String,
     pub secrets: Arc<crate::secrets::Secrets>,
+    /// Dienste des Hauptprogramms (Autopilot); nur im Hauptagenten gesetzt.
+    pub services: Option<Arc<dyn Services>>,
+}
+
+/// Was Werkzeuge vom laufenden Programm brauchen, aber nicht selbst besitzen.
+#[async_trait]
+pub trait Services: Send + Sync {
+    /// Autopilot: "start" (mit Sekunden), "status", "stop" oder "check". Liefert seinen Zustand.
+    async fn autopilot(&self, action: &str, seconds: Option<i64>) -> anyhow::Result<Value>;
+    /// Money Engine: "status" oder "run". Liefert ihren Zustand.
+    async fn money_engine(&self, action: &str) -> anyhow::Result<Value>;
 }
 
 #[async_trait]
@@ -157,11 +169,22 @@ impl Registry {
             Arc::new(skills::ForgetSkill),
             Arc::new(skills::SearchConversations),
             Arc::new(delegate::DelegateTasks),
+            Arc::new(autopilot::StartAutopilot),
+            Arc::new(autopilot::MoneyStatus),
+            Arc::new(autopilot::AutopilotStatus),
+            Arc::new(autopilot::MoneyEngineTool),
         ]);
         Self {
             tools,
             connectors: None,
         }
+    }
+
+    /// Nur die genannten Standard-Werkzeuge, etwa nur Websuche für die Marktforschung.
+    pub fn only(names: &[&str]) -> Self {
+        let mut registry = Self::standard();
+        registry.tools.retain(|t| names.contains(&t.name()));
+        registry
     }
 
     pub fn with_connectors(mut self, hub: Arc<crate::connectors::Hub>) -> Self {

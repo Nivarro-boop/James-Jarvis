@@ -66,13 +66,71 @@ pub fn chat_models(body: &serde_json::Value) -> Option<Vec<String>> {
         .as_array()?
         .iter()
         .filter_map(|row| row["id"].as_str())
-        .filter(|id| !id.to_ascii_lowercase().contains("embed"))
+        // Eingebettete Modelle und James' eigene Varianten mit großem Kontext gehören nicht in die Auswahl.
+        .filter(|id| !id.to_ascii_lowercase().contains("embed") && !is_context_variant(id))
         .filter(|id| !id.trim().is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
         .map(String::from)
         .collect();
     ids.sort();
     ids.dedup();
     Some(ids)
+}
+
+/// Kontext, mit dem James Ollama-Modelle nutzt; Ollama selbst beginnt mit 4096 Tokens und schneidet
+/// sonst Systemprompt und Werkzeuge ab.
+pub const OLLAMA_CONTEXT: u32 = 16384;
+
+/// Name der James-Variante eines Ollama-Modells mit großem Kontext.
+pub fn ollama_context_name(model: &str) -> String {
+    if is_context_variant(model) {
+        return model.to_string();
+    }
+    format!(
+        "{model}{}",
+        if model.contains(':') {
+            "-james"
+        } else {
+            ":latest-james"
+        }
+    )
+}
+
+pub fn is_context_variant(model: &str) -> bool {
+    model.len() > 6 && model.ends_with("-james")
+}
+
+/// Legt einmal je Modell die Variante mit großem Kontext an (`/api/create`) und liefert ihren Namen.
+/// Klappt das nicht, bleibt es beim Originalmodell.
+pub async fn ollama_context_model(model: &str) -> String {
+    static READY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !valid_model_id(model) || is_context_variant(model) {
+        return model.to_string();
+    }
+    let variant = ollama_context_name(model);
+    if READY.lock().unwrap().contains(&variant) {
+        return variant;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+    else {
+        return model.to_string();
+    };
+    let created = client
+        .post(format!("http://127.0.0.1:{OLLAMA_PORT}/api/create"))
+        .json(&serde_json::json!({ "model": variant, "from": model,
+                                   "parameters": { "num_ctx": OLLAMA_CONTEXT }, "stream": false }))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    if !created {
+        return model.to_string();
+    }
+    READY.lock().unwrap().insert(variant.clone());
+    variant
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -157,11 +215,72 @@ pub async fn wake_lmstudio(port: u16) -> bool {
     start_lmstudio(&home).await && wait_for(&client, &[port]).await.is_some()
 }
 
+/// Programs to try for starting Ollama: the tray app first, then `ollama serve`.
+fn ollama_start_options(
+    local_app: Option<&Path>,
+    binary: Option<PathBuf>,
+) -> Vec<(PathBuf, Vec<&'static str>)> {
+    let mut options = Vec::new();
+    if let Some(local) = local_app {
+        let app = local.join("Programs").join("Ollama").join("ollama app.exe");
+        if app.is_file() {
+            options.push((app, Vec::new()));
+        }
+    }
+    if let Some(binary) = binary {
+        options.push((binary, vec!["serve"]));
+    }
+    options
+}
+
+/// Starts Ollama without a window and without waiting for it to end.
+fn start_ollama() -> bool {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    for (program, args) in ollama_start_options(local.as_deref(), ollama_binary()) {
+        let mut command = std::process::Command::new(program);
+        command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            command.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0000_0200);
+        }
+        if command.spawn().is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Starts Ollama if its port does not answer and waits briefly. Used before a chat request
+/// and before `ollama pull`.
+pub async fn wake_ollama() -> bool {
+    let Ok(client) = client() else {
+        return false;
+    };
+    if probe(&client, OLLAMA_PORT).await.is_some() {
+        return true;
+    }
+    start_ollama() && wait_for(&client, &[OLLAMA_PORT]).await.is_some()
+}
+
 /// Finds the server for `provider` and lists its chat models.
 pub async fn discover(provider: &str, saved_port: u16) -> Result<LocalModels, String> {
     let client = client()?;
     let found = match provider {
-        "ollama" => probe(&client, OLLAMA_PORT).await.map(|r| (OLLAMA_PORT, r)),
+        "ollama" => match probe(&client, OLLAMA_PORT).await {
+            Some(result) => Some((OLLAMA_PORT, result)),
+            None if start_ollama() => wait_for(&client, &[OLLAMA_PORT]).await,
+            None => {
+                return Err(
+                    "Ollama wurde auf diesem PC nicht gefunden. Bitte Ollama installieren.".into(),
+                )
+            }
+        },
         "lmstudio" => {
             let home = lmstudio_home();
             let ports = candidate_ports(
@@ -244,6 +363,9 @@ pub async fn download(provider: &str, model: &str) -> Result<(), String> {
         ),
         _ => return Err("Ungültiger lokaler Anbieter.".into()),
     };
+    if provider == "ollama" && !wake_ollama().await {
+        return Err("Ollama antwortet nicht. Bitte Ollama starten und erneut versuchen.".into());
+    }
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -267,6 +389,22 @@ pub async fn download(provider: &str, model: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn ollama_context_variants_are_named_and_hidden() {
+        assert_eq!(ollama_context_name("qwen3.5:4b"), "qwen3.5:4b-james");
+        assert_eq!(ollama_context_name("llama3"), "llama3:latest-james");
+        assert_eq!(
+            ollama_context_name("llama3:latest-james"),
+            "llama3:latest-james"
+        );
+        assert!(!is_context_variant("-james"));
+        let models = chat_models(&serde_json::json!({"data": [
+            {"id": "qwen3.5:4b"}, {"id": "qwen3.5:4b-james"}, {"id": "nomic-embed-text"}
+        ]}))
+        .unwrap();
+        assert_eq!(models, vec!["qwen3.5:4b"]);
+    }
 
     #[test]
     fn reads_port_from_lmstudio_settings() {
@@ -295,6 +433,22 @@ mod tests {
         assert!(!valid_model_id("a b"));
         assert!(!valid_model_id("x;calc"));
         assert!(!valid_model_id(""));
+    }
+
+    #[test]
+    fn prefers_ollama_app_then_serve() {
+        let dir = std::env::temp_dir().join(format!("james-ollama-{}", std::process::id()));
+        let app_dir = dir.join("Programs").join("Ollama");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        let bin = PathBuf::from("ollama.exe");
+        let none = ollama_start_options(Some(&dir), Some(bin.clone()));
+        assert_eq!(none, vec![(bin.clone(), vec!["serve"])]);
+        std::fs::write(app_dir.join("ollama app.exe"), b"").unwrap();
+        let both = ollama_start_options(Some(&dir), Some(bin.clone()));
+        assert_eq!(both.len(), 2);
+        assert!(both[0].0.ends_with("ollama app.exe") && both[0].1.is_empty());
+        assert!(ollama_start_options(None, None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Erinnerungen und Routinen: Zeiten lesen, Wochentage, nächster Termin und die sechs Werkzeuge.
-//! Gleiche Regeln und Texte wie im C++-Kern (native/src/tools.cpp, native/src/learning.cpp).
+//! Gleiche Regeln und Texte wie im früheren C++-Kern (native/src/tools.cpp, native/src/learning.cpp).
 
 use super::everyday::learn_text;
 use super::{Outcome, Risk, Tool, ToolCtx};
@@ -460,6 +460,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         }
     }
 
@@ -560,12 +561,25 @@ mod tests {
         .is_err());
         let listed = block(ListRoutines.run(json!({}), &c)).unwrap();
         assert_eq!(
-            listed.panel.unwrap().2["routines"][0]["days_text"],
+            listed.panel.as_ref().unwrap().2["routines"][0]["days_text"],
             "werktags"
         );
         let id = 1;
-        c.db.routine_done(id, unix_now(), unix_now() + 60, "Sonnig")
+        let days = listed.panel.as_ref().unwrap().2["routines"][0]["days"]
+            .as_i64()
             .unwrap();
+        assert!(c
+            .db
+            .routine_done(
+                id,
+                "Wie wird das Wetter?",
+                "07:00",
+                days,
+                unix_now(),
+                unix_now() + 60,
+                "Sonnig"
+            )
+            .unwrap());
         assert_eq!(c.db.due_routines(unix_now() + 120).unwrap().len(), 1);
         assert!(block(DeleteRoutine.run(json!({ "id": 1 }), &c)).is_ok());
         assert!(block(DeleteRoutine.run(json!({ "id": 1 }), &c)).is_err());

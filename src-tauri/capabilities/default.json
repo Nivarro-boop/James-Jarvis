@@ -47,6 +47,17 @@
     "allow-open-url",
     "allow-window-minimize",
     "allow-window-hide",
-    "allow-window-close"
+    "allow-window-close",
+    "allow-manage-autopilot",
+    "allow-manage-money-engine",
+    "allow-local-usage",
+    "allow-reset-local-usage",
+    "allow-list-reminders",
+    "allow-cancel-reminder",
+    "allow-flashcards-session",
+    "allow-flashcards-grade",
+    "allow-delete-skill",
+    "allow-delete-routine",
+    "allow-window-toggle-maximize"
   ]
 }

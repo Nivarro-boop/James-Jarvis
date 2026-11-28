@@ -6,12 +6,13 @@ use serde_json::{json, Value};
 use std::{path::Path, sync::Mutex};
 
 pub mod cards;
+pub mod engine;
 pub mod research;
 pub mod schedule;
 pub mod skills;
 
 pub struct Db {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     pub research_changed: tokio::sync::Notify,
 }
 
@@ -68,6 +69,8 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(engine::SCHEMA)?;
+        conn.execute_batch(crate::usage::SCHEMA)?;
         let has_generation: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('earning_run') WHERE name='generation')",
             [],

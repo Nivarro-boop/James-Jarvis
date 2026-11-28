@@ -8,6 +8,12 @@ pub struct PaidIssue {
     pub title: String,
     pub url: String,
     pub reward: String,
+    /// Herkunft: „GitHub“, „Opire“ oder „Superteam Earn“.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    /// Kurzer Hinweis, etwa „Wettbewerb · 120 Einreichungen · bis 13.12.“.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 #[derive(Debug, Serialize)]

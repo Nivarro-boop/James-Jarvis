@@ -1,4 +1,4 @@
-//! Lernkarten-Werkzeuge: anlegen, abfragen, bewerten, Stapel löschen. Gleiche Texte wie im C++-Kern.
+//! Lernkarten-Werkzeuge: anlegen, abfragen, bewerten, Stapel löschen. Gleiche Texte wie im früheren C++-Kern.
 
 use super::everyday::learn_text;
 use super::{Outcome, Risk, Tool, ToolCtx};
@@ -274,6 +274,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         }
     }
 

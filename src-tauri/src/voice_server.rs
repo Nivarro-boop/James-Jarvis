@@ -19,6 +19,28 @@ const TORCH: &str = "torch==2.15.0";
 const TORCH_INDEX: &str = "https://download.pytorch.org/whl/cu132";
 /// The first start downloads and loads the model; later starts take some seconds.
 const READY_WAIT: Duration = Duration::from_secs(600);
+/// Beim Sprechen nur kurz warten: lädt das Modell noch, kommt sofort eine klare Meldung.
+const SPEAK_WAIT: Duration = Duration::from_secs(15);
+const LOG: &str = "server.log";
+
+/// Letzte nicht leere Zeilen der Fehlerausgabe, höchstens `max` Zeichen.
+fn tail(text: &str, max: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(5);
+    let joined = lines[start..].join(" | ");
+    let count = joined.chars().count();
+    joined.chars().skip(count.saturating_sub(max)).collect()
+}
+
+fn crash_message(code: Option<i32>, log: &str) -> String {
+    let code = code.map_or_else(|| "unbekannt".to_string(), |c| c.to_string());
+    let last = tail(log, 400);
+    if last.is_empty() {
+        format!("Der Stimm-Server ist abgestürzt (Code {code}).")
+    } else {
+        format!("Der Stimm-Server ist abgestürzt (Code {code}): {last}")
+    }
+}
 
 #[derive(Serialize, Default)]
 pub struct Status {
@@ -180,8 +202,17 @@ impl VoiceServer {
     async fn ensure(&self) -> Result<(u16, String)> {
         let mut running = self.running.lock().await;
         if let Some(server) = running.as_mut() {
-            if server.child.try_wait()?.is_none() {
-                return Ok((server.port, server.token.clone()));
+            match server.child.try_wait()? {
+                None => return Ok((server.port, server.token.clone())),
+                Some(exit) => {
+                    // Nicht still neu starten: den echten Fehler zeigen.
+                    *running = None;
+                    let log = home()
+                        .and_then(|home| std::fs::read(home.join(LOG)).ok())
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
+                    bail!(crash_message(exit.code(), &log));
+                }
             }
         }
         let home = home().ok_or_else(|| anyhow!("Kein App-Datenordner gefunden."))?;
@@ -215,7 +246,11 @@ impl VoiceServer {
             .env("PYTHONIOENCODING", "utf-8")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(
+                std::fs::File::create(home.join(LOG))
+                    .map(std::process::Stdio::from)
+                    .unwrap_or_else(|_| std::process::Stdio::null()),
+            )
             .kill_on_drop(true);
         hidden(&mut command);
         let child = command
@@ -269,7 +304,12 @@ impl VoiceServer {
 
     /// Starts the server and waits until the model is loaded.
     pub async fn start(&self) -> Result<()> {
-        let deadline = tokio::time::Instant::now() + READY_WAIT;
+        self.wait_ready(READY_WAIT, "Die Qwen-Stimme lädt zu lange.")
+            .await
+    }
+
+    async fn wait_ready(&self, wait: Duration, late: &str) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             let (port, token) = self.ensure().await?;
             if let Some(health) = self.health(port, &token).await {
@@ -281,7 +321,7 @@ impl VoiceServer {
                 }
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("Die Qwen-Stimme lädt zu lange.");
+                bail!("{late}");
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
         }
@@ -293,7 +333,11 @@ impl VoiceServer {
         if text.is_empty() || text.chars().count() > MAX_TEXT {
             bail!("Der Text ist leer oder zu lang.");
         }
-        self.start().await?;
+        self.wait_ready(
+            SPEAK_WAIT,
+            "Die Qwen-Stimme lädt noch. Bitte gleich noch einmal versuchen.",
+        )
+        .await?;
         let (port, token) = self.ensure().await?;
         let response = self
             .http
@@ -317,5 +361,37 @@ impl VoiceServer {
         if let Some(mut server) = self.running.lock().await.take() {
             let _ = server.child.kill().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_message_shows_code_and_tail() {
+        let log = "a
+
+b
+c
+d
+e
+Traceback
+CUDA error
+";
+        let text = crash_message(Some(1), log);
+        assert!(text.contains("Code 1"));
+        assert!(text.ends_with("CUDA error"));
+        assert!(!text.contains("a |"));
+        assert_eq!(
+            crash_message(None, ""),
+            "Der Stimm-Server ist abgestürzt (Code unbekannt)."
+        );
+    }
+
+    #[test]
+    fn tail_is_clipped() {
+        let long = "x".repeat(1000);
+        assert_eq!(tail(&long, 400).chars().count(), 400);
     }
 }

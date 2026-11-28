@@ -20,7 +20,11 @@ impl Tool for Clock {
     }
     async fn run(&self, _args: Value, _ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let now = chrono::Local::now();
-        let date = now.format("%A, %d.%m.%Y").to_string();
+        let date = format!(
+            "{}, {}",
+            super::everyday::weekday_name(now.date_naive()),
+            now.format("%d.%m.%Y")
+        );
         let time = now.format("%H:%M").to_string();
         Ok(Outcome::text(format!("{date}, {time} Uhr")).with_panel(
             "clock",
@@ -28,6 +32,13 @@ impl Tool for Clock {
             json!({ "date": date, "time": time, "iso": now.to_rfc3339() }),
         ))
     }
+}
+
+/// Wie der frühere C++-Rechner: Namen ohne Groß-/Kleinschreibung, log = Zehnerlogarithmus, ln = natürlich.
+fn eval_expr(expr: &str) -> Result<f64, meval::Error> {
+    let mut context = meval::Context::new();
+    context.func("log", f64::log10);
+    meval::eval_str_with_context(expr.to_lowercase(), &context)
 }
 
 pub struct AddNote;
@@ -122,8 +133,7 @@ impl Tool for Calc {
         if expr.is_empty() || expr.len() > 500 {
             anyhow::bail!("Ausdruck fehlt oder ist zu lang.");
         }
-        let value =
-            meval::eval_str(expr).map_err(|e| anyhow::anyhow!("Ungültiger Ausdruck: {e}"))?;
+        let value = eval_expr(expr).map_err(|e| anyhow::anyhow!("Ungültiger Ausdruck: {e}"))?;
         if !value.is_finite() {
             anyhow::bail!("Das Ergebnis ist nicht definiert, z. B. bei einer Division durch null.");
         }
@@ -155,6 +165,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         }
     }
 
@@ -185,6 +196,33 @@ mod tests {
     fn calc_evaluates() {
         let out = block(Calc.run(json!({ "expr": "(3+4)*2" }), &ctx())).unwrap();
         assert_eq!(out.summary, "(3+4)*2 = 14");
+    }
+
+    #[test]
+    fn calc_knows_log_and_ignores_case() {
+        let out = block(Calc.run(json!({ "expr": "log(1000)" }), &ctx())).unwrap();
+        assert_eq!(out.summary, "log(1000) = 3");
+        let out = block(Calc.run(json!({ "expr": "SQRT(16)+LN(E)" }), &ctx())).unwrap();
+        assert_eq!(out.summary, "SQRT(16)+LN(E) = 5");
+    }
+
+    #[test]
+    fn clock_uses_german_weekday() {
+        let out = block(Clock.run(json!({}), &ctx())).unwrap();
+        let days = [
+            "Montag",
+            "Dienstag",
+            "Mittwoch",
+            "Donnerstag",
+            "Freitag",
+            "Samstag",
+            "Sonntag",
+        ];
+        assert!(
+            days.iter().any(|d| out.summary.starts_with(d)),
+            "{}",
+            out.summary
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Alltagswerkzeuge ohne gespeicherte Daten: Einheiten, Kalender, Zufall, Timer, Wechselkurse,
-//! Nachrichten, Quiz und Lern-Timer. Gleiches Verhalten wie im C++-Kern (native/src/tools.cpp).
+//! Nachrichten, Quiz und Lern-Timer. Gleiches Verhalten wie im früheren C++-Kern (native/src/tools.cpp).
 
 use super::{Outcome, Tool, ToolCtx};
 use crate::network::ResponseExt;
@@ -195,7 +195,7 @@ pub fn convert_unit(value: f64, from_raw: &str, to_raw: &str) -> Result<f64> {
     Ok(value * factor_a / factor_b)
 }
 
-fn weekday_name(day: NaiveDate) -> &'static str {
+pub(crate) fn weekday_name(day: NaiveDate) -> &'static str {
     const NAMES: [&str; 7] = [
         "Sonntag",
         "Montag",
@@ -807,6 +807,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "mock".into(),
             secrets: Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         }
     }
 

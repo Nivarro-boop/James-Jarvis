@@ -114,7 +114,7 @@ static ISSUE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*$").unwrap()
 });
 
-fn offers(response: &Value) -> anyhow::Result<Vec<PaidIssue>> {
+pub fn offers(response: &Value) -> anyhow::Result<Vec<PaidIssue>> {
     let items = response["items"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("GitHub lieferte keine Trefferliste."))?;
@@ -163,27 +163,194 @@ fn offers(response: &Value) -> anyhow::Result<Vec<PaidIssue>> {
                 title: title.chars().take(200).collect(),
                 url: url.into(),
                 reward: reward.as_str().into(),
+                source: "GitHub".into(),
+                note: String::new(),
             });
         }
     }
     Ok(hits)
 }
 
-async fn search(http: &reqwest::Client) -> anyhow::Result<Vec<PaidIssue>> {
-    let response = http
-        .get("https://api.github.com/search/issues")
+/// Offene Prämien aus der öffentlichen Liste von Opire (nur GitHub-Issues, niemand beansprucht oder versucht sie).
+pub fn opire_offers(response: &Value) -> Vec<PaidIssue> {
+    let mut out = Vec::new();
+    for item in response.as_array().into_iter().flatten() {
+        if item["platform"] != "GitHub" {
+            continue;
+        }
+        let Some(url) = item["url"].as_str().filter(|u| ISSUE_URL.is_match(u)) else {
+            continue;
+        };
+        let title = item["title"].as_str().unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let busy = |key: &str| item[key].as_array().is_some_and(|list| !list.is_empty());
+        if busy("claimerUsers") || busy("tryingUsers") {
+            continue;
+        }
+        let price = &item["pendingPrice"];
+        let Some(cents) = price["value"]
+            .as_i64()
+            .filter(|c| *c > 0 && price["unit"] == "USD_CENT")
+        else {
+            continue;
+        };
+        let reward = if cents % 100 != 0 {
+            format!("${}.{:02}", cents / 100, cents % 100)
+        } else {
+            format!("${}", cents / 100)
+        };
+        out.push(PaidIssue {
+            title: title.chars().take(200).collect(),
+            url: url.into(),
+            reward,
+            source: "Opire".into(),
+            note: String::new(),
+        });
+    }
+    out
+}
+
+/// Offene Superteam-Earn-Prämien (Schreiben, Video, Entwicklung; Auszahlung in Krypto an Gewinner) vor `now_iso` (UTC).
+pub fn superteam_offers(response: &Value, now_iso: &str) -> Vec<PaidIssue> {
+    static SLUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9-]{1,120}$").unwrap());
+    let mut out = Vec::new();
+    for item in response.as_array().into_iter().flatten() {
+        if item["type"] != "bounty"
+            || item["status"] != "OPEN"
+            || item["isWinnersAnnounced"] == true
+        {
+            continue;
+        }
+        let deadline = item["deadline"].as_str().unwrap_or("");
+        // Fremde Daten: erst ein ASCII-Datum „JJJJ-MM-TT“ verlangen, dann sicher schneiden.
+        let Some(date) = deadline.get(..10) else {
+            continue;
+        };
+        let bytes = date.as_bytes();
+        if !bytes.iter().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        }) || deadline <= now_iso
+        {
+            continue;
+        }
+        let slug = item["slug"].as_str().unwrap_or("");
+        let title = item["title"].as_str().unwrap_or("").trim();
+        let (Some(amount), Some(token)) = (item["rewardAmount"].as_f64(), item["token"].as_str())
+        else {
+            continue;
+        };
+        if !SLUG.is_match(slug)
+            || title.is_empty()
+            || amount <= 0.0
+            || token.is_empty()
+            || token.len() > 12
+        {
+            continue;
+        }
+        let submissions = item["_count"]["Submission"].as_i64().unwrap_or(0);
+        out.push(PaidIssue {
+            title: title.chars().take(200).collect(),
+            url: format!("https://superteam.fun/earn/listing/{slug}"),
+            reward: format!("{} {token}", amount.round() as i64),
+            source: "Superteam Earn".into(),
+            note: format!(
+                "Wettbewerb, nur Gewinner werden bezahlt · {submissions} Einreichungen · bis {}.{}.",
+                &date[8..10],
+                &date[5..7]
+            ),
+        });
+    }
+    out
+}
+
+async fn get_list(
+    http: &reqwest::Client,
+    url: &str,
+    query: &[(&str, &str)],
+    accept: &str,
+    timeout: Duration,
+) -> anyhow::Result<Value> {
+    http.get(url)
         .header("User-Agent", "James-Desktop")
-        .query(&[
-            ("q", "is:issue is:open no:assignee label:bounty"),
-            ("sort", "updated"),
-            ("per_page", "50"),
-        ])
+        .header("Accept", accept)
+        .query(query)
+        .timeout(timeout)
         .send()
         .await?
         .error_for_status()?
         .bounded_json()
-        .await?;
-    offers(&response)
+        .await
+}
+
+/// Bezahlte GitHub-Aufträge: zwei Suchen (allgemeine Prämien und Algoras „💎 Bounty“) und Opire. Eine
+/// fehlgeschlagene Zusatzsuche verwirft die Treffer der anderen nicht.
+pub async fn search_paid_issues(
+    http: &reqwest::Client,
+    timeout: Duration,
+) -> anyhow::Result<Vec<PaidIssue>> {
+    let mut hits = Vec::new();
+    let mut seen = HashSet::new();
+    let mut failure = None;
+    for query in [
+        "is:issue is:open no:assignee label:bounty",
+        "is:issue is:open no:assignee label:\"💎 Bounty\"",
+    ] {
+        let result = get_list(
+            http,
+            "https://api.github.com/search/issues",
+            &[("q", query), ("sort", "updated"), ("per_page", "50")],
+            "application/vnd.github+json",
+            timeout,
+        )
+        .await
+        .and_then(|response| offers(&response));
+        match result {
+            Ok(list) => hits.extend(list.into_iter().filter(|hit| seen.insert(hit.url.clone()))),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if let Ok(response) = get_list(
+        http,
+        "https://api.opire.dev/rewards",
+        &[],
+        "application/json",
+        timeout,
+    )
+    .await
+    {
+        hits.extend(
+            opire_offers(&response)
+                .into_iter()
+                .filter(|hit| seen.insert(hit.url.clone())),
+        );
+    }
+    match failure {
+        Some(error) if hits.is_empty() => Err(error),
+        _ => Ok(hits),
+    }
+}
+
+/// Weitere Quellen außer GitHub: Superteam Earn. Ist sie nicht erreichbar, bleibt die Liste leer.
+pub async fn search_other_offers(http: &reqwest::Client, timeout: Duration) -> Vec<PaidIssue> {
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+    match get_list(
+        http,
+        "https://superteam.fun/api/listings",
+        &[("type", "bounty"), ("take", "40")],
+        "application/json",
+        timeout,
+    )
+    .await
+    {
+        Ok(response) => superteam_offers(&response, &now),
+        Err(_) => Vec::new(),
+    }
 }
 
 pub fn start_worker(db: Arc<Db>, settings: Arc<Mutex<Settings>>, http: reqwest::Client) {
@@ -200,7 +367,12 @@ pub fn start_worker(db: Arc<Db>, settings: Arc<Mutex<Settings>>, http: reqwest::
                     let result = tokio::select! {
                         biased;
                         _ = db.research_changed.notified() => continue,
-                        result = tokio::time::timeout(timeout, search(&http)) => result,
+                        result = tokio::time::timeout(timeout, async {
+                            let mut hits = search_paid_issues(&http, timeout).await?;
+                            // Außer GitHub: Aufgaben zum Selbermachen, etwa Texte und Videos auf Superteam Earn.
+                            hits.extend(search_other_offers(&http, timeout).await);
+                            anyhow::Ok(hits)
+                        }) => result,
                     };
                     let (hits, issue) = match result {
                         Ok(Ok(hits)) => (Some(hits), ""),
@@ -255,6 +427,8 @@ mod tests {
             title: "Test".into(),
             url: "https://github.com/a/b/issues/1".into(),
             reward: "€200".into(),
+            source: "GitHub".into(),
+            note: String::new(),
         }];
         db.finish_research(new, 10001, Some(&hits), "").unwrap();
         assert_eq!(db.due_research(10900).unwrap(), None);
@@ -296,5 +470,47 @@ mod tests {
         let hits = offers(&data).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].reward, "€125");
+    }
+
+    #[test]
+    fn opire_and_superteam_sources() {
+        let opire = json!([
+            {"platform":"GitHub","url":"https://github.com/a/b/issues/3","title":"Fix crash","claimerUsers":[],"tryingUsers":[],"pendingPrice":{"value":4250,"unit":"USD_CENT"}},
+            {"platform":"GitHub","url":"https://github.com/a/b/issues/4","title":"Taken","claimerUsers":["x"],"tryingUsers":[],"pendingPrice":{"value":1000,"unit":"USD_CENT"}},
+            {"platform":"GitLab","url":"https://gitlab.com/a/b/-/issues/1","title":"Other","pendingPrice":{"value":1000,"unit":"USD_CENT"}},
+            {"platform":"GitHub","url":"https://github.com/a/b/issues/5","title":"Even","pendingPrice":{"value":10000,"unit":"USD_CENT"}}
+        ]);
+        let hits = opire_offers(&opire);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            (
+                hits[0].reward.as_str(),
+                hits[0].source.as_str(),
+                hits[1].reward.as_str()
+            ),
+            ("$42.50", "Opire", "$100")
+        );
+        assert!(opire_offers(&json!({})).is_empty());
+
+        let superteam = json!([
+            {"type":"bounty","status":"OPEN","deadline":"2026-12-13T22:59:59.000Z","slug":"write-an-article","title":"Write an article","rewardAmount":500,"token":"USDC","isWinnersAnnounced":false,"_count":{"Submission":42}},
+            {"type":"bounty","status":"OPEN","deadline":"2026-11-01T00:00:00.000Z","slug":"late","title":"Too late","rewardAmount":100,"token":"USDC"},
+            {"type":"project","status":"OPEN","deadline":"2026-12-13T00:00:00.000Z","slug":"job","title":"Job","rewardAmount":100,"token":"USDC"},
+            {"type":"bounty","status":"OPEN","deadline":"2026-12-ü","slug":"umlaut","title":"Umlaut","rewardAmount":100,"token":"USDC"},
+            {"type":"bounty","status":"OPEN","deadline":"9äää","slug":"kurz","title":"Kurz","rewardAmount":100,"token":"USDC"},
+            {"type":"bounty","status":"OPEN","deadline":"2026-12-13T00:00:00.000Z","slug":"../evil","title":"Evil","rewardAmount":100,"token":"USDC"}
+        ]);
+        let hits = superteam_offers(&superteam, "2026-11-23T18:00:00");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].url,
+            "https://superteam.fun/earn/listing/write-an-article"
+        );
+        assert_eq!(hits[0].reward, "500 USDC");
+        assert_eq!(hits[0].source, "Superteam Earn");
+        assert_eq!(
+            hits[0].note,
+            "Wettbewerb, nur Gewinner werden bezahlt · 42 Einreichungen · bis 13.12."
+        );
     }
 }

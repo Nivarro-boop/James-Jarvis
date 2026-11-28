@@ -1,5 +1,5 @@
 //! PC-Werkzeuge: Zwischenablage, Dateien, Fenster, Lautstärke, Helligkeit, Energie, Bildschirm und
-//! PowerShell. Gleiche Regeln und Texte wie im C++-Kern (native/src/tools.cpp, native/src/system_tools.cpp).
+//! PowerShell. Gleiche Regeln und Texte wie im früheren C++-Kern (native/src/tools.cpp, native/src/system_tools.cpp).
 //! Jedes Werkzeug braucht eine Freigabe; PowerShell zusätzlich das eigene Recht „shell“.
 
 use super::{Outcome, Risk, Tool, ToolCtx};
@@ -301,8 +301,13 @@ pub struct CommandResult {
 
 /// Gültiges UTF-8; Ausgaben in der OEM-Codepage (ältere Konsolenprogramme) werden umgewandelt.
 pub fn console_text(bytes: &[u8]) -> String {
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return text.to_string();
+    match std::str::from_utf8(bytes) {
+        Ok(text) => return text.to_string(),
+        // Nur am Ende abgeschnitten (mitten in einem Zeichen): gültigen Anfang als UTF-8 nehmen.
+        Err(e) if e.error_len().is_none() => {
+            return String::from_utf8_lossy(&bytes[..e.valid_up_to()]).into_owned()
+        }
+        Err(_) => {}
     }
     use windows::Win32::Globalization::{
         MultiByteToWideChar, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
@@ -1806,6 +1811,7 @@ mod tests {
             permissions: crate::security::ToolPermissions::default(),
             provider_name: "openai".into(),
             secrets: std::sync::Arc::new(crate::secrets::Secrets::memory()),
+            services: None,
         };
         let shot = block(LookAtScreen.run(json!({ "target": "screen" }), &ctx)).unwrap();
         let jpeg = shot.image_jpeg.as_ref().unwrap();
@@ -1892,6 +1898,8 @@ mod tests {
         assert_eq!(fit_size(800, 600, 1600), (800, 600));
         assert_eq!(fit_size(100, 5000, 1600), (32, 1600));
         assert_eq!(console_text("Grüße".as_bytes()), "Grüße");
+        let cut = "Größe".as_bytes();
+        assert_eq!(console_text(&cut[..3]), "Gr");
         let oem = console_text(&[0x81]);
         assert!(!oem.is_empty() && oem != "\u{fffd}");
     }
