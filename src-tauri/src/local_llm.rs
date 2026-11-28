@@ -268,6 +268,70 @@ pub async fn wake_ollama() -> bool {
     start_ollama() && wait_for(&client, &[OLLAMA_PORT]).await.is_some()
 }
 
+/// Wie lange Ollama das vorgeladene Modell im Grafikspeicher hält.
+const WARM_KEEP_ALIVE: &str = "30m";
+
+/// Ist das Modell (mit oder ohne `:latest`) in der Liste von `/api/ps`?
+fn is_loaded(ps: &serde_json::Value, model: &str) -> bool {
+    let bare = model.strip_suffix(":latest").unwrap_or(model);
+    ps["models"].as_array().into_iter().flatten().any(|m| {
+        m["name"]
+            .as_str()
+            .or(m["model"].as_str())
+            .is_some_and(|name| {
+                let name = name.strip_suffix(":latest").unwrap_or(name);
+                name == bare
+            })
+    })
+}
+
+/// Lädt das Chatmodell vorab in den Grafikspeicher, damit die erste Frage nicht auf das Laden wartet.
+/// Ist es schon geladen, passiert nichts. Fehler sind egal: Dann lädt die erste Frage wie bisher.
+pub async fn warm_ollama(model: &str) -> bool {
+    if !valid_model_id(model) || !wake_ollama().await {
+        return false;
+    }
+    let variant = ollama_context_model(model).await;
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(180))
+        .build()
+    else {
+        return false;
+    };
+    let base = format!("http://127.0.0.1:{OLLAMA_PORT}");
+    if let Ok(response) = client.get(format!("{base}/api/ps")).send().await {
+        if let Ok(ps) = response.json::<serde_json::Value>().await {
+            if is_loaded(&ps, &variant) {
+                return true;
+            }
+        }
+    }
+    client
+        .post(format!("{base}/api/generate"))
+        .json(&serde_json::json!({ "model": variant, "keep_alive": WARM_KEEP_ALIVE }))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+
+    #[test]
+    fn loaded_models_are_recognised_with_or_without_latest() {
+        let ps = serde_json::json!({"models": [{"name": "qwen3.5:4b-james", "model": "qwen3.5:4b-james"},
+                                               {"name": "llama3:latest"}]});
+        assert!(is_loaded(&ps, "qwen3.5:4b-james"));
+        assert!(is_loaded(&ps, "llama3"));
+        assert!(is_loaded(&ps, "llama3:latest"));
+        assert!(!is_loaded(&ps, "qwen3.5:4b"));
+        assert!(!is_loaded(&serde_json::json!({}), "llama3"));
+    }
+}
+
 /// Finds the server for `provider` and lists its chat models.
 pub async fn discover(provider: &str, saved_port: u16) -> Result<LocalModels, String> {
     let client = client()?;

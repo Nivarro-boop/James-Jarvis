@@ -53,6 +53,7 @@
     "allow-local-usage",
     "allow-reset-local-usage",
     "allow-stripe-overview",
+    "allow-warm-local-model",
     "allow-list-reminders",
     "allow-cancel-reminder",
     "allow-flashcards-session",

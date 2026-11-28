@@ -67,6 +67,7 @@ fn main() {
             "local_usage",
             "reset_local_usage",
             "stripe_overview",
+            "warm_local_model",
             "list_reminders",
             "cancel_reminder",
             "flashcards_session",

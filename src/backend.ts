@@ -28,6 +28,8 @@ interface Backend {
   moneyEngine(args: Record<string, unknown>): Promise<any>;
   /** Eigenes Stripe-Konto lesen: Guthaben, letzte Zahlungen, Auszahlungen. */
   stripeOverview(): Promise<any>;
+  /** Lokales Modell vorladen, damit die erste Frage nicht wartet. */
+  warmLocalModel(): Promise<void>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -101,6 +103,7 @@ async function realBackend(): Promise<Backend> {
     autopilotConfig: (selfFunded, percent, price) => invoke("manage_autopilot", { action: "config", selfFunded, percent, price }),
     moneyEngine: (args) => invoke("manage_money_engine", args),
     stripeOverview: () => invoke("stripe_overview"),
+    warmLocalModel: () => invoke("warm_local_model"),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -673,6 +676,7 @@ function mockBackend(): Backend {
     autopilot,
     autopilotConfig,
     moneyEngine,
+    warmLocalModel: async () => {},
     stripeOverview: async () => {
       const now = Math.floor(Date.now() / 1000), day = 86400;
       return { demo: true, live: false, checked: now,

@@ -11,7 +11,7 @@ import { Settings, type SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { ReminderAlerts } from "./panels/Reminders";
-import { readAnswer, stopReading, useStore } from "./store";
+import { readAnswer, stopReading, useStore, warmLocalModel } from "./store";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
@@ -58,6 +58,7 @@ function voiceAction(store: ReturnType<typeof useStore.getState>): keyof typeof 
 }
 
 function activateVoice(onSetup: () => void) {
+  warmLocalModel();
   const store = useStore.getState();
   switch (voiceAction(store)) {
     case "cancel": void store.cancel(); break;
@@ -363,7 +364,7 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
           {stop ? <Square /> : <Mic />}
         </button>}
       {!live && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
-        onChange={event => setText(event.target.value)}
+        onChange={event => setText(event.target.value)} onFocus={warmLocalModel}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
           else if (event.key === "Escape" && text) { event.preventDefault(); event.stopPropagation(); setText(""); }

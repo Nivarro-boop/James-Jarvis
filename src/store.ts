@@ -183,6 +183,15 @@ export function readAnswer(text: string, firstPassage = 280) {
   }
 }
 
+let lastWarm = 0;
+/** Lädt das lokale Modell vor, höchstens einmal pro Minute (beim Start, beim Klick ins Eingabefeld, beim Mikrofon). */
+export function warmLocalModel(): void {
+  const now = Date.now();
+  if (now - lastWarm < 60_000) return;
+  lastWarm = now;
+  void getBackend().then(backend => backend.warmLocalModel()).catch(() => {});
+}
+
 export const useStore = create<Store>((set, get) => ({
   ready: false,
   submitting: false,
@@ -234,6 +243,7 @@ export const useStore = create<Store>((set, get) => ({
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
         if (boot.settings?.setup_done) void prepareLocalVoice(boot.settings);
+        if (boot.settings?.setup_done) warmLocalModel();
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();
     await initPromise;

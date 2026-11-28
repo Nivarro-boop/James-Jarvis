@@ -1452,6 +1452,19 @@ fn local_usage(state: State<'_, AppState>) -> serde_json::Value {
     state.usage.summary()
 }
 
+/// Lädt das lokale Ollama-Modell im Hintergrund vor (beim Start und wenn der Nutzer ins Eingabefeld geht).
+#[tauri::command]
+fn warm_local_model(state: State<'_, AppState>) {
+    let settings = state.settings.lock().unwrap().clone();
+    if settings.provider != "ollama" || !settings.setup_done {
+        return;
+    }
+    let model = settings.model_for("ollama");
+    tauri::async_runtime::spawn(async move {
+        local_llm::warm_ollama(&model).await;
+    });
+}
+
 /// Stripe-Konto lesen: Guthaben, letzte Zahlungen, Auszahlungen.
 #[tauri::command]
 async fn stripe_overview(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
@@ -2198,6 +2211,7 @@ pub fn run() {
             local_usage,
             reset_local_usage,
             stripe_overview,
+            warm_local_model,
             calculate_paid_work,
             get_bootstrap,
             save_settings,
