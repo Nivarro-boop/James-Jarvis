@@ -26,6 +26,8 @@ interface Backend {
   autopilotConfig(selfFunded: boolean, percent: number, price: number): Promise<unknown>;
   /** Jarvis Money Engine: status, run, stop, approve, reject, published, sale, expense, support, daily, open_folder. */
   moneyEngine(args: Record<string, unknown>): Promise<any>;
+  /** Eigenes Stripe-Konto lesen: Guthaben, letzte Zahlungen, Auszahlungen. */
+  stripeOverview(): Promise<any>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
   send(text: string): Promise<void>;
@@ -98,6 +100,7 @@ async function realBackend(): Promise<Backend> {
     autopilot: (action, durationSeconds) => invoke("manage_autopilot", { action, durationSeconds }),
     autopilotConfig: (selfFunded, percent, price) => invoke("manage_autopilot", { action: "config", selfFunded, percent, price }),
     moneyEngine: (args) => invoke("manage_money_engine", args),
+    stripeOverview: () => invoke("stripe_overview"),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
     send: (text) => invoke("send_message", { text }),
@@ -670,6 +673,7 @@ function mockBackend(): Backend {
     autopilot,
     autopilotConfig,
     moneyEngine,
+    stripeOverview: async () => { throw new Error("Stripe verbindest du in der Desktop-App."); },
     planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,

@@ -284,6 +284,13 @@ button.voice-primary.recording { background: var(--bad); color: #2a1210; }
 .payout-accounts { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .payout-accounts li { display: grid; gap: 2px; }
 .payout-accounts small { color: var(--muted); font-size: 11px; }
+.stripe-account { display: grid; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
+.stripe-account h4 { margin: 0; display: flex; gap: 8px; align-items: center; }
+.stripe-balance { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; }
+.stripe-balance dt { color: var(--muted); font-size: 11px; }
+.stripe-balance dd { margin: 0; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stripe-account ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+.stripe-account small { color: var(--muted); font-size: 11px; }
 .research-section { border-top: 1px solid var(--line); padding-top: 12px; }
 summary { cursor: pointer; }
 .research-section summary { font-weight: 560; }

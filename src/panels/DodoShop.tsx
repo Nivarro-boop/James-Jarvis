@@ -2,15 +2,13 @@ import { useState } from "react";
 import { getBackend } from "../backend";
 import { verifyAndSaveKey } from "../setupLogic";
 import { useStore } from "../store";
+import { formatCents } from "./money";
 import { PanelLink } from "./PanelLink";
 
 type Payment = { id: string; date: string; cents: number; currency: string; refund?: string; dispute?: string };
 export type DodoState = { url?: string; error?: string; checked?: number; payments_checked?: number; payments_error?: string; payments?: Payment[] };
 
-function paidAmount(payment: Payment) {
-  const format = new Intl.NumberFormat("de-AT", { style: "currency", currency: payment.currency });
-  return format.format(payment.cents / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2));
-}
+const paidAmount = (payment: Payment) => formatCents(payment.cents, payment.currency);
 
 export function DodoShop({ state, demo, busy, act }: {
   state: DodoState; demo: boolean; busy: boolean; act: (args: Record<string, unknown>) => Promise<unknown>;

@@ -10,6 +10,7 @@ fn endpoint(provider: &str) -> Result<&'static str> {
         "gemini" => Ok("https://generativelanguage.googleapis.com/v1beta/models"),
         "github" => Ok("https://api.github.com/user"),
         "dodo" => Ok("https://live.dodopayments.com/products?page_size=1"),
+        "stripe" => Ok("https://api.stripe.com/v1/balance"),
         _ => bail!("Unbekannter Anbieter für die Schlüsselprüfung."),
     }
 }
@@ -36,10 +37,15 @@ pub async fn check(http: &reqwest::Client, provider: &str, key: &str) -> Result<
             .check_token()
             .await;
     }
+    if provider == "stripe" {
+        if let Some(problem) = crate::stripe::key_problem(key) {
+            bail!(problem);
+        }
+    }
     let url = endpoint(provider)?;
     let request = http.get(url).timeout(Duration::from_secs(15));
     let request = match provider {
-        "openai" | "dodo" => request.bearer_auth(key),
+        "openai" | "dodo" | "stripe" => request.bearer_auth(key),
         "anthropic" => request
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01"),

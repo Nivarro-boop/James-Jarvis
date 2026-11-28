@@ -24,6 +24,7 @@ mod oauth;
 mod ocr;
 mod secrets;
 mod security;
+mod stripe;
 mod tools;
 mod tts;
 mod usage;
@@ -892,6 +893,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             "github": state.secrets.has("github_api_key"),
             "gumroad": state.secrets.has("gumroad_api_key"),
             "dodo": state.secrets.has("dodo_api_key"),
+            "stripe": state.secrets.has("stripe_api_key"),
         },
         "tools": state.registry.specs_for(&settings.tool_permissions).iter().map(|s| &s.name).collect::<Vec<_>>(),
         "connectors": state.connectors.status(),
@@ -1007,6 +1009,7 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         "github_api_key",
         "gumroad_api_key",
         "dodo_api_key",
+        "stripe_api_key",
     ];
     // Zugangsschlüssel gehören zu einer eingerichteten Verbindung.
     let connector_token = connectors::token_owner(&key).is_some_and(|id| {
@@ -1023,6 +1026,11 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
     }
     if value.len() > 4096 || value.trim().chars().any(char::is_control) {
         return Err("API-Schlüssel ist ungültig oder zu lang.".into());
+    }
+    if key == "stripe_api_key" && !value.trim().is_empty() {
+        if let Some(problem) = stripe::key_problem(&value) {
+            return Err(problem.into());
+        }
     }
     state
         .secrets
@@ -1434,6 +1442,27 @@ async fn manage_autopilot(
 #[tauri::command]
 fn local_usage(state: State<'_, AppState>) -> serde_json::Value {
     state.usage.summary()
+}
+
+/// Stripe-Konto lesen: Guthaben, letzte Zahlungen, Auszahlungen.
+#[tauri::command]
+async fn stripe_overview(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let permissions = state.settings.lock().unwrap().tool_permissions.clone();
+    if !permissions.business || !permissions.web {
+        return Err("Aktiviere Business und Web & Wetter für Stripe.".into());
+    }
+    let token = state
+        .secrets
+        .get("stripe_api_key")
+        .ok_or("Hinterlege zuerst einen eingeschränkten Stripe-Schlüssel.")?;
+    stripe::Account {
+        http: &state.http,
+        token: &token,
+        api: stripe::API,
+    }
+    .overview(unix_now())
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2120,6 +2149,7 @@ pub fn run() {
             manage_money_engine,
             local_usage,
             reset_local_usage,
+            stripe_overview,
             calculate_paid_work,
             get_bootstrap,
             save_settings,

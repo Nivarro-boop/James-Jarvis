@@ -1,7 +1,8 @@
 import { useStore } from "../store";
 import { PanelLink } from "./PanelLink";
+import { StripeAccount, type StripeOverview } from "./StripeAccount";
 
-/** Wo das Geld landet. James sieht weder Kontostand noch Bankdaten. */
+/** Wo das Geld landet. Nur bei verbundenem Stripe-Konto sieht James Guthaben und Zahlungen, nie Bankdaten. */
 const productAccounts = [
   { name: "Dodo Payments", hint: "Planer-Verkäufe, Guthaben und Auszahlungen im Verkäuferkonto", url: "https://app.dodopayments.com" },
   { name: "Etsy", hint: "Verfügbarer Betrag und Überweisungstermin", url: "https://www.etsy.com/your/account/payments" },
@@ -13,7 +14,7 @@ const accounts = [
   { name: "Stripe", hint: "Auszahlungen", url: "https://dashboard.stripe.com/payouts" },
 ];
 
-export function PayoutPanel({ productsOnly = false }: { productsOnly?: boolean }) {
+export function PayoutPanel({ productsOnly = false, initial }: { productsOnly?: boolean; initial?: { stripe?: StripeOverview; stripe_error?: string } }) {
   const enabled = useStore(s => s.settings.tool_permissions?.business !== false && s.settings.tool_permissions?.web !== false);
   if (!enabled) return <p className="panel-note">Aktiviere Business und Web &amp; Wetter für die Auszahlungswege.</p>;
   return <div className="research">
@@ -23,5 +24,6 @@ export function PayoutPanel({ productsOnly = false }: { productsOnly?: boolean }
     <ul className="payout-accounts">{(productsOnly ? productAccounts : accounts).map(account => <li key={account.name}>
       <PanelLink href={account.url}>{account.name} öffnen ↗</PanelLink><small>{account.hint}</small>
     </li>)}</ul>
+    {!productsOnly && <StripeAccount initial={initial?.stripe} initialError={initial?.stripe_error} />}
   </div>;
 }

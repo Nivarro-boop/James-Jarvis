@@ -103,14 +103,39 @@ impl Tool for PayoutOptions {
         "payout_options"
     }
     fn description(&self) -> &'static str {
-        "Zeigt die Auszahlungswege für Produktverkäufe über Dodo Payments oder Etsy, Algora-Prämien sowie Zahlungen über PayPal oder Stripe. Der Nutzer öffnet seinen Anbieter und prüft dort Guthaben und Auszahlungstermin."
+        "Zeigt die Auszahlungswege für Produktverkäufe über Dodo Payments oder Etsy, Algora-Prämien sowie Zahlungen über PayPal oder Stripe. Ist ein Stripe-Konto verbunden, liefert es zusätzlich Stripe-Guthaben, letzte Zahlungen und Auszahlungen. Nutze es auch für Fragen wie „Wie viel Geld liegt bei Stripe?“."
     }
     fn label(&self, _: &Value) -> String {
         "Auszahlungswege anzeigen".into()
     }
-    async fn run(&self, _: Value, _: &ToolCtx) -> Result<Outcome> {
-        Ok(Outcome::text("Die Auszahlungswege sind geöffnet. Wähle den Anbieter, bei dem die Zahlung eingegangen ist. Dort siehst du den verfügbaren Betrag und die Auszahlungsdetails.")
-            .with_panel("payout_options", "Geld auszahlen", json!({})))
+    async fn run(&self, _: Value, ctx: &ToolCtx) -> Result<Outcome> {
+        let mut text = String::from("Die Auszahlungswege sind geöffnet. Wähle den Anbieter, bei dem die Zahlung eingegangen ist. Dort siehst du den verfügbaren Betrag und die Auszahlungsdetails.");
+        let mut data = json!({});
+        if let Some(token) = ctx
+            .secrets
+            .get("stripe_api_key")
+            .filter(|_| ctx.permissions.web)
+        {
+            let account = crate::stripe::Account {
+                http: &ctx.http,
+                token: &token,
+                api: crate::stripe::API,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            match account.overview(now).await {
+                Ok(overview) => {
+                    text = format!("{text} {}", crate::stripe::summary(&overview));
+                    data["stripe"] = overview;
+                }
+                Err(e) => {
+                    text = format!("{text} Stripe-Abruf fehlgeschlagen: {e}");
+                    data["stripe_error"] = json!(e.to_string());
+                }
+            }
+        }
+        Ok(Outcome::text(text).with_panel("payout_options", "Geld auszahlen", data))
     }
 }
 

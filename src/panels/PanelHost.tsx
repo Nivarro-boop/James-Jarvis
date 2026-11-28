@@ -83,7 +83,7 @@ function Body({ panel }: { panel: Panel }) {
     case "paid_work_plan":
       return <WorkPlan plan={d} />;
     case "payout_options":
-      return <PayoutPanel />;
+      return <PayoutPanel initial={d} />;
     case "flashcards":
       return <FlashcardsPanel initial={d} />;
     case "quiz":

@@ -66,6 +66,7 @@ fn main() {
             "manage_money_engine",
             "local_usage",
             "reset_local_usage",
+            "stripe_overview",
             "list_reminders",
             "cancel_reminder",
             "flashcards_session",

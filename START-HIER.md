@@ -136,6 +136,16 @@ Sag **„Wie kann ich mein Geld auszahlen?“** oder öffne **Bezahlte Aufträge
 - **PayPal-Guthaben**. Öffne die Wallet und wähle „Geld abbuchen“. Prüfe Betrag und Zielkonto bei PayPal. [PayPal-Anleitung](https://www.paypal.com/at/cshelp/article/wie-kann-ich-von-meinem-paypal-konto-geld-abbuchen-help394)
 - **Eigenes Stripe-Konto**. Prüfe im Dashboard verfügbare Beträge, Auszahlungsplan und Status. Ob eine manuelle Auszahlung möglich ist, hängt von deinem Konto ab. [Stripe-Auszahlungen](https://docs.stripe.com/payouts)
 
+### Stripe mit James verbinden
+
+Dann zeigt James im Fenster **Geld auszahlen** dein Stripe-Guthaben (verfügbar und ausstehend), die nächste Auszahlung, die letzten Zahlungen und Auszahlungen. Du kannst auch fragen: **„Wie viel Geld liegt bei Stripe?“**
+
+1. Öffne bei Stripe **Entwickler → API-Schlüssel** und klicke auf **Eingeschränkten Schlüssel erstellen**.
+2. Setze **Balance**, **Charges** und **Payouts** auf **Lesen**, alles andere auf **Keine**. Speichern.
+3. Kopiere den Schlüssel (er beginnt mit `rk_live_`), füge ihn unter **Geld auszahlen → Stripe verbinden** ein und klicke auf **Prüfen und verbinden**.
+
+James nimmt absichtlich nur so einen Leseschlüssel (oder einen Testschlüssel). Den vollen Geheimschlüssel `sk_live_` lehnt er ab, denn damit ließe sich Geld bewegen. Mit **Trennen** löscht James den Schlüssel wieder.
+
 Das Zeitbudget endet mit der Suche. Wann Geld auf deinem Konto ankommt, richtet sich nach Lieferung, Abnahme und Zahlungsdienst.
 
 ## Falls die Anmeldung nicht klappt
