@@ -5,6 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 
+/// Protokoll zur Oberfläche: nicht jede Variante wird vom Rust-Kern schon gesendet.
+#[allow(dead_code)]
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {

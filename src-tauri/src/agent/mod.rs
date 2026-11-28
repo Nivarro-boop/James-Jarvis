@@ -729,7 +729,9 @@ impl Confirmer for DenyAll {
 }
 
 /// Lässt riskante Tools immer zu (für Tests).
+#[cfg(test)]
 pub struct AllowAll;
+#[cfg(test)]
 #[async_trait]
 impl Confirmer for AllowAll {
     async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {

@@ -39,6 +39,7 @@ impl Secrets {
     }
 
     /// Nur im Speicher – für Tests.
+    #[cfg(test)]
     pub fn memory() -> Self {
         Self {
             path: None,

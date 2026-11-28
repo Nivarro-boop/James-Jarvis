@@ -53,16 +53,6 @@ impl Msg {
             image: None,
         }
     }
-    pub fn system(text: impl Into<String>) -> Self {
-        Self {
-            role: "system".into(),
-            content: text.into(),
-            tool_call_id: None,
-            tool_calls: None,
-            provider_data: None,
-            image: None,
-        }
-    }
     pub fn tool_result(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             role: "tool".into(),

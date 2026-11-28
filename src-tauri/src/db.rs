@@ -63,6 +63,7 @@ impl Db {
         Self::init(Connection::open(path)?)
     }
 
+    #[cfg(test)]
     pub fn memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
     }
@@ -290,7 +291,6 @@ pub enum Table {
     Notes,
     Tasks,
     Memory,
-    Income,
 }
 
 impl Table {
@@ -299,7 +299,6 @@ impl Table {
             Table::Notes => "notes",
             Table::Tasks => "tasks",
             Table::Memory => "memory",
-            Table::Income => "income",
         }
     }
     fn column(self) -> &'static str {

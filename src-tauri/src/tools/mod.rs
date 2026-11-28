@@ -201,6 +201,7 @@ impl Registry {
     }
 
     /// Schemas zum Anbieten an das Modell.
+    #[cfg(test)]
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.specs_for(&crate::security::ToolPermissions::default())
     }
