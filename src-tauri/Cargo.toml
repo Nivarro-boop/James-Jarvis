@@ -37,7 +37,6 @@ rand = "0.8"
 ring = "0.17"
 urlencoding = "2"
 sysinfo = "0.33"
-meval = "0.2"
 regex = "1"
 open = "5"
 whisper-rs = { version = "0.14", optional = true }

@@ -8,7 +8,7 @@ import { PanelLink } from "./PanelLink";
 type Amount = { cents: number; currency: string };
 type Payment = Amount & { id: string; created: number; refund?: "full" | "partial" | null; dispute?: boolean; description?: string };
 type Payout = Amount & { id: string; arrival: number; status: string };
-export type StripeOverview = { live: boolean; available: Amount[]; pending: Amount[]; payments: Payment[]; payouts: Payout[]; checked: number };
+export type StripeOverview = { demo?: boolean; live: boolean; available: Amount[]; pending: Amount[]; payments: Payment[]; payouts: Payout[]; checked: number };
 
 const PAYOUT_STATUS: Record<string, string> = {
   paid: "ausgezahlt", pending: "geplant", in_transit: "unterwegs", canceled: "abgebrochen", failed: "fehlgeschlagen",
@@ -19,7 +19,8 @@ const message = (e: unknown) => String(e instanceof Error ? e.message : e);
 
 /** Liest das eigene Stripe-Konto mit einem eingeschränkten Schlüssel. James bewegt dabei kein Geld. */
 export function StripeAccount({ initial, initialError }: { initial?: StripeOverview; initialError?: string }) {
-  const connected = useStore(s => !!s.secrets.stripe);
+  // In der Browser-Vorschau zeigt die Karte Beispieldaten statt eines echten Kontos.
+  const connected = useStore(s => !isDesktop || !!s.secrets.stripe);
   const [view, setView] = useState<StripeOverview | undefined>(initial);
   const [error, setError] = useState(initialError ?? "");
   const [key, setKey] = useState("");
@@ -54,7 +55,6 @@ export function StripeAccount({ initial, initialError }: { initial?: StripeOverv
   }
   useEffect(() => { if (connected && !initial && !initialError) void refresh(); }, [connected]);
 
-  if (!isDesktop) return <p className="panel-note">In der Desktop-App zeigt James hier dein Stripe-Guthaben, die letzten Zahlungen und Auszahlungen.</p>;
   if (!connected) return <div className="stripe-account">
     <h4>Stripe verbinden</h4>
     <p className="panel-note">Erstelle bei Stripe unter <strong>Entwickler → API-Schlüssel → Eingeschränkten Schlüssel erstellen</strong> einen Schlüssel. Setze <strong>Balance</strong>, <strong>Charges</strong> und <strong>Payouts</strong> auf <strong>Lesen</strong>, alles andere auf Keine. James sieht damit Guthaben und Zahlungen, kann aber kein Geld bewegen.</p>
@@ -69,7 +69,8 @@ export function StripeAccount({ initial, initialError }: { initial?: StripeOverv
 
   const nextPayout = view?.payouts.find(p => p.status === "pending" || p.status === "in_transit");
   return <div className="stripe-account">
-    <h4>Stripe{view && !view.live && <span className="connection">Testmodus</span>}</h4>
+    <h4>Stripe{view?.demo ? <span className="connection">Beispieldaten</span> : view && !view.live && <span className="connection">Testmodus</span>}</h4>
+    {view?.demo && <p className="panel-note">So sieht es aus, wenn du in der Desktop-App dein Stripe-Konto verbindest.</p>}
     {view && <>
       <dl className="stripe-balance">
         <div><dt>Verfügbar</dt><dd>{sum(view.available)}</dd></div>
@@ -92,7 +93,7 @@ export function StripeAccount({ initial, initialError }: { initial?: StripeOverv
     <div className="setting-actions">
       <button type="button" disabled={working} onClick={() => void refresh()}>{working ? "Lädt …" : "Aktualisieren"}</button>
       <PanelLink href="https://dashboard.stripe.com/payouts">Auszahlungen bei Stripe ↗</PanelLink>
-      <button type="button" className="link-btn" disabled={working} onClick={() => void disconnect()}>Trennen</button>
+      {isDesktop && <button type="button" className="link-btn" disabled={working} onClick={() => void disconnect()}>Trennen</button>}
     </div>
   </div>;
 }

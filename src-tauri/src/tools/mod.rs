@@ -6,6 +6,7 @@ pub mod basic;
 pub mod delegate;
 pub mod earnings;
 pub mod everyday;
+mod expr;
 pub mod extended;
 pub mod flashcards;
 pub mod google_more;

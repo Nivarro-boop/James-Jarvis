@@ -673,7 +673,20 @@ function mockBackend(): Backend {
     autopilot,
     autopilotConfig,
     moneyEngine,
-    stripeOverview: async () => { throw new Error("Stripe verbindest du in der Desktop-App."); },
+    stripeOverview: async () => {
+      const now = Math.floor(Date.now() / 1000), day = 86400;
+      return { demo: true, live: false, checked: now,
+        available: [{ cents: 4410, currency: "EUR" }], pending: [{ cents: 980, currency: "EUR" }],
+        payments: [
+          { id: "ch_demo3", created: now - day / 2, cents: 490, currency: "EUR", refund: null, dispute: false, description: "Umzugskisten-Planer" },
+          { id: "ch_demo2", created: now - day, cents: 490, currency: "EUR", refund: null, dispute: false, description: "Umzugskisten-Planer" },
+          { id: "ch_demo1", created: now - 4 * day, cents: 490, currency: "EUR", refund: "full", dispute: false, description: "Umzugskisten-Planer" },
+        ],
+        payouts: [
+          { id: "po_demo2", cents: 2940, currency: "EUR", arrival: now + 2 * day, status: "in_transit" },
+          { id: "po_demo1", cents: 1960, currency: "EUR", arrival: now - 5 * day, status: "paid" },
+        ] };
+    },
     planWork: async () => { throw new Error("Der lokale Auftragsvergleich läuft in der Desktop-App."); },
     bootstrap: async () => ({
       settings,

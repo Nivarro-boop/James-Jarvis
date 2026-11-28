@@ -35,10 +35,8 @@ impl Tool for Clock {
 }
 
 /// Wie der frühere C++-Rechner: Namen ohne Groß-/Kleinschreibung, log = Zehnerlogarithmus, ln = natürlich.
-fn eval_expr(expr: &str) -> Result<f64, meval::Error> {
-    let mut context = meval::Context::new();
-    context.func("log", f64::log10);
-    meval::eval_str_with_context(expr.to_lowercase(), &context)
+fn eval_expr(expr: &str) -> Result<f64, super::expr::Error> {
+    super::expr::eval(expr)
 }
 
 pub struct AddNote;
