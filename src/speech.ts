@@ -1,3 +1,57 @@
+// Lokale Modelle schreiben Rechnungen gern als LaTeX ($$ \frac{120\,\text{km}}{1,5\,\text{h}} $$).
+// James zeigt keine Formeln an und liest sie vor, darum wird daraus lesbarer Text: 120 km / 1,5 h.
+
+const SYMBOLS: Record<string, string> = {
+  cdot: "·", times: "×", div: "÷", pm: "±", approx: "≈", neq: "≠", ne: "≠", leq: "≤", le: "≤", geq: "≥", ge: "≥",
+  to: "→", rightarrow: "→", Rightarrow: "⇒", infty: "∞", pi: "π", alpha: "α", beta: "β", gamma: "γ", delta: "δ",
+  Delta: "Δ", lambda: "λ", mu: "μ", sigma: "σ", Sigma: "Σ", theta: "θ", omega: "ω", Omega: "Ω", degree: "°", circ: "°",
+  percent: "%", euro: "€", ldots: "…", dots: "…", quad: " ", qquad: " ",
+};
+
+/** Innerste geschweifte Klammergruppe ohne weitere Klammern darin. */
+const GROUP = "\\{([^{}]*)\\}";
+
+function convert(math: string): string {
+  let s = math;
+  // Von innen nach außen, bis sich nichts mehr ändert (verschachtelte Brüche).
+  for (let i = 0; i < 8; i++) {
+    const before = s;
+    s = s
+      .replace(new RegExp(`\\\\(?:text|mathrm|mathbf|textbf|operatorname|mbox)\\s*${GROUP}`, "g"), "$1")
+      .replace(new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g"), (_, a: string, b: string) =>
+        `${/[\s+\-]/.test(a.trim()) ? `(${a.trim()})` : a.trim()} / ${/[\s+\-]/.test(b.trim()) ? `(${b.trim()})` : b.trim()}`)
+      .replace(new RegExp(`\\\\sqrt\\s*${GROUP}`, "g"), "√($1)")
+      .replace(new RegExp(`\\^\\s*${GROUP}`, "g"), (_, e: string) => e.trim() === "\\circ" || e.trim() === "°" ? "°" : `^${e.trim()}`)
+      .replace(new RegExp(`_\\s*${GROUP}`, "g"), "_$1");
+    if (s === before) break;
+  }
+  return s
+    .replace(/\\left|\\right/g, "")
+    .replace(/\\[,;:!]|~/g, " ")
+    .replace(/\\%/g, "%")
+    .replace(/\\([a-zA-Z]+)/g, (_, name: string) => SYMBOLS[name] ?? name)
+    .replace(/[{}]/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+/** Ersetzt LaTeX-Formeln ($$…$$, \[…\], \(…\), $…$) durch lesbaren Text. Code bleibt unberührt. */
+export function plainMath(text: string): string {
+  if (!/[$\\]/.test(text)) return text;
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+      return part
+        .replace(/\$\$([\s\S]+?)\$\$/g, (_, m: string) => convert(m))
+        .replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => convert(m))
+        .replace(/\\\(([\s\S]+?)\\\)/g, (_, m: string) => convert(m))
+        // Einzelne $…$ nur, wenn es nach Formel aussieht – „5 $ und 10 $“ bleibt.
+        .replace(/\$([^$\n]+?)\$/g, (whole, m: string) => /\\[a-zA-Z]|[\^_{}=]/.test(m) ? convert(m) : whole);
+    })
+    .join("");
+}
+
 // Chromium can drop an utterance that nothing references before its end event fires.
 const active = new Map<SpeechSynthesisUtterance, () => void>();
 
@@ -33,7 +87,7 @@ function maskCodeBlocks(text: string): string {
 
 /** Removes Markdown marks and links that a voice would otherwise read aloud. */
 export function speechText(text: string): string {
-  return maskCodeBlocks(text)
+  return maskCodeBlocks(plainMath(text))
     .replace(/```[^\n]*?(?:```|$)/g, " ")
     .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/gm, "")
     .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row: string) => row.split("|").map(cell => cell.trim()).filter(Boolean).join(", "))

@@ -3,6 +3,7 @@
 
 import DOMPurify from "dompurify";
 import { marked } from "marked";
+import { plainMath } from "./speech";
 
 const ALLOWED_TAGS = [
   "p", "br", "strong", "em", "del", "code", "pre", "blockquote",
@@ -17,7 +18,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 });
 
 export function renderMarkdown(text: string): string {
-  const html = marked.parse(text, { async: false, gfm: true, breaks: true });
+  const html = marked.parse(plainMath(text), { async: false, gfm: true, breaks: true });
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS,
     ALLOWED_ATTR: ["href"],

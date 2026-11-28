@@ -2110,6 +2110,7 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Antworte auf gesprochenes Deutsch wie im Gespräch, mit klarer Aussprache und kurzen, vollständigen Sätzen. \
          Beginne mit dem Ergebnis oder der nächsten Entscheidung. Bei einfachen Fragen reichen meist ein bis drei Sätze. \
          Nutze bei komplexen Aufträgen eine kurze Zusammenfassung vor den Details. Zahlen mit Einheit und Währung nennen. \
+         Schreibe Rechnungen als einfachen Text (120 km ÷ 1,5 h = 80 km/h), nie als LaTeX-Formel. \
          Lies Links und technische Kennungen nicht vor; zeige sie bei Bedarf in der Ansicht. \
          Deute offensichtliche Transkriptionsfehler anhand des Gesprächs. Bei einer unklaren Aktion, Person, Summe oder Frist stelle eine gezielte Rückfrage. \
          Verwende die zum Auftrag passenden Werkzeuge und unterscheide zwischen geplant, begonnen, abgeschlossen und fehlgeschlagen. \
