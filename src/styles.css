@@ -201,7 +201,8 @@ button.voice-primary.recording { background: var(--bad); color: #2a1210; }
 .live-voice details p { margin-top: 6px; overflow-wrap: anywhere; }
 .mic-meter { width: 110px; height: 10px; }
 [role=alert], .settings-error { color: var(--bad); }
-.toast { position: fixed; right: 18px; top: 65px; z-index: 8; display: flex; align-items: center; gap: 10px; max-width: min(460px,91vw); padding: 12px 14px; border: 1px solid #a16660; color: #ffe2d9; background: #402927; border-radius: 10px; font-size: 13px; }
+/* Unten über dem Eingabefeld: oben rechts verdeckte die Meldung Kopf und Knöpfe offener Fenster. */
+.toast { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 8; box-shadow: 0 10px 30px #0008; display: flex; align-items: center; gap: 10px; max-width: min(460px,91vw); padding: 12px 14px; border: 1px solid #a16660; color: #ffe2d9; background: #402927; border-radius: 10px; font-size: 13px; }
 .toast span { overflow-wrap: anywhere; }
 
 /* Tool panels */

@@ -224,7 +224,7 @@ function Feed() {
   );
 }
 
-function ErrorToast() {
+function ErrorToast({ onSettings }: { onSettings: () => void }) {
   const error = useStore((s) => s.error);
   const ready = useStore((s) => s.ready);
   const init = useStore((s) => s.init);
@@ -234,6 +234,7 @@ function ErrorToast() {
     <div className="toast" role="alert">
       <span>{error}</span>
       {!ready && <button onClick={() => void init()}>Erneut versuchen</button>}
+      {ready && /Einstellungen → Allgemein/.test(error) && <button onClick={() => { dismiss(); onSettings(); }}>Einstellungen öffnen</button>}
       <button className="icon-btn" onClick={dismiss} aria-label="Fehlermeldung schließen" title="Schließen">×</button>
     </div>
   );
@@ -479,7 +480,7 @@ export function App() {
         <VoiceDock live={live} onLive={setLive} suspended={suspended} onSetup={openVoiceSettings} />
       </div>
       {confirm && <Confirmation key={confirm.id} request={confirm} />}
-      <ErrorToast />
+      <ErrorToast onSettings={() => setShowSettings("general")} />
       <ReminderAlerts />
       {ready && (showSettings || !settings.setup_done) && <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setShowSettings(false)} onSaved={next => { updateSettings(next); setShowSettings(false); }} />}
       {ready && showHistory && <History onClose={() => setShowHistory(false)} />}
