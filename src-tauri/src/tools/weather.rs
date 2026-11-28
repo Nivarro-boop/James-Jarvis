@@ -120,7 +120,7 @@ pub fn weather_text(code: i64) -> &'static str {
         66 | 67 => "gefrierender Regen",
         71 | 73 | 75 => "Schneefall",
         77 => "Schneegriesel",
-        80 | 81 | 82 => "Regenschauer",
+        80..=82 => "Regenschauer",
         85 | 86 => "Schneeschauer",
         95 => "Gewitter",
         96 | 99 => "Gewitter mit Hagel",

@@ -336,10 +336,9 @@ pub fn parse_money(reward: &str) -> Option<(i64, String)> {
         (m[1].to_string(), m[2].to_string(), m.get(3).is_some())
     } else if let Some(m) = LEADING.captures(reward) {
         (m[1].to_string(), m[2].to_string(), false)
-    } else if let Some(m) = SUFFIXED.captures(reward) {
-        (m[3].to_string(), m[1].to_string(), m.get(2).is_some())
     } else {
-        return None;
+        let m = SUFFIXED.captures(reward)?;
+        (m[3].to_string(), m[1].to_string(), m.get(2).is_some())
     };
     // „1,234“ und „1.234“ mit drei Nachkommastellen sind Tausender, sonst Dezimalstellen.
     if let Some(sep) = number.find(['.', ',']) {
@@ -852,9 +851,12 @@ impl Inner {
     }
 }
 
+/// Windows-Benachrichtigung mit Titel und Text.
+pub type Notify = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct Hooks {
     /// Benachrichtigung am Ende eines Laufs.
-    pub notify: Arc<dyn Fn(&str, &str) + Send + Sync>,
+    pub notify: Notify,
     /// Meldet jede Änderung des Zustands an die Oberfläche.
     pub changed: Arc<dyn Fn(Value) + Send + Sync>,
 }

@@ -365,7 +365,7 @@ impl Remote {
 }
 
 enum Transport {
-    Local(Local),
+    Local(Box<Local>),
     Remote(Remote),
 }
 
@@ -382,7 +382,9 @@ impl Client {
         token: Option<String>,
     ) -> Result<Self> {
         let transport = match connector.kind.as_str() {
-            "stdio" => Transport::Local(Local::spawn(&connector.command, &connector.args)?),
+            "stdio" => {
+                Transport::Local(Box::new(Local::spawn(&connector.command, &connector.args)?))
+            }
             _ => Transport::Remote(Remote {
                 client: http.clone(),
                 url: endpoint(&connector.url)?,
@@ -510,7 +512,7 @@ fn lasting(text: String) -> &'static str {
     static TEXTS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
     let mut texts = TEXTS.lock().unwrap();
     if let Some(found) = texts.get(text.as_str()) {
-        return *found;
+        return found;
     }
     let stored: &'static str = Box::leak(text.into_boxed_str());
     texts.insert(stored);
@@ -650,10 +652,13 @@ fn token_print(token: Option<&str>) -> String {
     }
 }
 
+/// Eine laufende Verbindung: Einstellungen, Kennung der Einstellungen und Client.
+type Connection = (Connector, String, Arc<Client>);
+
 /// Hält die laufenden Verbindungen und ihre Werkzeuge.
 pub struct Hub {
     http: reqwest::Client,
-    clients: tokio::sync::Mutex<HashMap<String, (Connector, String, Arc<Client>)>>,
+    clients: tokio::sync::Mutex<HashMap<String, Connection>>,
     tools: RwLock<Vec<Arc<RemoteTool>>>,
     status: RwLock<Vec<Status>>,
 }

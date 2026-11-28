@@ -254,9 +254,11 @@ mod tests {
     fn save_and_load_roundtrip() {
         let dir = std::env::temp_dir().join(format!("jarvis-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("settings.json");
-        let mut s = Settings::default();
-        s.user_name = "Test".into();
-        s.speech_pause_ms = 2000;
+        let s = Settings {
+            user_name: "Test".into(),
+            speech_pause_ms: 2000,
+            ..Settings::default()
+        };
         save(&path, &s).unwrap();
         assert_eq!(load(&path).unwrap(), s);
         let _ = std::fs::remove_dir_all(dir);

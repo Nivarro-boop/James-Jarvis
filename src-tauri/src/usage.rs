@@ -24,7 +24,7 @@ pub struct LocalUsage {
 
 /// Grobe Schätzung: etwa 3,5 Byte je Token.
 pub fn estimate_tokens(bytes: usize) -> i64 {
-    ((bytes * 2 + 6) / 7) as i64
+    (bytes * 2).div_ceil(7) as i64
 }
 
 impl Db {

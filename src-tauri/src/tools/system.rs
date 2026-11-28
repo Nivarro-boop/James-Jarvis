@@ -1170,7 +1170,7 @@ async fn run(tool: &str, a: Value, ctx: &ToolCtx) -> Result<Outcome> {
                     format!(
                         "\n- {} ({} KB, {})",
                         f["path"].as_str().unwrap_or(""),
-                        (f["size"].as_u64().unwrap_or(0) + 1023) / 1024,
+                        f["size"].as_u64().unwrap_or(0).div_ceil(1024),
                         f["modified"].as_str().unwrap_or("")
                     )
                 })
@@ -1631,7 +1631,7 @@ fn list_folder(text: &str) -> Result<Outcome> {
             lines.push_str(&format!(
                 "\n{} ({} KB, {})",
                 e.name,
-                (e.size + 1023) / 1024,
+                e.size.div_ceil(1024),
                 e.modified
             ));
         }
