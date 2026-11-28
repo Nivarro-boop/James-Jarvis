@@ -11,3 +11,4 @@ src-tauri/gen/schemas/
 .hsk/
 .claude/launch.json
 desktop.ini
+builds/
