@@ -300,6 +300,10 @@ impl Provider for OpenAiProvider {
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .unwrap_or("Unbekannter API-Fehler");
+                if let Some(hint) = missing_local_model(self.local.map(|(n, _)| n), status, message)
+                {
+                    anyhow::bail!(hint);
+                }
                 anyhow::bail!("{} ({status}): {message}", self.id());
             }
             // Manche Server antworten trotz "stream" am Stück.
@@ -473,9 +477,75 @@ fn strip_thinking(text: &str) -> &str {
     answer.trim()
 }
 
+/// Ollama oder LM Studio kennt das eingestellte Modell nicht (gelöscht oder nie geladen).
+/// Liefert dann eine verständliche Meldung statt „ollama (404 Not Found): model '…' not found“.
+fn missing_local_model(
+    local: Option<&str>,
+    status: reqwest::StatusCode,
+    message: &str,
+) -> Option<String> {
+    let app = match local? {
+        "lmstudio" => "LM Studio",
+        _ => "Ollama",
+    };
+    let lower = message.to_lowercase();
+    if status != reqwest::StatusCode::NOT_FOUND
+        && !(lower.contains("model") && lower.contains("not found"))
+    {
+        return None;
+    }
+    if !lower.contains("model") {
+        return None;
+    }
+    let model = message
+        .split(['\'', '"'])
+        .nth(1)
+        .filter(|m| !m.is_empty())
+        .map(|m| format!(" „{m}“"))
+        .unwrap_or_default();
+    Some(format!(
+        "Das Modell{model} ist in {app} nicht installiert. Öffne Einstellungen → Allgemein: Dort lädt James das Standardmodell, oder du wählst ein installiertes Modell."
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_local_model_gets_a_clear_hint() {
+        let hint = missing_local_model(
+            Some("ollama"),
+            reqwest::StatusCode::NOT_FOUND,
+            "model 'qwen3.5:4b' not found",
+        )
+        .unwrap();
+        assert!(hint.contains("„qwen3.5:4b“ ist in Ollama nicht installiert"));
+        assert!(missing_local_model(
+            Some("lmstudio"),
+            reqwest::StatusCode::BAD_REQUEST,
+            "Model \"x\" not found"
+        )
+        .unwrap()
+        .contains("LM Studio"));
+        // Cloud-Anbieter und andere Fehler behalten ihre Meldung.
+        assert!(
+            missing_local_model(None, reqwest::StatusCode::NOT_FOUND, "model 'x' not found")
+                .is_none()
+        );
+        assert!(missing_local_model(
+            Some("ollama"),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "out of memory"
+        )
+        .is_none());
+        assert!(missing_local_model(
+            Some("ollama"),
+            reqwest::StatusCode::NOT_FOUND,
+            "page not found"
+        )
+        .is_none());
+    }
 
     #[test]
     fn hides_local_model_thinking() {
