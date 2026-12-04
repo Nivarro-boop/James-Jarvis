@@ -458,7 +458,7 @@ impl MoneyEngine {
         data["daily"].as_bool().unwrap_or(false) && now - int(data, "last_cycle") >= 20 * 3600
     }
 
-    /// Alles fürs Dashboard: Pipeline, Freigaben, Produkte, Ideen, Finanzen, Protokoll, Bericht.
+    /// Gespeicherter Stand des Dodo-Direktverkaufs (Produkt, Kauflink, Zahlungen, letzter Fehler).
     pub fn dodo_state(&self) -> Result<Value> {
         Ok(self
             .db
@@ -479,6 +479,7 @@ impl MoneyEngine {
         Ok(self.changed())
     }
 
+    /// Alles fürs Dashboard: Pipeline, Freigaben, Produkte, Ideen, Finanzen, Protokoll, Bericht.
     pub fn status(&self) -> Value {
         let db = &self.db;
         let ideas = db.engine_items("idea", 200).unwrap_or_default();

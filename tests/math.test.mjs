@@ -12,6 +12,9 @@ test("LaTeX formulas become readable text", () => {
 
 test("money, code and plain text stay untouched", () => {
   assert.equal(plainMath("Das kostet 5 $ und 10 $."), "Das kostet 5 $ und 10 $.");
+  assert.equal(plainMath("Kurs: 1 $ = 0,92 € und 100 $ = 92 €"), "Kurs: 1 $ = 0,92 € und 100 $ = 92 €");
+  assert.equal(plainMath("Preis: $5 = 4,60 € und $10 = 9,20 €"), "Preis: $5 = 4,60 € und $10 = 9,20 €");
+  assert.equal(plainMath("Temperatur $20^{\\circ}C$"), "Temperatur 20°C");
   const code = "```latex\n$$ \\frac{a}{b} $$\n```";
   assert.equal(plainMath(code), code);
   assert.equal(plainMath("`\\frac{a}{b}`"), "`\\frac{a}{b}`");

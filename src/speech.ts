@@ -47,7 +47,9 @@ export function plainMath(text: string): string {
         .replace(/\\\[([\s\S]+?)\\\]/g, (_, m: string) => convert(m))
         .replace(/\\\(([\s\S]+?)\\\)/g, (_, m: string) => convert(m))
         // Einzelne $…$ nur, wenn es nach Formel aussieht – „5 $ und 10 $“ bleibt.
-        .replace(/\$([^$\n]+?)\$/g, (whole, m: string) => /\\[a-zA-Z]|[\^_{}=]/.test(m) ? convert(m) : whole);
+        // Wie bei Pandoc: direkt nach dem ersten und vor dem zweiten $ kein Leerzeichen, danach keine Ziffer.
+        // So bleiben Beträge wie „1 $ = 0,92 €“ oder „$5 = 4,60 € und $10“ stehen.
+        .replace(/\$(?=\S)([^$\n]+?)(?<=\S)\$(?!\d)/g, (whole, m: string) => /\\[a-zA-Z]|[\^_{}=]/.test(m) ? convert(m) : whole);
     })
     .join("");
 }

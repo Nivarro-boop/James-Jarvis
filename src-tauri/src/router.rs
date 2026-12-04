@@ -51,21 +51,33 @@ pub fn settings_for(settings: &Settings, route: Route) -> Settings {
     }
 }
 
+/// Fachbegriffe fürs Programmieren, nur als ganzes Wort (sonst wären „rustikal“ oder „Bugatti“ Code-Fragen).
+const CODE_WORDS: &[&str] = &[
+    "code",
+    "codes",
+    "bug",
+    "bugs",
+    "python",
+    "javascript",
+    "typescript",
+    "rust",
+    "sql",
+    "html",
+    "css",
+    "regex",
+    "json",
+    // „Skriptum“ (Vorlesungsunterlagen) ist keine Code-Frage.
+    "skript",
+    "skripte",
+    "skripts",
+    "script",
+    "scripts",
+];
+
 /// Wörter, die auf aufwendige Denkarbeit hindeuten (klein geschrieben, als Wortanfang gesucht).
 const HARD_WORDS: &[(&str, &str)] = &[
     ("programmier", "Programmieren"),
-    ("code", "Programmieren"),
-    ("skript", "Programmieren"),
-    ("script", "Programmieren"),
     ("debug", "Programmieren"),
-    ("bug", "Programmieren"),
-    ("python", "Programmieren"),
-    ("javascript", "Programmieren"),
-    ("typescript", "Programmieren"),
-    ("rust", "Programmieren"),
-    ("sql", "Programmieren"),
-    ("html", "Programmieren"),
-    ("regex", "Programmieren"),
     ("algorithm", "Programmieren"),
     ("analysier", "Analyse"),
     ("analyse", "Analyse"),
@@ -134,6 +146,12 @@ const FOLLOW_UPS: &[&str] = &[
     "okay",
 ];
 
+/// Kurze Alltagsbefehle, die nach einer Cloud-Antwort trotzdem keine Fortsetzung sind (als Wortanfang gesucht).
+const EVERYDAY_WORDS: &[&str] = &[
+    "spät", "uhr", "datum", "wetter", "timer", "wecker", "erinner", "notier", "notiz", "lauter",
+    "leiser", "musik", "spiel", "öffne", "stopp", "pause", "hallo", "danke",
+];
+
 /// Ab so vielen Zeichen braucht eine Frage meist mehr als ein kleines Modell.
 const LONG_QUESTION: usize = 280;
 
@@ -141,7 +159,14 @@ const LONG_QUESTION: usize = 280;
 pub fn route(text: &str, previous_cloud: bool) -> Route {
     let lower = text.trim().to_lowercase();
     let bare = lower.trim_end_matches(['.', '!', '?', ' ']);
-    if previous_cloud && (FOLLOW_UPS.contains(&bare) || bare.chars().count() <= 12) {
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let everyday = words
+        .iter()
+        .any(|w| EVERYDAY_WORDS.iter().any(|e| w.starts_with(e)));
+    if previous_cloud && (FOLLOW_UPS.contains(&bare) || (bare.chars().count() <= 12 && !everyday)) {
         return Route::Cloud("Fortsetzung");
     }
     if lower.contains("```") || lower.lines().count() >= 4 {
@@ -157,10 +182,9 @@ pub fn route(text: &str, previous_cloud: bool) -> Route {
     {
         return Route::Cloud("Programmieren");
     }
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric() && c != 'ä' && c != 'ö' && c != 'ü' && c != 'ß')
-        .filter(|w| !w.is_empty())
-        .collect();
+    if words.iter().any(|w| CODE_WORDS.contains(w)) {
+        return Route::Cloud("Programmieren");
+    }
     let padded = format!(" {lower} ");
     for (word, reason) in HARD_WORDS {
         let hit = if word.contains(' ') {
@@ -234,8 +258,32 @@ mod tests {
         assert_eq!(route("mach weiter", true), Route::Cloud("Fortsetzung"));
         assert_eq!(route("Ja bitte!", true), Route::Cloud("Fortsetzung"));
         assert_eq!(route("mach weiter", false), Route::Local);
-        // Eine neue Alltagsfrage nach einer Cloud-Antwort geht wieder lokal.
+        assert_eq!(route("und wieso?", true), Route::Cloud("Fortsetzung"));
+        // Eine neue Alltagsfrage nach einer Cloud-Antwort geht wieder lokal, auch wenn sie kurz ist.
         assert_eq!(route("Wie wird das Wetter morgen?", true), Route::Local);
+        assert_eq!(route("Wie spät?", true), Route::Local);
+        assert_eq!(route("Musik lauter", true), Route::Local);
+        assert_eq!(route("Danke!", true), Route::Local);
+    }
+
+    #[test]
+    fn technical_terms_count_only_as_whole_words() {
+        for q in [
+            "Ich mag rustikale Möbel",
+            "Wie schnell ist ein Bugatti?",
+            "Wo finde ich mein Skriptum für Mathe?",
+            "Was ist ein Barcode?",
+        ] {
+            assert_eq!(route(q, false), Route::Local, "{q}");
+        }
+        for q in [
+            "Ist Rust schneller als Go?",
+            "Ich habe einen Bug gefunden",
+            "Mach mir ein Skript für Backups",
+            "Was bedeutet dieser Code?",
+        ] {
+            assert_eq!(route(q, false), Route::Cloud("Programmieren"), "{q}");
+        }
     }
 
     #[test]

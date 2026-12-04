@@ -384,7 +384,8 @@ impl AppServices {
         self.engine.sync_gumroad(&sales, unix_now())
     }
 
-    /// Befehle der Money Engine aus Oberfläche und Werkzeug. Fehler sind Meldungen für den Nutzer.
+    /// Dodo-Angebot anlegen oder prüfen und die letzten Zahlungen holen. Fehler von Dodo landen im
+    /// gespeicherten Zustand (`error`, `payments_error`); ein `Err` heißt: Schlüssel oder Datenbank fehlt.
     async fn sync_dodo(&self) -> anyhow::Result<serde_json::Value> {
         let _guard = self.dodo_sync_lock.lock().await;
         let now = unix_now();
@@ -425,6 +426,7 @@ impl AppServices {
         self.engine.save_dodo(&state, now)
     }
 
+    /// Befehle der Money Engine aus Oberfläche und Werkzeug. Fehler sind Meldungen für den Nutzer.
     async fn engine_command(&self, args: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
         let action = args["action"].as_str().unwrap_or("");
         let now = unix_now();
