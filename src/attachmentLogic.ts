@@ -172,3 +172,34 @@ function autoCloudReason(text: string, attachmentBytes: number, previousCloud: b
   if (attachmentBytes >= 280) return "Dateianhänge";
   return null;
 }
+
+/** Byte-Länge in UTF-8, wie Rust `String::len()` sie zählt. */
+export function utf8Length(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Summe der ausgelesenen Inhalte, so wie die Desktop-App sie prüft. */
+export function extractedBytes(items: { text: string }[]): number {
+  return items.reduce((sum, item) => sum + utf8Length(item.text), 0);
+}
+
+/** Meldung, wenn weitere Dateien nicht mehr in die Nachricht passen; sonst null. */
+export function attachmentCountProblem(current: number, adding: number): string | null {
+  if (current + adding <= MAX_ATTACHMENTS_PER_MESSAGE) return null;
+  return `Höchstens ${MAX_ATTACHMENTS_PER_MESSAGE} Dateien pro Nachricht. Bitte zuerst eine Datei entfernen.`;
+}
+
+/** Meldung, wenn die ausgelesenen Inhalte zusammen zu groß sind; sonst null. */
+export function attachmentTotalProblem(items: { text: string }[]): string | null {
+  if (extractedBytes(items) <= MAX_TOTAL_EXTRACTED_BYTES) return null;
+  return "Die angehängten Dateiinhalte sind zusammen zu groß. Bitte weniger oder kürzere Dateien senden.";
+}
+
+/** Kurze Zeile unter dem Dateinamen: Umfang und Hinweise zum Auslesen. */
+export function attachmentDetail(item: { location_hint: string; ocr_used: boolean; truncated?: boolean }): string {
+  const parts = [item.location_hint];
+  // Die Desktop-App schreibt „OCR“ oft schon in den Hinweis.
+  if (item.ocr_used && !/OCR/.test(item.location_hint)) parts.push("per OCR");
+  if (item.truncated) parts.push("gekürzt");
+  return parts.filter(Boolean).join(" · ");
+}

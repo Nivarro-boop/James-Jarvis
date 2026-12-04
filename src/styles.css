@@ -780,3 +780,30 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .engine-log .log-fehler { color: #e0786f; }
 .engine-log .log-warnung { color: #f0cf8e; }
 @media (max-width: 720px) { .engine-pipeline { grid-template-columns: 1fr; } .engine-pipeline li:not(:last-child)::after { content: "↓"; right: auto; left: 50%; top: auto; bottom: -11px; transform: translateX(-50%); } }
+
+/* Dateianhänge im Eingabefeld */
+.attach-button { flex: none; display: grid !important; place-items: center; width: 42px; min-height: 42px; padding: 0; border-radius: 50%; background: transparent; border-color: transparent; color: var(--muted); }
+.attach-button:hover:not(:disabled) { color: var(--accent); background: var(--glass-strong); }
+.voice-dock.dragging .composer-bar { border-color: var(--accent); border-style: dashed; box-shadow: 0 0 0 4px #efc49620; }
+.attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 auto 8px; padding: 0; list-style: none; }
+.attach-chip { display: flex; align-items: center; gap: 8px; max-width: min(100%, 300px); padding: 6px 6px 6px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.attach-chip > svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.attach-chip.attach-error { border-color: #f3a59e66; }
+.attach-chip.attach-error > svg { color: var(--bad); }
+.attach-text { display: grid; min-width: 0; line-height: 1.25; }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.attach-text small { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.attach-error .attach-text small { color: var(--bad); }
+.attach-remove { flex: none; display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); }
+.attach-remove:hover { color: var(--text); background: var(--glass-strong); }
+.attach-remove svg { width: 15px; height: 15px; }
+.attach-notice { color: var(--bad); }
+.route-note svg { flex: none; width: 15px; height: 15px; }
+.route-note.route-cloud { color: var(--accent); }
+.spin { animation: attach-spin 1s linear infinite; }
+@keyframes attach-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+.message-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; white-space: normal; }
+.message-attachments li { display: flex; align-items: center; gap: 6px; max-width: 260px; padding: 4px 9px; border-radius: 10px; background: #ffffff10; font-size: 12.5px; }
+.message-attachments svg { flex: none; width: 15px; height: 15px; color: var(--accent); }
+.message-attachments small { color: var(--muted); white-space: nowrap; }

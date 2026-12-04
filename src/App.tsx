@@ -16,7 +16,9 @@ import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation } from "./Navigation";
 
-import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
+import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 
@@ -194,7 +196,9 @@ function Caption({ live }: { live: boolean }) {
   return (
     <div className="caption" ref={box} role="log" aria-label="Gespräch" onScroll={onScroll}>
       {messages.map((m, i) => m.role === "user"
-        ? <p key={m.id} className="you">{m.text}</p>
+        ? m.attachments?.length
+          ? <div key={m.id} className="you">{m.text}<MessageAttachments items={m.attachments} /></div>
+          : <p key={m.id} className="you">{m.text}</p>
         : <Answer key={m.id} message={m} live={live} last={i === messages.length - 1} />)}
       {waiting && <div className="typing" aria-hidden="true"><i /><i /><i /></div>}
       {away && <button type="button" className="to-end" onClick={toEnd} aria-label="Zum Ende des Gesprächs">↓ Neueste</button>}
@@ -241,16 +245,6 @@ function ErrorToast({ onSettings }: { onSettings: () => void }) {
   );
 }
 
-/** Reads an image file as Base64 without the data-URL prefix. */
-function imageBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
-    reader.onerror = () => reject(new Error("Bild konnte nicht gelesen werden."));
-    reader.readAsDataURL(file);
-  });
-}
-
 function ImageText({ disabled }: { disabled: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
@@ -266,7 +260,7 @@ function ImageText({ disabled }: { disabled: boolean }) {
     setNotice("");
     try {
       if (file.size > 8 * 1024 * 1024) throw new Error("Bitte ein Bild bis 8 MiB auswählen.");
-      const text = (await (await getBackend()).screenshotText(await imageBase64(file))).trim();
+      const text = (await (await getBackend()).screenshotText(await fileBase64(file))).trim();
       if (!text) throw new Error("Im Bild wurde kein Text erkannt.");
       if (text.length > 8000) throw new Error("Der Bildtext ist zu lang. Bitte einen kleineren Bildausschnitt wählen.");
       setWords(text);
@@ -321,6 +315,11 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
   const canGoLive = useStore(s => !!s.settings.mic_enabled && !!s.secrets.openai);
   const confirming = useStore(s => s.confirms.length > 0);
   const version = useStore(s => s.conversationVersion);
+  const attach = useAttachments();
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  // Neues Gespräch: angehängte Dateien gehören zum alten.
+  useEffect(() => attach.clear(), [version]);
   const stop = ["cancel", "silence", "finish", "endWake", "endClap"].includes(action);
   const waiting = ["wait", "opening", "transcribing"].includes(action);
   const recording = action === "finish";
@@ -339,16 +338,32 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
   }, [text]);
   const submit = async () => {
     const value = text.trim();
-    if (!value || busy || suspended || confirming) return;
+    const files = attach.ready;
+    if ((!value && files.length === 0) || busy || suspended || confirming) return;
+    if (attach.reading) { attach.setNotice("Bitte warten, bis alle Dateien ausgelesen sind."); return; }
+    const tooBig = attachmentTotalProblem(files);
+    if (tooBig) { attach.setNotice(tooBig); return; }
     try {
-      await useStore.getState().send(value);
-      history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
+      await useStore.getState().send(value, files);
+      if (value) history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
       position.current = -1;
       setText("");
+      attach.clear();
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
   const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
-  return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
+  const canAttach = !live && !suspended && !confirming;
+  const hasFiles = (event: { dataTransfer: DataTransfer | null }) => !!event.dataTransfer?.types.includes("Files");
+  return <footer className={`voice-dock${dragging ? " dragging" : ""}`} aria-label="Eingabe"
+    onDragOver={event => { if (!canAttach || !hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDragging(true); }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
+    onDrop={event => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      setDragging(false);
+      if (canAttach) attach.add(Array.from(event.dataTransfer.files));
+    }}
+    onKeyDown={event => {
     if (event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       setMenu(false);
       menuButton.current?.focus();
@@ -356,6 +371,9 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
   }}>
     {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
+    <AttachmentTray files={attach.files} onRemove={attach.remove} />
+    {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
+    {!live && <RouteNote text={text} ready={attach.ready} />}
     <form className="composer-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {live ? <span className="live-indicator"><AudioLines />James Live</span>
         : <button type="button" className={`mic-button${recording ? " recording" : ""}${stop ? " stop" : ""}`} id="speak-button"
@@ -363,8 +381,25 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
           aria-label={VOICE_ACTION[action]} title={`${VOICE_ACTION[action]} (Leertaste)`}>
           {stop ? <Square /> : <Mic />}
         </button>}
+      {!live && <>
+        <input hidden ref={picker} type="file" multiple accept={ACCEPTED_ATTR} onChange={event => {
+          const chosen = Array.from(event.target.files ?? []);
+          event.target.value = "";
+          attach.add(chosen);
+        }} />
+        <button type="button" className="attach-button" disabled={!canAttach} onClick={() => picker.current?.click()}
+          aria-label="Dateien anhängen" title="Dateien anhängen: PDF, Word, Excel, Text, Bilder (auch per Ziehen oder Einfügen)">
+          <Paperclip />
+        </button>
+      </>}
       {!live && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
         onChange={event => setText(event.target.value)} onFocus={warmLocalModel}
+        onPaste={event => {
+          const pasted = Array.from(event.clipboardData.files);
+          if (pasted.length === 0 || !canAttach) return;
+          event.preventDefault();
+          attach.add(pasted);
+        }}
         onKeyDown={event => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
           else if (event.key === "Escape" && text) { event.preventDefault(); event.stopPropagation(); setText(""); }
@@ -376,7 +411,7 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
             setText(next === -1 ? "" : history.current[next]);
           }
         }} />}
-      {!live && text.trim() && <button type="submit" className="send-button" disabled={busy || suspended || confirming} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
+      {!live && (text.trim() || attach.ready.length > 0) && <button type="submit" className="send-button" disabled={busy || suspended || confirming} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
       <button ref={menuButton} type="button" className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
         aria-label="Mehr Optionen" title="Mehr: Hey James, Bildtext, Spracheinstellungen" disabled={live} onClick={() => setMenu(open => !open)}>
         <Ellipsis />

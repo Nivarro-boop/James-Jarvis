@@ -309,7 +309,7 @@ function mockBackend(): Backend {
     const summaries: AttachmentSummary[] = attachments.map((a) => ({
       name: a.name,
       kind: a.kind,
-      location_hint: a.kind === "pdf" ? `${a.pages ?? 1} Seiten` : a.kind === "xlsx" ? `${a.sheets.length} Tabellenblätter` : a.kind.toUpperCase(),
+      location_hint: a.kind === "pdf" ? ((a.pages ?? 1) === 1 ? "1 Seite" : `${a.pages} Seiten`) : a.kind === "xlsx" ? (a.sheets.length === 1 ? "1 Tabellenblatt" : `${a.sheets.length} Tabellenblätter`) : a.kind.toUpperCase(),
       ocr_used: a.ocr_used,
     }));
     asked = attachments.length ? `[Anhänge: ${attachments.map((a) => a.name).join(", ")}]\n${visibleText}` : visibleText;
