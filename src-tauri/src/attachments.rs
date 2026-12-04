@@ -2894,3 +2894,37 @@ mod hardening_tests {
         assert!(parse_hex_utf16_raw("<A\u{FFFD}\u{FFFD}42424242>").is_none());
     }
 }
+
+/// Manueller Test mit echten Dateien (z. B. aus Word, Excel oder einem Scanner):
+/// `JAMES_SAMPLE_DIR=C:\pfad cargo test real_sample_files -- --ignored --nocapture`
+#[cfg(test)]
+mod sample_files {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn real_sample_files() {
+        let Ok(dir) = std::env::var("JAMES_SAMPLE_DIR") else {
+            eprintln!("JAMES_SAMPLE_DIR ist nicht gesetzt.");
+            return;
+        };
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("Ordner lesbar")
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let bytes = std::fs::read(&path).expect("Datei lesbar");
+            match extract_from_bytes(&name, &bytes) {
+                Ok(x) => println!(
+                    "== {name}: kind={} pages={:?} sheets={:?} ocr={} truncated={}\n{}\n",
+                    x.kind, x.pages, x.sheets, x.ocr_used, x.truncated, x.text
+                ),
+                Err(e) => println!("== {name}: FEHLER {e}\n"),
+            }
+        }
+    }
+}

@@ -29,7 +29,7 @@ pub fn recognize_stream(
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|_| anyhow::anyhow!("Für die Windows-Anzeigesprache fehlt die Texterkennung."))?;
     let bitmap = decoder
-        .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Gray8, BitmapAlphaMode::Ignore)?
+        .GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?
         .get()?;
     let result = engine.RecognizeAsync(&bitmap)?.get()?;
     let lines = result.Lines()?;
@@ -65,4 +65,52 @@ pub fn recognize(bytes: &[u8]) -> anyhow::Result<String> {
 #[cfg(not(windows))]
 pub fn recognize(_: &[u8]) -> anyhow::Result<String> {
     anyhow::bail!("Die lokale Texterkennung benötigt Windows.")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::io::Write;
+
+    /// Baut ein einfarbiges PNG (8 Bit RGBA) ohne zusätzliche Bibliothek.
+    fn rgba_png(width: u32, height: u32) -> Vec<u8> {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut crc = flate2::Crc::new();
+            crc.update(kind);
+            crc.update(data);
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&crc.sum().to_be_bytes());
+        }
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut raw = Vec::new();
+        for _ in 0..height {
+            raw.push(0);
+            for _ in 0..width {
+                raw.extend_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        z.write_all(&raw).unwrap();
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &z.finish().unwrap());
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn rgba_png_reaches_the_ocr_engine() {
+        // Früher: „The bitmap pixel format is unsupported“ bei jedem RGBA-PNG.
+        match super::recognize(&rgba_png(64, 64)) {
+            Ok(text) => assert!(text.trim().is_empty()),
+            Err(e) if e.to_string().contains("fehlt die Texterkennung") => {
+                eprintln!("Übersprungen: keine OCR-Sprache installiert.");
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
 }
