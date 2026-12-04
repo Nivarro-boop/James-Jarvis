@@ -87,13 +87,36 @@ impl Provider for MockProvider {
     }
 
     async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()> {
-        let last = turn
+        let last_raw = turn
             .messages
             .iter()
             .rev()
             .find(|m| m.role == "user")
-            .map(|m| m.content.to_lowercase())
+            .map(|m| m.content.as_str())
             .unwrap_or_default();
+        if last_raw.starts_with("[Angehängte Dateien") {
+            let names: Vec<&str> = last_raw
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("=== Anhang ")
+                        .and_then(|rest| rest.split_once(": "))
+                        .map(|(_, after)| after.split(" (").next().unwrap_or(after))
+                })
+                .collect();
+            let reply = if names.is_empty() {
+                "Ich habe die angehängten Inhalte lokal im Mock-Modus geprüft.".to_string()
+            } else {
+                format!(
+                    "Ich habe die {} im Mock-Modus ausgewertet: {}. Für den vollständigen inhaltlichen Vergleich wähle unter Einstellungen einen echten KI-Anbieter.",
+                    if names.len() == 1 { "Datei" } else { "Dateien" },
+                    names.join(", ")
+                )
+            };
+            sink(Chunk::Text(reply));
+            sink(Chunk::Done);
+            return Ok(());
+        }
+        let last = last_raw.to_lowercase();
 
         // Antwort auf ein bereits ausgeführtes Tool: kurz zusammenfassen.
         let has_tool_result = turn

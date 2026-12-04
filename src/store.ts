@@ -9,6 +9,7 @@ import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput"
 import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp, nativeRate } from "./localTts";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, speechPassages } from "./speech";
+import type { SendAttachment } from "./attachmentLogic";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earnings";
 import type { CaptureMode, VoicePhase } from "./voiceLogic";
@@ -56,7 +57,7 @@ interface Store {
   modelDownload: number | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
-  send: (text: string) => Promise<void>;
+  send: (text: string, attachments?: SendAttachment[]) => Promise<void>;
   cancel: () => Promise<void>;
   clearHistory: () => Promise<void>;
   /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
@@ -249,15 +250,15 @@ export const useStore = create<Store>((set, get) => ({
     await initPromise;
   },
 
-  send: async (text) => {
+  send: async (text, attachments = []) => {
     text = text.trim();
-    if (!text) return;
+    if (!text && attachments.length === 0) return;
     if (!get().ready || get().submitting || get().state === "thinking") {
       throw new Error("Bitte warte, bis James bereit ist.");
     }
     set({ submitting: true, error: null });
     stopReading();
-    try { const backend = await getBackend(); await backend.send(text); }
+    try { const backend = await getBackend(); await backend.send(text, attachments); }
     catch (e) { set({ error: String(e) }); throw e; }
     finally { set({ submitting: false }); }
   },
@@ -359,7 +360,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "user_text":
       narration = new AnswerNarration();
-      set({ messages: appendMessage(get().messages, { role: "user", text: ev.text }), focusedPanel: null });
+      set({ messages: appendMessage(get().messages, { role: "user", text: ev.text, attachments: ev.attachments }), focusedPanel: null });
       break;
     case "assistant_delta": {
       const messages = assistantMessage(get().messages, ev.turn, (old) => old + ev.text);

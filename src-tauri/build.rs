@@ -54,6 +54,8 @@ fn main() {
             "open_conversation",
             "delete_conversation",
             "resolve_confirm",
+            "extract_attachment",
+            "preview_send_route",
             "send_message",
             "cancel_turn",
             "clear_history",

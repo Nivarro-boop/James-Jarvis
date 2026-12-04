@@ -1,8 +1,10 @@
 // Spiegel von src-tauri/src/events.rs (UiEvent).
 
+import type { AttachmentSummary } from "./attachmentLogic";
+
 export type UiEvent =
   | { type: "state"; state: string }
-  | { type: "user_text"; text: string; source: string }
+  | { type: "user_text"; text: string; source: string; attachments?: AttachmentSummary[] }
   | { type: "assistant_delta"; turn: number; text: string }
   | { type: "assistant_done"; turn: number; text: string }
   | { type: "speak"; turn: number; text: string }

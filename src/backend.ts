@@ -7,6 +7,7 @@ import type { UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type Grade, type StudyStats } from "./learnLogic";
 import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus, moneyQuestion } from "./earnings";
+import { detectAttachmentKind, localRoutePreview, validateAttachmentFile, type AttachmentSummary, type ExtractedAttachment, type RoutePreview, type SendAttachment } from "./attachmentLogic";
 
 type Listener = (ev: UiEvent) => void;
 export type VoiceServerStatus = { installed: boolean; running: boolean; ready: boolean; device: string; error: string };
@@ -32,7 +33,9 @@ interface Backend {
   warmLocalModel(): Promise<void>;
   bootstrap(): Promise<any>;
   screenshotText(image: string): Promise<string>;
-  send(text: string): Promise<void>;
+  extractAttachment(name: string, data: string): Promise<ExtractedAttachment>;
+  previewSendRoute(text: string, attachmentBytes: number): Promise<RoutePreview>;
+  send(text: string, attachments?: SendAttachment[]): Promise<void>;
   cancel(): Promise<void>;
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
@@ -106,7 +109,9 @@ async function realBackend(): Promise<Backend> {
     warmLocalModel: () => invoke("warm_local_model"),
     bootstrap: () => invoke("get_bootstrap"),
     screenshotText: image => invoke("screenshot_text", { image }),
-    send: (text) => invoke("send_message", { text }),
+    extractAttachment: (name, data) => invoke("extract_attachment", { name, data }),
+    previewSendRoute: (text, attachmentBytes) => invoke("preview_send_route", { text, attachmentBytes }),
+    send: (text, attachments) => invoke("send_message", { text, attachments: attachments?.length ? attachments : null }),
     cancel: () => invoke("cancel_turn"),
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
@@ -278,6 +283,7 @@ function mockBackend(): Backend {
     return reminder;
   };
   let asked = "";
+  let lastCloud = false;
   const pause = async (ms: number) => {
     const end = Date.now() + ms;
     while (Date.now() < end && !cancelled) await new Promise((r) => setTimeout(r, 50));
@@ -298,11 +304,27 @@ function mockBackend(): Backend {
     remember(asked, text);
     countUsage(asked, text, Date.now() - started + 400);
   };
-  const run = async (id: number, text: string) => {
-    asked = text;
-    emit({ type: "user_text", text, source: "chat" });
+  const run = async (id: number, text: string, attachments: SendAttachment[] = []) => {
+    const visibleText = text.trim() || "Bitte werte die angehängten Dateien aus.";
+    const summaries: AttachmentSummary[] = attachments.map((a) => ({
+      name: a.name,
+      kind: a.kind,
+      location_hint: a.kind === "pdf" ? `${a.pages ?? 1} Seiten` : a.kind === "xlsx" ? `${a.sheets.length} Tabellenblätter` : a.kind.toUpperCase(),
+      ocr_used: a.ocr_used,
+    }));
+    asked = attachments.length ? `[Anhänge: ${attachments.map((a) => a.name).join(", ")}]\n${visibleText}` : visibleText;
+    emit({ type: "user_text", text: visibleText, source: "chat", attachments: summaries });
     emit({ type: "state", state: "thinking" });
+    lastCloud = localRoutePreview(settings, secrets, visibleText, attachments.reduce((s, a) => s + a.text.length, 0), lastCloud).cloud;
     if (!await pause(400)) return;
+    if (attachments.length > 0) {
+      const list = attachments.map((a) => {
+        const place = a.pages ? `Seite 1–${a.pages}` : a.sheets.length ? `Tabellenblatt „${a.sheets[0]}“` : a.ocr_used ? "Bild-OCR" : "Text";
+        return `- **${a.name}** (${place}): ${a.text.slice(0, 140).replace(/\s+/g, " ")} …`;
+      }).join("\n");
+      if (!cancelled) await answer(id, `Ich habe ${attachments.length === 1 ? "den Anhang" : `${attachments.length} Anhänge`} lokal im Demo-Modus ausgelesen:\n\n${list}\n\nFür die vollständige KI-Auswertung wähle unter Einstellungen einen aktiven KI-Anbieter.`);
+      return;
+    }
     const intent = earningIntent(text);
     if (moneyQuestion(text)) {
       emit({ type: "panel", id: "p" + id, kind: "earning_research", title: "Bezahlte Aufträge", data: await research("status") });
@@ -699,12 +721,38 @@ function mockBackend(): Backend {
       warnings: [],
       local_usage: usage,
     }),
-    send: async (text) => {
+    extractAttachment: async (name, data) => {
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const problem = validateAttachmentFile(name, bytes.length);
+      if (problem) throw new Error(problem);
+      const kind = detectAttachmentKind(name)!;
+      if (kind === "txt" || kind === "csv") {
+        const text = new TextDecoder().decode(bytes).trim();
+        if (!text) throw new Error(`In „${name}“ wurde kein Text gefunden.`);
+        return { name, kind, size_bytes: bytes.length, text, pages: null, sheets: [], ocr_used: false, truncated: false, location_hint: kind.toUpperCase() };
+      }
+      if (kind === "png" || kind === "jpeg") {
+        throw new Error(`OCR für „${name}“ ist nur in der Windows-Desktop-App verfügbar.`);
+      }
+      return {
+        name,
+        kind,
+        size_bytes: bytes.length,
+        text: kind === "xlsx" ? `--- Tabellenblatt: Tabelle1 ---\nDemo-Vorschau für ${name}` : `--- Seite 1 ---\nDemo-Vorschau für ${name} (volle lokale Extraktion in der Desktop-App).`,
+        pages: kind === "pdf" ? 1 : null,
+        sheets: kind === "xlsx" ? ["Tabelle1"] : [],
+        ocr_used: false,
+        truncated: false,
+        location_hint: kind === "xlsx" ? "1 Tabellenblatt" : kind === "pdf" ? "1 Seite" : "DOCX",
+      };
+    },
+    previewSendRoute: async (text, attachmentBytes) => localRoutePreview(settings, secrets, text, attachmentBytes, lastCloud),
+    send: async (text, attachments = []) => {
       if (busy) throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
       busy = true;
       cancelled = false;
       const id = ++turn;
-      void run(id, text).finally(() => {
+      void run(id, text, attachments).finally(() => {
         if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
         busy = false;
         emit({ type: "state", state: "idle" });

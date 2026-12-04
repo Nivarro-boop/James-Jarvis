@@ -199,6 +199,98 @@ pub fn route(text: &str, previous_cloud: bool) -> Route {
     Route::Local
 }
 
+/// Wie `route`, berücksichtigt bei Automatik aber auch angehängte Dateiinhalte.
+pub fn route_request(text: &str, attachment_bytes: usize, previous_cloud: bool) -> Route {
+    match route(text, previous_cloud) {
+        cloud @ Route::Cloud(_) => cloud,
+        Route::Local if attachment_bytes >= LONG_QUESTION => Route::Cloud("Dateianhänge"),
+        Route::Local => Route::Local,
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct RoutePreview {
+    pub cloud: bool,
+    pub provider: String,
+    pub provider_label: String,
+    pub model: String,
+    pub reason: String,
+}
+
+pub fn is_cloud_provider(provider: &str) -> bool {
+    CLOUD_PROVIDERS.contains(&provider)
+}
+
+pub fn is_cloud_ready(
+    settings: &Settings,
+    secrets: &crate::secrets::Secrets,
+    provider: &str,
+) -> bool {
+    match provider {
+        "chatgpt" => secrets.has("chatgpt_session") && !settings.model_for("chatgpt").is_empty(),
+        "openai" | "anthropic" | "gemini" => {
+            secrets.has(&format!("{provider}_api_key"))
+                && !settings.model_for(provider).trim().is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// Berechnet vorab, wohin eine Nachricht samt Anhängen geht (für den Cloud-Hinweis im UI).
+pub fn preview_route(
+    settings: &Settings,
+    secrets: &crate::secrets::Secrets,
+    text: &str,
+    attachment_bytes: usize,
+    previous_cloud: bool,
+) -> RoutePreview {
+    if settings.provider == "mock" {
+        return RoutePreview {
+            cloud: false,
+            provider: "mock".into(),
+            provider_label: "Demo".into(),
+            model: String::new(),
+            reason: "Demo-Modus (lokal)".into(),
+        };
+    }
+    if is_cloud_provider(&settings.provider) {
+        return RoutePreview {
+            cloud: true,
+            provider: settings.provider.clone(),
+            provider_label: label(&settings.provider).into(),
+            model: settings.model_for(&settings.provider),
+            reason: "Aktiver Cloud-Anbieter".into(),
+        };
+    }
+    if let Some(cloud) = auto_cloud(settings) {
+        if let Route::Cloud(reason) = route_request(text, attachment_bytes, previous_cloud) {
+            if is_cloud_ready(settings, secrets, cloud) {
+                return RoutePreview {
+                    cloud: true,
+                    provider: cloud.into(),
+                    provider_label: label(cloud).into(),
+                    model: settings.model_for(cloud),
+                    reason: format!("Automatik · {reason}"),
+                };
+            }
+            return RoutePreview {
+                cloud: false,
+                provider: settings.provider.clone(),
+                provider_label: label(&settings.provider).into(),
+                model: settings.model_for(&settings.provider),
+                reason: format!("Auf diesem PC ({} nicht bereit)", label(cloud)),
+            };
+        }
+    }
+    RoutePreview {
+        cloud: false,
+        provider: settings.provider.clone(),
+        provider_label: label(&settings.provider).into(),
+        model: settings.model_for(&settings.provider),
+        reason: "Auf diesem PC".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

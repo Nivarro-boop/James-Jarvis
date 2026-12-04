@@ -1,11 +1,14 @@
 // Das sichtbare Gespräch: reine Funktionen, damit sie ohne Fenster testbar sind.
 
+import type { AttachmentSummary } from "./attachmentLogic";
+
 export interface ChatMessage {
   id: number;
   role: "user" | "assistant";
   text: string;
   /** Antwortrunde, zu der ein Assistententext gehört. */
   turn?: number;
+  attachments?: AttachmentSummary[];
 }
 
 /** So viele Zeilen des Gesprächs bleiben sichtbar. */

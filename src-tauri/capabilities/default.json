@@ -41,6 +41,8 @@
     "allow-open-conversation",
     "allow-delete-conversation",
     "allow-resolve-confirm",
+    "allow-extract-attachment",
+    "allow-preview-send-route",
     "allow-send-message",
     "allow-cancel-turn",
     "allow-clear-history",

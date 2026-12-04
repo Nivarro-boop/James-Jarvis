@@ -39,12 +39,16 @@ urlencoding = "2"
 sysinfo = "0.33"
 regex = "1"
 open = "5"
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+quick-xml = "0.42"
 whisper-rs = { version = "0.14", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Foundation_Collections",
+  "Data_Pdf",
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",
