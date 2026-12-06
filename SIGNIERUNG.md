@@ -4,6 +4,8 @@ Es gibt zwei Wege: ein gekauftes Zertifikat, mit dem du James auf deinem PC sign
 
 Eine gültige Signatur bestätigt Herausgeber und unveränderten Inhalt. Sie garantiert nicht, dass SmartScreen bei einer neuen Datei keine Warnung zeigt: Dafür berücksichtigt Windows auch den Ruf der Datei und des Herausgebers. Laut Microsoft erhalten auch EV-Zertifikate keinen automatischen Vertrauensvorschuss mehr. [Microsoft: SmartScreen-Reputation](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
 
+Für Erstinstallationen ohne SmartScreen-Downloadwarnung beschreibt Microsoft die Verteilung eines MSIX-Pakets über den Microsoft Store. Dafür braucht James einen Eintrag mit verifizierter Herausgeberidentität im Partner Center und eine Store-Freigabe. Der GitHub-Workflow hier erstellt einen NSIS-Installer für die direkte Verteilung. [Microsoft: Signiermöglichkeiten](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options)
+
 ## Ohne Azure: Zertifikat einer Zertifizierungsstelle
 
 Für Einzelpersonen außerhalb der USA und Kanadas ist das der übliche Weg.
@@ -48,9 +50,9 @@ Nach der Einrichtung müssen im Repository unter **Settings → Secrets and vari
 | `AZURE_SIGNING_ACCOUNT` | Name des Signierkontos |
 | `AZURE_CERT_PROFILE` | Name des Zertifikatprofils |
 
-Die App-Registrierung benötigt die Rolle **Artifact Signing Certificate Profile Signer** und eine passende GitHub-OIDC-Vertrauensbeziehung für den Zweig oder Tag, von dem der Workflow ausgeführt wird. Wenn die Zugangsdaten fehlen, wird nicht signiert; wenn sie unvollständig sind, kann die Signierung fehlschlagen.
+Die App-Registrierung benötigt die Rolle **Artifact Signing Certificate Profile Signer** und eine passende GitHub-OIDC-Vertrauensbeziehung für den Zweig oder Tag, von dem der Workflow ausgeführt wird. Tag-Releases brauchen alle sechs Secrets. Bei einer teilweise eingerichteten Signierung stoppt auch ein manueller Lauf und nennt die fehlenden Secrets. Ein manueller Lauf ohne Signier-Secrets liefert einen Test-Installer.
 
-Der Workflow baut zuerst `jarvis.exe`, signiert die App, packt sie ohne nachträgliche Änderung der App-Datei in den NSIS-Installer und signiert anschließend auch den Installer. Andere Code-Signing-Zertifikate benötigen eine entsprechend angepasste Signierkonfiguration. [Tauri: Windows-Code-Signing](https://v2.tauri.app/distribute/sign/windows/)
+Der Workflow baut zuerst `jarvis.exe`, signiert die App, packt sie ohne nachträgliche Änderung der App-Datei in den NSIS-Installer und signiert anschließend auch den Installer. Für ein signiertes Artefakt müssen beide Signaturen gültig sein und einen Zeitstempel haben. Andere Code-Signing-Zertifikate benötigen eine entsprechend angepasste Signierkonfiguration. [Tauri: Windows-Code-Signing](https://v2.tauri.app/distribute/sign/windows/)
 
 ## Build ausführen
 

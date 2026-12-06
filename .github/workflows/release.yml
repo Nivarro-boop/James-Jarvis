@@ -36,14 +36,28 @@ jobs:
 
       - name: Signatur vorhanden?
         id: sign
-        shell: bash
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_CERT_PROFILE: ${{ secrets.AZURE_CERT_PROFILE }}
         run: |
-          if [ -n "${{ secrets.AZURE_TENANT_ID }}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Keine Azure-Trusted-Signing-Secrets -> Installer bleibt unsigniert."
-          fi
+          $required = @(
+            'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_SUBSCRIPTION_ID',
+            'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_CERT_PROFILE'
+          )
+          $missing = @($required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
+          if ($missing.Count -eq 0) {
+            'enabled=true' >> $env:GITHUB_OUTPUT
+          } elseif ($missing.Count -lt $required.Count -or $env:GITHUB_REF_TYPE -eq 'tag') {
+            throw "Für die Signierung fehlen folgende Secrets: $($missing -join ', ')."
+          } else {
+            'enabled=false' >> $env:GITHUB_OUTPUT
+            Write-Output '::warning::Der manuelle Lauf erstellt einen unsignierten Test-Installer.'
+          }
 
       - name: Google-Desktop-Client für den Build vorbereiten
         shell: pwsh
@@ -101,11 +115,8 @@ jobs:
           foreach ($file in @((Get-Item src-tauri/target/release/jarvis.exe)) + $installer) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
             if ($signature.Status -ne 'Valid') { throw "Ungültige Signatur: $($file.Name)" }
+            if (!$signature.TimeStamperCertificate) { throw "Zeitstempel fehlt: $($file.Name)" }
           }
-
-      - name: Öffentliche Releases benötigen eine Signatur
-        if: startsWith(github.ref, 'refs/tags/') && steps.sign.outputs.enabled != 'true'
-        run: throw "Für eine Veröffentlichung fehlt die Signierkonfiguration."
 
       - name: Installer als Artefakt
         if: steps.sign.outputs.enabled == 'true' || !startsWith(github.ref, 'refs/tags/')
