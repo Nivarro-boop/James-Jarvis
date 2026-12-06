@@ -22,7 +22,16 @@ pub struct Settings {
     pub effort: String,
     pub mic_enabled: bool,
     pub clap_activation: bool,
+    /// „Hey James“: freihändig zuhören, sobald das Mikrofon an ist.
     pub wake_word: bool,
+    /// Die einmalige Umstellung auf „immer zuhören“ ist erledigt. Fehlt das Feld (ältere Einstellungen),
+    /// schaltet `load` „Hey James“ bei eingeschaltetem Mikrofon ein.
+    #[serde(default)]
+    pub voice_first: bool,
+    /// Die einmalige Umstellung auf die eigene Stimme James ist erledigt. Fehlt das Feld (ältere Einstellungen),
+    /// wechselt `load` von der bisherigen Standardstimme Martin zu James. Eine andere Wahl bleibt.
+    #[serde(default)]
+    pub voice_james: bool,
     /// base | small-q5 | small
     pub stt_model: String,
     /// OpenAI model used for microphone recordings.
@@ -40,6 +49,8 @@ pub struct Settings {
     pub voice_gender: String,
     pub elevenlabs_voice: String,
     pub openai_voice: String,
+    /// Stimme der Google-Sprachausgabe (Gemini), "" = passend zu `voice_gender`.
+    pub google_voice: String,
     pub hotkey: String,
     pub autostart: bool,
     /// Verbrauchsanzeige: Leistung des PCs beim Rechnen in Watt (5 bis 3000).
@@ -75,13 +86,15 @@ impl Default for Settings {
             effort: "low".into(),
             mic_enabled: false,
             clap_activation: true,
-            wake_word: false,
+            wake_word: true,
+            voice_first: true,
+            voice_james: true,
             stt_model: "small-q5".into(),
             transcription_model: "local".into(),
             speech_pause_ms: 1300,
             speech_rate: 1.0,
-            // Lokale Piper-Stimme: klingt natürlich und sendet keinen Text ins Netz.
-            tts_engine: "martin".into(),
+            // Eigene lokale Stimme James: deutsche Aussprache, kein Text geht ins Netz.
+            tts_engine: "james".into(),
             speak: true,
             save_history: true,
             self_learning: true,
@@ -89,6 +102,7 @@ impl Default for Settings {
             voice_gender: String::new(),
             elevenlabs_voice: String::new(),
             openai_voice: String::new(),
+            google_voice: String::new(),
             hotkey: "Alt+J".into(),
             autostart: false,
             power_watts: 120,
@@ -163,12 +177,14 @@ impl Settings {
         }
         if ![
             "qwen",
+            "james",
             "canora",
             "martin",
             "piper_hd",
             "auto",
             "elevenlabs",
             "openai",
+            "google",
             "piper",
             "system",
         ]
@@ -181,6 +197,9 @@ impl Settings {
         }
         if !crate::tts::valid_voice(&self.openai_voice) {
             anyhow::bail!("Unbekannte OpenAI-Stimme.");
+        }
+        if !crate::google_tts::valid_voice(&self.google_voice) {
+            anyhow::bail!("Unbekannte Google-Stimme.");
         }
         if !(5..=3000).contains(&self.power_watts) {
             anyhow::bail!("Die Leistung des PCs muss zwischen 5 und 3000 Watt liegen.");
@@ -201,12 +220,15 @@ impl Settings {
 
 pub fn load(path: &Path) -> Result<Settings> {
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents).with_context(|| {
-            format!(
-                "Einstellungsdatei {} ist ungültig und wurde nicht überschrieben",
-                path.display()
-            )
-        }),
+        Ok(contents) => serde_json::from_str(&contents)
+            .map(voice_first)
+            .map(voice_james)
+            .with_context(|| {
+                format!(
+                    "Einstellungsdatei {} ist ungültig und wurde nicht überschrieben",
+                    path.display()
+                )
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
         Err(error) => Err(error).with_context(|| {
             format!(
@@ -215,6 +237,26 @@ pub fn load(path: &Path) -> Result<Settings> {
             )
         }),
     }
+}
+
+/// Einmalig: Wer das Mikrofon nutzt, bekommt „Hey James“ (immer zuhören). Danach gilt die eigene Wahl.
+fn voice_first(mut settings: Settings) -> Settings {
+    if !settings.voice_first {
+        settings.wake_word |= settings.mic_enabled;
+        settings.voice_first = true;
+    }
+    settings
+}
+
+/// Einmalig: Wer noch die alte Standardstimme Martin hatte, bekommt die eigene Stimme James.
+fn voice_james(mut settings: Settings) -> Settings {
+    if !settings.voice_james {
+        if ["martin", "auto", ""].contains(&settings.tts_engine.as_str()) {
+            settings.tts_engine = "james".into();
+        }
+        settings.voice_james = true;
+    }
+    settings
 }
 
 pub fn save(path: &Path, settings: &Settings) -> Result<()> {
@@ -230,6 +272,46 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_settings_switch_to_always_listening_once() {
+        let old: Settings =
+            serde_json::from_str(r#"{"mic_enabled":true,"wake_word":false}"#).unwrap();
+        assert!(!old.voice_first);
+        let migrated = voice_first(old);
+        assert!(migrated.wake_word && migrated.voice_first);
+        // Danach bleibt ein ausgeschaltetes „Hey James“ aus.
+        let chosen = Settings {
+            wake_word: false,
+            ..migrated
+        };
+        assert!(!voice_first(chosen).wake_word);
+        // Ohne Mikrofon wird nichts eingeschaltet.
+        let quiet: Settings =
+            serde_json::from_str(r#"{"mic_enabled":false,"wake_word":false}"#).unwrap();
+        assert!(!voice_first(quiet).wake_word);
+        assert!(Settings::default().wake_word && Settings::default().voice_first);
+    }
+
+    #[test]
+    fn older_settings_switch_from_martin_to_james_once() {
+        let old: Settings = serde_json::from_str(r#"{"tts_engine":"martin"}"#).unwrap();
+        assert!(!old.voice_james);
+        let migrated = voice_james(old);
+        assert_eq!(migrated.tts_engine, "james");
+        assert!(migrated.voice_james);
+        // Danach bleibt eine bewusste Wahl von Martin bestehen.
+        let chosen = Settings {
+            tts_engine: "martin".into(),
+            ..migrated
+        };
+        assert_eq!(voice_james(chosen).tts_engine, "martin");
+        // Andere Stimmen werden nicht angetastet.
+        let qwen: Settings = serde_json::from_str(r#"{"tts_engine":"qwen"}"#).unwrap();
+        assert_eq!(voice_james(qwen).tts_engine, "qwen");
+        assert_eq!(Settings::default().tts_engine, "james");
+        assert!(Settings::default().validate().is_ok());
+    }
 
     #[test]
     fn unknown_or_missing_fields_fall_back_to_defaults() {

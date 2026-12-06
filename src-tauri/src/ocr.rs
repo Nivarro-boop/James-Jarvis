@@ -86,13 +86,10 @@ mod tests {
         ihdr.extend_from_slice(&width.to_be_bytes());
         ihdr.extend_from_slice(&height.to_be_bytes());
         ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        let mut raw = Vec::new();
-        for _ in 0..height {
-            raw.push(0);
-            for _ in 0..width {
-                raw.extend_from_slice(&[255, 255, 255, 255]);
-            }
-        }
+        // Jede Zeile: Filterbyte 0, dann weiße RGBA-Pixel.
+        let mut row = vec![255u8; 1 + width as usize * 4];
+        row[0] = 0;
+        let raw = row.repeat(height as usize);
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         z.write_all(&raw).unwrap();
         let mut out = b"\x89PNG\r\n\x1a\n".to_vec();

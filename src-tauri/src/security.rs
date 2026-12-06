@@ -28,6 +28,8 @@ pub struct ToolPermissions {
     pub connectors: bool,
     /// PowerShell-Befehle (run_powershell); standardmäßig aus, braucht zusätzlich „pc“.
     pub shell: bool,
+    /// Ungefährliche Aktionen ([`QUICK_TOOLS`]) laufen ohne Freigabe.
+    pub quick: bool,
 }
 
 impl Default for ToolPermissions {
@@ -43,11 +45,63 @@ impl Default for ToolPermissions {
             google_write: false,
             connectors: true,
             shell: false,
+            quick: true,
         }
     }
 }
 
+/// Ungefährliche Aktionen: Sie bleiben auf diesem PC, lassen sich leicht rückgängig machen
+/// und lesen keine privaten Daten aus. Mit `quick` laufen sie ohne Freigabe.
+pub const QUICK_TOOLS: &[&str] = &[
+    "set_volume",
+    "set_brightness",
+    "media_control",
+    "music_search",
+    "open_app",
+    "open_file",
+    "open_link",
+    "open_web_search",
+    "lock_pc",
+    "create_folder",
+    "clipboard_write",
+    "system_info",
+    "remember",
+    "add_note",
+    "add_task",
+    "add_task_list",
+    "complete_task",
+    "flashcards_add",
+];
+
+/// Folgenreiche Aktionen: löschen, überschreiben, beliebige Befehle, senden, herunterfahren,
+/// selbstständig arbeiten. Sie brauchen immer einen Klick, ein gesprochenes „Ja“ reicht nicht.
+pub const CLICK_ONLY_TOOLS: &[&str] = &[
+    "delete_file",
+    "move_file",
+    "write_text_file",
+    "run_powershell",
+    "power_action",
+    "send_gmail",
+    "create_calendar_event",
+    "flashcards_delete_deck",
+    "forget_memory",
+    "forget_skill",
+    "delete_routine",
+    "start_autopilot",
+];
+
+/// Darf ein gesprochenes „Ja“ diese Freigabe erteilen? Nicht bei folgenreichen Aktionen und
+/// nicht bei verbundenen Apps, deren Wirkung James nicht kennt.
+pub fn voice_confirmable(tool: &str) -> bool {
+    !tool.starts_with("mcp_") && !CLICK_ONLY_TOOLS.contains(&tool)
+}
+
 impl ToolPermissions {
+    /// Läuft dieses Werkzeug ohne Freigabe, obwohl es eigentlich eine braucht?
+    pub fn skips_confirmation(&self, tool: &str) -> bool {
+        self.quick && QUICK_TOOLS.contains(&tool)
+    }
+
     pub fn allows(&self, tool: &str) -> bool {
         match tool {
             // Rechnen und Anzeigen ohne Daten des Nutzers.
@@ -214,6 +268,33 @@ pub fn validate_message(text: &str) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quick_actions_skip_confirmation_only_when_enabled_and_never_for_risky_tools() {
+        let mut p = ToolPermissions::default();
+        assert!(p.quick);
+        assert!(p.skips_confirmation("set_volume") && p.skips_confirmation("remember"));
+        assert!(!p.skips_confirmation("delete_file") && !p.skips_confirmation("read_webpage"));
+        p.quick = false;
+        assert!(!p.skips_confirmation("set_volume"));
+        let all = ToolPermissions {
+            google_write: true,
+            shell: true,
+            ..ToolPermissions::default()
+        };
+        for tool in QUICK_TOOLS.iter().chain(CLICK_ONLY_TOOLS) {
+            assert!(all.allows(tool), "unbekanntes Werkzeug {tool}");
+        }
+        for tool in QUICK_TOOLS {
+            assert!(!CLICK_ONLY_TOOLS.contains(tool), "{tool}");
+        }
+        assert!(voice_confirmable("read_webpage") && voice_confirmable("window_action"));
+        assert!(!voice_confirmable("run_powershell") && !voice_confirmable("send_gmail"));
+        assert!(!voice_confirmable("mcp_github_create_issue"));
+        // Ältere Einstellungen ohne das Feld: ungefährliche Aktionen laufen sofort.
+        let old: ToolPermissions = serde_json::from_value(json!({ "web": true })).unwrap();
+        assert!(old.quick);
+    }
 
     #[test]
     fn permissions_default_deny_unknown_and_google_writes() {

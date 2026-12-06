@@ -153,7 +153,7 @@ test("local speech recognition needs no OpenAI key and drops Whisper silence phr
   assert.equal(cleanTranscript("Was läuft heute im ZDF?"), "Was läuft heute im ZDF?");
 });
 
-test("Kokoro voices get clean phonemes in short chunks and Martin is the default", async () => {
+test("Kokoro voices get clean phonemes in short chunks and James is the default", async () => {
   const { kokoroPhonemes, phonemeChunks } = await import("../src/kokoroText.ts");
   const { localVoice, voiceChoice } = await import("../src/voiceChoice.ts");
   const vocab = Object.fromEntries([..."ʦʧɡyɐəlnmɔʊuaːˈ .,!?dɛɾk"].map((ch, i) => [ch, i + 1]));
@@ -163,20 +163,42 @@ test("Kokoro voices get clean phonemes in short chunks and Martin is the default
   assert.equal(kokoroPhonemes("bˈ??k ja?nein", { ...vocab, b: 50, j: 51, e: 52, i: 53 }), "bˈʊɐk ja? nein");
   const chunks = phonemeChunks("aaaa, bbbb. cccc! dddd", 12);
   assert.deepEqual(chunks, ["aaaa, bbbb.", "cccc! dddd"]);
+  const longClause = "eins zwei drei vier fünf sechs sieben acht";
+  const wordChunks = phonemeChunks(longClause, 13);
+  assert.equal(wordChunks.join(" "), longClause);
+  assert.ok(wordChunks.every(c => c.length <= 13));
   assert.ok(phonemeChunks("x".repeat(30), 12).every(c => c.length <= 12));
-  assert.equal(localVoice({}), "martin");
+  assert.equal(localVoice({}), "james");
+  assert.equal(localVoice({ tts_engine: "auto", voice_gender: "female" }), "jana");
+  assert.equal(localVoice({ tts_engine: "martin" }), "martin");
   assert.equal(localVoice({ tts_engine: "canora" }), "jonas");
   assert.equal(localVoice({ tts_engine: "canora", voice_gender: "female" }), "lena");
   assert.equal(voiceChoice({ tts_engine: "piper_hd" }), "piper_hd");
-  assert.equal(voiceChoice({}), "martin");
+  assert.equal(voiceChoice({}), "james");
+  assert.equal(voiceChoice({ tts_engine: "martin" }), "martin");
   assert.equal(voiceChoice({ tts_engine: "qwen", voice_gender: "female" }), "qwen_female");
   assert.equal(localVoice({ tts_engine: "qwen" }), null);
+});
+
+test("Google voice is selectable next to OpenAI and matches the backend's voice list", async () => {
+  const { GOOGLE_VOICES, VOICE_CHOICES, localVoice, voiceChoice } = await import("../src/voiceChoice.ts");
+  const { readFileSync } = await import("node:fs");
+  assert.equal(voiceChoice({ tts_engine: "google" }), "google_female");
+  assert.equal(voiceChoice({ tts_engine: "google", voice_gender: "male" }), "google_male");
+  assert.equal(voiceChoice({ tts_engine: "openai" }), "openai");
+  assert.equal(localVoice({ tts_engine: "google" }), null);
+  const ids = VOICE_CHOICES.map(v => v.id);
+  assert.ok(ids.includes("openai") && ids.includes("google_female") && ids.includes("google_male"));
+  const rust = readFileSync(new URL("../src-tauri/src/google_tts.rs", import.meta.url), "utf8");
+  const list = rust.match(/pub const VOICES: &\[&str\] = &\[([^\]]*)\]/)[1];
+  assert.deepEqual([...list.matchAll(/"(\w+)"/g)].map(m => m[1]), [...GOOGLE_VOICES]);
 });
 
 test("polished voice audio keeps soft endings, even loudness and punctuation pauses", async () => {
   const { pauseAfter, polishedWav } = await import("../src/kokoroText.ts");
   assert.equal(pauseAfter("hallo."), 0.32);
   assert.equal(pauseAfter("wirklich?"), 0.36);
+  assert.equal(pauseAfter("wirklich?”"), 0.36);
   assert.equal(pauseAfter("erstens,"), 0.14);
   assert.equal(pauseAfter("ohne"), 0.08);
   const rate = 1000;
@@ -192,9 +214,27 @@ test("polished voice audio keeps soft endings, even loudness and punctuation pau
   // Between the parts sits the sentence pause (320 samples at 1 kHz), and a short tail at the end.
   let longest = 0, run = 0;
   for (const v of values) { run = v === 0 ? run + 1 : 0; longest = Math.max(longest, run); }
-  assert.ok(longest >= 320, `pause ${longest}`);
+  assert.ok(longest >= 310 && longest <= 330, `pause ${longest}`);
   // The soft tail survives trimming: more than the 250 loud samples per part are kept.
   assert.ok(samples > 2 * 250 + 320 + 120);
+  assert.throws(() => polishedWav([new Float32Array(400)], rate), /Stille/);
+});
+
+test("German voice keeps punctuation and reads short units and titles naturally", async () => {
+  const { spokenForm, AnswerNarration } = await import("../src/speech.ts");
+  assert.equal(spokenForm("Prof. Klein wartet 1 Min. und nimmt 500 g. Es kostet €3,50."),
+    "Professor Klein wartet eine Minute und nimmt 500 Gramm. Es kostet 3 Euro und 50 Cent.");
+  // The full stop after a closing abbreviation still ends the sentence.
+  assert.equal(spokenForm("Das dauert 1 Std."), "Das dauert eine Stunde.");
+  assert.equal(spokenForm("Fertig in 1 Min. oder nach 15 Min. Pause"), "Fertig in einer Minute oder nach 15 Minuten Pause");
+  // Units stand alone only: German letters and file names stay untouched.
+  assert.equal(spokenForm("Nimm 2 löffel Zucker und 1,5 l Wasser"), "Nimm 2 löffel Zucker und 1,5 Liter Wasser");
+  assert.equal(spokenForm("Öffne 3g.txt, dann 250 ml."), "Öffne 3g.txt, dann 250 Milliliter.");
+  const narration = new AnswerNarration();
+  assert.equal(narration.grow("Bitte denk heute Nachmittag an Folgendes: "), "");
+  const answer = "Bitte denk heute Nachmittag an Folgendes: „Ruf mich an!“ Danach";
+  assert.equal(narration.grow(answer), "Bitte denk heute Nachmittag an Folgendes: „Ruf mich an!“");
+  assert.equal(narration.finish(answer + " gehen wir los."), " Danach gehen wir los.");
 });
 
 test("speech envelope follows loudness and stays silent for silence", async () => {
@@ -221,4 +261,46 @@ test("spokenForm liest nur echte Uhrzeiten als Uhr", async () => {
   assert.equal(spokenForm("Treffen um 9:30"), "Treffen um 9 Uhr 30");
   assert.equal(spokenForm("ab 8:00 geöffnet"), "ab 8 Uhr geöffnet");
   assert.equal(spokenForm("Start 14:15 Uhr"), "Start 14 Uhr 15");
+});
+
+test("short spoken answers approve or deny a pending approval, a no wins", async () => {
+  const { confirmAnswer } = await import("../src/voiceLogic.ts");
+  for (const yes of ["Ja", "ja bitte!", "Okay.", "Mach das", "Einverstanden", "Hey James, ja", "in Ordnung", "Ja, mach's"]) assert.equal(confirmAnswer(yes), true, yes);
+  for (const no of ["Nein", "nee danke", "Lass es", "Abbrechen", "Ja, aber nicht jetzt", "Auf keinen Fall", "Nö"]) assert.equal(confirmAnswer(no), false, no);
+  // Long sentences or unrelated speech do not count as an answer.
+  assert.equal(confirmAnswer("Ja also ich habe heute viel zu tun im Büro"), null);
+  assert.equal(confirmAnswer("Wie wird das Wetter?"), null);
+  assert.equal(confirmAnswer(""), null);
+  // The spoken question itself is no answer: James' echo must not approve.
+  assert.equal(confirmAnswer("Link im Browser öffnen. Darf ich?"), null);
+});
+
+test("short app commands are handled locally, everything else goes to James", async () => {
+  const { appCommand } = await import("../src/voiceLogic.ts");
+  assert.equal(appCommand("Stopp!"), "stop");
+  assert.equal(appCommand("Sei still."), "stop");
+  assert.equal(appCommand("Neues Gespräch bitte"), "new_chat");
+  assert.equal(appCommand("Öffne die Einstellungen"), "settings");
+  assert.equal(appCommand("Zeig den Verlauf"), "history");
+  assert.equal(appCommand("Money Engine"), "money");
+  assert.equal(appCommand("Schließen"), "close");
+  assert.equal(appCommand("Sprich schneller"), "faster");
+  assert.equal(appCommand("langsamer bitte"), "slower");
+  assert.equal(appCommand("Vorlesen aus"), "speak_off");
+  assert.equal(appCommand("Was hast du gesagt?"), "repeat");
+  assert.equal(appCommand("Hör nicht mehr zu"), "listen_off");
+  // Requests with more content stay with James and his tools.
+  assert.equal(appCommand("Stopp die Musik"), null);
+  assert.equal(appCommand("Schließ das Fenster von Word"), null);
+  assert.equal(appCommand("Wie wird das Wetter morgen?"), null);
+});
+
+test("speech span measures only the spoken part of a recording", () => {
+  const speech = new SpeechActivity();
+  let t = 0;
+  for (let i = 0; i < 5; i++) speech.observe(0.001, t += 100);
+  assert.equal(speech.spokenMs, 0);
+  for (let i = 0; i < 10; i++) speech.observe(0.05, t += 100);
+  for (let i = 0; i < 5; i++) speech.observe(0.001, t += 100);
+  assert.ok(speech.spokenMs >= 800 && speech.spokenMs <= 1000, String(speech.spokenMs));
 });

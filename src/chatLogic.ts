@@ -45,16 +45,79 @@ export function sentTexts(messages: ChatMessage[]): string[] {
   return texts;
 }
 
-/** Eine einfache Rechnung wie „12 * 3,5“ für die Demo; sonst null. */
+/** Zahl mit deutschem Dezimalkomma; „2.500“ ist zweitausendfünfhundert. */
+const CALC_NUMBER = String.raw`\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?`;
+const CALC_TERM = String.raw`\(*\s*-?\s*(?:${CALC_NUMBER})(?:\s*\))*`;
+const CALC = new RegExp(String.raw`${CALC_TERM}(?:\s*[-+*/x×:^]\s*${CALC_TERM})+`);
+const CALC_TOKEN = new RegExp(String.raw`${CALC_NUMBER}|[-+*/x×:^()]`, "g");
+const CALC_OP: Record<string, string> = { x: "*", "×": "*", ":": "/" };
+
+const calcNumber = (token: string) =>
+  Number(token.includes(",") || /^\d{1,3}(?:\.\d{3})+$/.test(token) ? token.replace(/\./g, "").replace(",", ".") : token);
+
+/**
+ * Eine einfache Rechnung wie „12,5 * 4 + 3“ für die Demo; sonst null.
+ * Punkt vor Strich, Klammern, Potenz mit ^ und Minus vor Zahlen. Uhrzeiten wie 9:30 sind keine Division.
+ */
 export function simpleCalc(text: string): { expr: string; result: string } | null {
-  const m = /(-?\d+(?:[.,]\d+)?)\s*([+\-*/x×:])\s*(-?\d+(?:[.,]\d+)?)/.exec(text);
-  if (!m) return null;
-  const a = Number(m[1].replace(",", "."));
-  const b = Number(m[3].replace(",", "."));
-  const op = m[2] === "x" || m[2] === "×" ? "*" : m[2] === ":" ? "/" : m[2];
-  const value = op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : a / b;
-  if (!Number.isFinite(value)) return null;
-  return { expr: `${m[1]} ${op} ${m[3]}`, result: String(Math.round(value * 1e6) / 1e6).replace(".", ",") };
+  const match = CALC.exec(text.replace(/\b\d{1,2}:\d{2}\b/g, " "));
+  if (!match) return null;
+  const tokens = match[0].match(CALC_TOKEN) ?? [];
+  // Eine Klammer aus dem umgebenden Satz gehört nicht zur Rechnung.
+  const count = (t: string) => tokens.filter(x => x === t).length;
+  while (tokens[0] === "(" && count("(") > count(")")) tokens.shift();
+  while (tokens[tokens.length - 1] === ")" && count(")") > count("(")) tokens.pop();
+  let pos = 0;
+  const unary: boolean[] = [];
+  const isOperator = (t: string | undefined) => t !== undefined && "+-*/x×:^".includes(t);
+  const sum = (): number => {
+    let value = product();
+    while (tokens[pos] === "+" || tokens[pos] === "-") value = tokens[pos++] === "+" ? value + product() : value - product();
+    return value;
+  };
+  const product = (): number => {
+    let value = sign();
+    while (tokens[pos] !== undefined && "*/x×:".includes(tokens[pos])) {
+      const op = tokens[pos++];
+      value = op === "/" || op === ":" ? value / sign() : value * sign();
+    }
+    return value;
+  };
+  const sign = (): number => {
+    if (tokens[pos] !== "-") return power();
+    unary[pos++] = true;
+    return -sign();
+  };
+  const power = (): number => {
+    const base = atom();
+    if (tokens[pos] !== "^") return base;
+    pos++;
+    return base ** sign();
+  };
+  const atom = (): number => {
+    const token = tokens[pos++];
+    if (token === "(") {
+      const value = sum();
+      if (tokens[pos++] !== ")") throw new Error("Klammer fehlt");
+      return value;
+    }
+    if (token === undefined || isOperator(token) || token === ")") throw new Error("Zahl fehlt");
+    return calcNumber(token);
+  };
+  let value: number;
+  try {
+    value = sum();
+  } catch {
+    return null;
+  }
+  if (pos !== tokens.length || !Number.isFinite(value) || !tokens.some((t, i) => isOperator(t) && !unary[i])) return null;
+  let expr = "";
+  tokens.forEach((token, i) => {
+    const tight = i === 0 || token === ")" || tokens[i - 1] === "(" || unary[i - 1];
+    expr += (tight ? "" : " ") + (CALC_OP[token] ?? token);
+  });
+  const result = (Math.round(value * 1e6) / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 6, useGrouping: false });
+  return { expr, result };
 }
 
 /** Das sichtbare Gespräch als Klartext zum Kopieren. */

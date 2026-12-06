@@ -35,18 +35,34 @@ impl Drop for Cleanup<'_> {
 }
 
 impl PendingConfirmations {
+    #[cfg(test)]
     pub async fn ask(&self, title: &str, detail: &str, emit: &Emitter, lifetime: Duration) -> bool {
         self.ask_unless(title, detail, emit, lifetime, &AtomicBool::new(false))
             .await
     }
 
-    /// Wie `ask`, lehnt aber sofort ab, wenn `cancel` gesetzt ist. Der Stopp wird
-    /// nach dem Eintragen erneut geprüft: Ein `deny_all`, das zwischen Prüfung und
-    /// Eintrag lief, hätte die neue Anfrage sonst übersehen.
+    #[cfg(test)]
+    /// Wie `ask_unless`; ohne `voice` braucht die Freigabe einen Klick.
     pub async fn ask_unless(
         &self,
         title: &str,
         detail: &str,
+        emit: &Emitter,
+        lifetime: Duration,
+        cancel: &AtomicBool,
+    ) -> bool {
+        self.ask_with(title, detail, false, emit, lifetime, cancel)
+            .await
+    }
+
+    /// Wie `ask`, lehnt aber sofort ab, wenn `cancel` gesetzt ist. Der Stopp wird
+    /// nach dem Eintragen erneut geprüft: Ein `deny_all`, das zwischen Prüfung und
+    /// Eintrag lief, hätte die neue Anfrage sonst übersehen. `voice` erlaubt ein gesprochenes „Ja“.
+    pub async fn ask_with(
+        &self,
+        title: &str,
+        detail: &str,
+        voice: bool,
         emit: &Emitter,
         lifetime: Duration,
         cancel: &AtomicBool,
@@ -73,6 +89,7 @@ impl PendingConfirmations {
             id,
             title: title.into(),
             detail: detail.into(),
+            voice,
         });
         tokio::time::timeout_at(expires, receiver)
             .await

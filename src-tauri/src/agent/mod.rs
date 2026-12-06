@@ -11,7 +11,8 @@ use providers::{Chunk, Msg, Provider, Turn};
 /// Fragt den Nutzer um Zustimmung für riskante Tools.
 #[async_trait]
 pub trait Confirmer: Send + Sync {
-    async fn ask(&self, id: &str, title: &str, detail: &str) -> bool;
+    /// `voice` = ein gesprochenes „Ja“ darf die Freigabe erteilen (siehe `security::voice_confirmable`).
+    async fn ask(&self, id: &str, title: &str, detail: &str, voice: bool) -> bool;
     /// true, sobald der Nutzer die laufende Antwort gestoppt hat.
     fn cancelled(&self) -> bool {
         false
@@ -386,7 +387,7 @@ async fn run_turn_at(
                 detail: None,
             });
 
-            if tool.risk() == Risk::Confirm {
+            if tool.risk() == Risk::Confirm && !ctx.permissions.skips_confirmation(&call.name) {
                 if denied_tools.lock().unwrap().contains(&call.name) {
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
@@ -413,7 +414,8 @@ async fn run_turn_at(
                     "Werkzeug: {}\nKI-Anbieter dieser Unterhaltung: {}\nErgebnisse fließen in diese Unterhaltung ein.\n\n{}",
                     call.name, ctx.provider_name, arguments
                 );
-                if !confirm.ask(&call.id, &label, &detail).await {
+                let voice = crate::security::voice_confirmable(&call.name);
+                if !confirm.ask(&call.id, &label, &detail, voice).await {
                     denied_tools.lock().unwrap().insert(call.name.clone());
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
@@ -563,9 +565,9 @@ struct PrefixedConfirmer<'a> {
 
 #[async_trait]
 impl Confirmer for PrefixedConfirmer<'_> {
-    async fn ask(&self, id: &str, title: &str, detail: &str) -> bool {
+    async fn ask(&self, id: &str, title: &str, detail: &str, voice: bool) -> bool {
         self.inner
-            .ask(id, &format!("{} – {title}", self.prefix), detail)
+            .ask(id, &format!("{} – {title}", self.prefix), detail, voice)
             .await
     }
     fn cancelled(&self) -> bool {
@@ -723,7 +725,7 @@ fn delegate<'a>(
 pub struct DenyAll;
 #[async_trait]
 impl Confirmer for DenyAll {
-    async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {
+    async fn ask(&self, _id: &str, _title: &str, _detail: &str, _voice: bool) -> bool {
         false
     }
 }
@@ -734,7 +736,7 @@ pub struct AllowAll;
 #[cfg(test)]
 #[async_trait]
 impl Confirmer for AllowAll {
-    async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {
+    async fn ask(&self, _id: &str, _title: &str, _detail: &str, _voice: bool) -> bool {
         true
     }
 }
@@ -1080,7 +1082,7 @@ mod tests {
     struct Stopped;
     #[async_trait]
     impl Confirmer for Stopped {
-        async fn ask(&self, _id: &str, _title: &str, _detail: &str) -> bool {
+        async fn ask(&self, _id: &str, _title: &str, _detail: &str, _voice: bool) -> bool {
             panic!("nach einem Stopp keine Freigabe mehr anfragen")
         }
         fn cancelled(&self) -> bool {
@@ -1135,6 +1137,63 @@ mod tests {
         assert!(!events
             .iter()
             .any(|e| matches!(e, UiEvent::Panel { kind, .. } if kind == "clock")));
+    }
+
+    // Merkt sich, ob die Freigabe per Stimme erteilt werden darf, und lehnt ab.
+    struct Recording(std::sync::Mutex<Vec<bool>>);
+    #[async_trait]
+    impl Confirmer for Recording {
+        async fn ask(&self, _id: &str, _title: &str, _detail: &str, voice: bool) -> bool {
+            self.0.lock().unwrap().push(voice);
+            false
+        }
+    }
+
+    #[test]
+    fn quick_actions_run_without_asking_and_others_allow_a_spoken_answer() {
+        let ran = |permissions: crate::security::ToolPermissions| {
+            let (emit, _log) = emitter();
+            let mut history = vec![Msg::user("Welcher PC ist das?")];
+            let ctx = ToolCtx {
+                permissions,
+                ..ctx()
+            };
+            block(run_turn(
+                &CallOnce("system_info"),
+                &Registry::standard(),
+                &ctx,
+                &emit,
+                &DenyAll,
+                "",
+                &mut history,
+                1,
+            ))
+            .unwrap();
+            !history
+                .iter()
+                .any(|m| m.role == "tool" && m.content.starts_with("Abgelehnt"))
+        };
+        assert!(ran(crate::security::ToolPermissions::default()));
+        assert!(!ran(crate::security::ToolPermissions {
+            quick: false,
+            ..Default::default()
+        }));
+
+        let (emit, _log) = emitter();
+        let confirm = Recording(Default::default());
+        let mut history = vec![Msg::user("Zeig meine Notizen")];
+        block(run_turn(
+            &CallOnce("list_notes"),
+            &Registry::standard(),
+            &ctx(),
+            &emit,
+            &confirm,
+            "",
+            &mut history,
+            1,
+        ))
+        .unwrap();
+        assert_eq!(*confirm.0.lock().unwrap(), vec![true]);
     }
 
     #[test]

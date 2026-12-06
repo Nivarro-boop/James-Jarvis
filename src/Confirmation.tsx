@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { Confirm } from "./types";
+import { Mic } from "lucide-react";
 import { useStore } from "./store";
 
 export function Confirmation({ request }: { request: Confirm }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [working, setWorking] = useState(false);
+  const listening = useStore(s => s.captureMode !== "off");
+  const canSpeak = useStore(s => !!s.settings.mic_enabled);
   useEffect(() => {
     // Keep the element: React clears the ref before this cleanup runs, and an
     // open modal dialog would block the focus from returning to the page.
@@ -27,7 +30,11 @@ export function Confirmation({ request }: { request: Confirm }) {
     <h2 id="confirmation-title">{request.title}</h2>
     <p>Prüfe die Angaben. Freigaben gelten nur für diese Aktion und laufen nach zwei Minuten ab.</p>
     <pre className="confirm-details">{request.detail}</pre>
+    <p className="confirm-voice">{request.voice
+      ? (listening ? "Ich höre zu: Sag „Ja“ oder „Nein“." : "Du kannst auch „Ja“ oder „Nein“ sagen.")
+      : "Diese Aktion bestätigst du aus Sicherheitsgründen per Klick."}</p>
     <div className="confirm-btns">
+      {request.voice && canSpeak && !listening && <button type="button" className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</button>}
       <button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</button>
       <button className="primary" disabled={working} onClick={() => void answer(true)}>Einmal erlauben</button>
     </div>

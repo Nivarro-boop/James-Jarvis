@@ -164,6 +164,21 @@ test("demo calculator handles decimal commas and rejects division by zero", asyn
   assert.equal(simpleCalc("Hallo"), null);
 });
 
+test("demo calculator follows operator precedence, brackets and German numbers", async () => {
+  const { simpleCalc } = await import("../src/chatLogic.ts");
+  assert.deepEqual(simpleCalc("Was ist 12,5 * 4 + 3?"), { expr: "12,5 * 4 + 3", result: "53" });
+  assert.deepEqual(simpleCalc("(2 + 3) * 4"), { expr: "(2 + 3) * 4", result: "20" });
+  assert.deepEqual(simpleCalc("Rechne 10 - -2"), { expr: "10 - -2", result: "12" });
+  assert.equal(simpleCalc("2 ^ 10")?.result, "1024");
+  assert.equal(simpleCalc("2.500 / 2")?.result, "1250");
+  assert.equal(simpleCalc("1 / 3")?.result, "0,333333");
+  assert.equal(simpleCalc("12 : 4")?.expr, "12 / 4");
+  assert.equal(simpleCalc("Kostet es (siehe 3 + 4) viel?")?.result, "7");
+  assert.equal(simpleCalc("Treffen um 9:30"), null);
+  assert.equal(simpleCalc("Es hat -3 Grad"), null);
+  assert.equal(simpleCalc("0 / 0"), null);
+});
+
 test("conversation text labels both sides and skips empty lines", async () => {
   const { conversationText } = await import("../src/chatLogic.ts");
   const messages = [

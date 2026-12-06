@@ -7,7 +7,7 @@
 
 import { espeakIpa } from "./piperVoice";
 import { hasGpu, progressTracker, transformersRuntime } from "./localStt";
-import { kokoroPhonemes, phonemeChunks, polishedWav } from "./kokoroText";
+import { kokoroPhonemes, pauseAfter, phonemeChunks, polishedWav } from "./kokoroText";
 
 const REPO = "empiriolabsai/canora-german";
 /** Feste Modellversion: ein späterer Upload ändert die Stimme nicht unbemerkt. */
@@ -103,8 +103,9 @@ export async function canoraRemove(voice: CanoraVoice): Promise<void> {
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Spricht einen Text und liefert WAV-Audio. `speed` 1 ist normal. */
-export function canoraSynthesize(text: string, voice: CanoraVoice, speed = 1): Promise<Blob> {
+/** Spricht einen Text und liefert WAV-Audio. `speed` 1 ist normal; wie bei Martin auf 0,6 bis 2 begrenzt. */
+export function canoraSynthesize(text: string, voice: CanoraVoice, rate = 1): Promise<Blob> {
+  const speed = Math.min(2, Math.max(0.6, Number.isFinite(rate) && rate > 0 ? rate : 1));
   const run = async () => {
     const [{ model, Tensor, vocab }, style, ipa] = await Promise.all([loadModel(), loadStyle(voice), espeakIpa(text)]);
     const chunks = phonemeChunks(kokoroPhonemes(ipa, vocab));
@@ -120,7 +121,7 @@ export function canoraSynthesize(text: string, voice: CanoraVoice, speed = 1): P
       });
       parts.push(waveform.data);
     }
-    return polishedWav(parts, SAMPLE_RATE);
+    return polishedWav(parts, SAMPLE_RATE, chunks.map(pauseAfter));
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});

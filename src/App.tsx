@@ -14,7 +14,7 @@ import { ReminderAlerts } from "./panels/Reminders";
 import { readAnswer, stopReading, useStore, warmLocalModel } from "./store";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
-import { Navigation } from "./Navigation";
+import { Navigation, openMoneyEngine } from "./Navigation";
 
 import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
@@ -442,10 +442,28 @@ export function App() {
   const [live, setLive] = useState(false);
   const focused = useStore(s => s.panels.find(p => p.id === s.focusedPanel));
   const suspended = !!showSettings || showHistory || !settings.setup_done;
+  // Im Verlauf hört James weiter zu, damit „schließen“ per Stimme geht.
+  const listeningSuspended = !!showSettings || !settings.setup_done;
   const openVoiceSettings = () => setShowSettings("voice");
   const activate = () => activateVoice(openVoiceSettings);
+  const appRequest = useStore(s => s.appRequest);
 
   useEffect(() => { void init(); }, [init]);
+
+  // Sprachbefehle für das Fenster: „Einstellungen“, „Verlauf“, „Money Engine“, „schließen“.
+  useEffect(() => {
+    if (!appRequest || !ready || !settings.setup_done) return;
+    switch (appRequest.command) {
+      case "settings": setShowHistory(false); setShowSettings("general"); break;
+      case "history": setShowSettings(false); setShowHistory(true); break;
+      case "money": setShowHistory(false); openMoneyEngine(); break;
+      case "close":
+        setShowSettings(false);
+        setShowHistory(false);
+        useStore.setState({ panels: [], focusedPanel: null });
+        break;
+    }
+  }, [appRequest]);
 
   // Tastenkürzel: Esc stoppt die Antwort, Strg+N neues Gespräch, Strg+, Einstellungen,
   // Strg+H Gespräche, Leertaste Aufnahme (außerhalb von Eingabefeldern).
@@ -513,7 +531,7 @@ export function App() {
           </div>
           {hasPanels && <Suspense fallback={<p role="status">Ansicht wird geladen …</p>}><PanelHost /></Suspense>}
         </main>
-        <VoiceDock live={live} onLive={setLive} suspended={suspended} onSetup={openVoiceSettings} />
+        <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings} />
       </div>
       {confirm && <Confirmation key={confirm.id} request={confirm} />}
       <ErrorToast onSettings={() => setShowSettings("general")} />

@@ -13,7 +13,7 @@ export type UiEvent =
   | { type: "activity"; id: string; tool: string; label: string; status: string; detail: string | null }
   | { type: "panel"; id: string; kind: string; title: string; data: any }
   | { type: "close_panels"; kind: string | null }
-  | { type: "confirm"; id: string; title: string; detail: string }
+  | { type: "confirm"; id: string; title: string; detail: string; voice?: boolean }
   | { type: "confirm_resolved"; id: string }
   | { type: "mic_level"; level: number }
   | { type: "heard"; text: string; accepted: boolean }
@@ -49,4 +49,6 @@ export interface Confirm {
   id: string;
   title: string;
   detail: string;
+  /** true = ein gesprochenes „Ja“ oder „Nein“ beantwortet die Freigabe. */
+  voice?: boolean;
 }

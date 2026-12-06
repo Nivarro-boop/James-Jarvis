@@ -2,8 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { LOCAL_TRANSCRIPTION, canListen, transcribeLocally } from "./localStt";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
-import { useStore } from "./store";
-import { CaptureEpoch, DoubleClap, SpeechActivity, interpretWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { readAnswer, runAppCommand, useStore } from "./store";
+import { CaptureEpoch, DoubleClap, SpeechActivity, appCommand, confirmAnswer, interpretWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
+
+/** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
+const FOLLOW_UP_MS = 8000;
+/** Während James antwortet, zählen nur kurze Befehle wie „Stopp“; längere Aufnahmen sind meist sein eigenes Echo. */
+const COMMAND_MAX_MS = 2500;
 
 function encode(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -109,12 +114,51 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     const { submitting, state } = useStore.getState();
     return submitting || state === "thinking" || isSpeaking();
   };
+  const confirmPending = () => useStore.getState().confirms.length > 0;
+
+  /**
+   * Erledigt einen erkannten Satz und liefert den Text für die Statuszeile.
+   * Offene Freigabe: „ja“ oder „nein“. Sonst ein App-Befehl wie „Stopp“ oder „Einstellungen“, sonst eine Frage an James.
+   * `echo` = James sprach während der Aufnahme; dann zählt keine Freigabe, weil es seine eigene Stimme sein kann.
+   */
+  async function handleSpoken(said: string, echo = false): Promise<string> {
+    const store = useStore.getState();
+    const pending = store.confirms[0];
+    if (pending && !echo) {
+      const answer = confirmAnswer(said);
+      if (answer === null) return "Sag „ja“ oder „nein“.";
+      if (answer && !pending.voice) {
+        readAnswer("Das bestätigst du bitte mit einem Klick.");
+        return "Bitte per Klick bestätigen";
+      }
+      await store.answerConfirm(pending.id, answer);
+      return answer ? "Freigegeben" : "Abgelehnt";
+    }
+    const command = appCommand(said);
+    if (command === "listen_off") { wakeStoppedByUser.current = true; stop(); return ""; }
+    if (command) { runAppCommand(command); return "Erledigt"; }
+    // Während einer Antwort oder Freigabe geht nichts Neues an James.
+    if (pending || responsePending()) return "";
+    await store.send(said);
+    return "Verstanden";
+  }
+
+  // Nach einer gesprochenen Antwort kurz ohne „Hey James“ weiterreden.
+  const speakingNow = useStore(s => s.speaking);
+  const wasSpeaking = useRef(false);
+  useEffect(() => {
+    if (wasSpeaking.current && !speakingNow && current.current === "wake") {
+      armedUntil.current = Date.now() + FOLLOW_UP_MS;
+      setStatus("Ich höre – einfach weitersprechen");
+    }
+    wasSpeaking.current = speakingNow;
+  }, [speakingNow]);
 
   async function begin(nextMode: Exclude<CaptureMode, "off">) {
     if (current.current !== "off") { stop(); return; }
     if (suspended || !micEnabled) return;
     setError("");
-    if (busy) { setError("Bitte warte auf die laufende Antwort."); return; }
+    if (busy && !confirmPending()) { setError("Bitte warte auf die laufende Antwort."); return; }
     if (!canListen(useStore.getState().settings, useStore.getState().secrets)) { setError("Bitte unter Einstellungen → Sprache die Erkennung „Auf diesem PC“ wählen oder einen OpenAI API-Schlüssel hinterlegen."); return; }
     stopVoice();
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { setError("Mikrofonaufnahme wird in diesem Fenster nicht unterstützt."); return; }
@@ -129,6 +173,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
       let waitingForClap = false;
       let claps = new DoubleClap();
       let speech = new SpeechActivity();
+      /** James sprach während der laufenden Aufnahme. */
+      let echo = false;
       // Metering is optional: a missing AudioContext must not prevent recording.
       try {
         const context = new AudioContext();
@@ -151,6 +197,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               cycle();
             }
           }
+          if (isSpeaking()) echo = true;
           if (now - previous > 80) {
             const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
             const recording = recorder.current?.state === "recording";
@@ -174,12 +221,14 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
       };
       const startRecording = () => {
         if (!active() || !stream.current) return;
-        if (current.current === "wake" && (responsePending())) {
-          setPhase("idle"); setStatus("Warte auf Antwort …"); timer.current = setTimeout(cycle, 1000); return;
+        // „Hey James“ hört auch während einer Antwort zu: für „Stopp“ und für Freigaben.
+        if (current.current === "wake" && useStore.getState().submitting) {
+          setPhase("idle"); setStatus("Warte auf Antwort …"); timer.current = setTimeout(cycle, 500); return;
         }
         const recording = new MediaRecorder(stream.current);
         recorder.current = recording;
         speech = new SpeechActivity();
+        echo = isSpeaking();
         const captureStart = Date.now();
         const meterStart = performance.now();
         const chunks: Blob[] = [];
@@ -204,9 +253,11 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
             setPhase("idle");
             setStatus("Bereit · zweimal kurz klatschen");
           };
-          if (nextMode === "clap" && (!speech.detected || responsePending())) { standby(); return; }
+          if (nextMode === "clap" && (!speech.detected || (responsePending() && !confirmPending()))) { standby(); return; }
           // Wake-word mode: a recording without speech is discarded here and never uploaded.
-          if (nextMode === "wake" && (speech.detected === false || responsePending())) {
+          // During an answer only short commands count; a long recording is most likely James himself.
+          const heardEcho = echo;
+          if (nextMode === "wake" && (speech.detected === false || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
             setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : (localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
             cycle();
@@ -225,12 +276,12 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               if (!active()) return;
               const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
               armedUntil.current = result.armedUntil;
-              if (result.command && !responsePending()) {
-                setStatus("Verstanden");
-                await useStore.getState().send(result.command);
-              } else if (active()) {
-                setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : "Sag „Hey James“ …");
-              }
+              // Offene Freigabe oder laufende Antwort: „ja“, „nein“ und „Stopp“ zählen auch ohne „Hey James“.
+              const said = result.command || (confirmPending() || responsePending() ? text : "");
+              const outcome = said ? await handleSpoken(said, heardEcho) : "";
+              if (!active()) return;
+              if (outcome) setStatus(outcome);
+              else setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : "Sag „Hey James“ …");
             }).catch(e => { if (active()) setError(String(e)); }).finally(() => { wakePending.current--; });
             return;
           }
@@ -242,12 +293,15 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
             const text = await recognize(blob);
             if (!active()) return;
             if (nextMode === "clap") {
-              if (text) await useStore.getState().send(text);
+              if (text) await handleSpoken(text, heardEcho);
               if (active()) standby();
             } else if (nextMode === "once") {
               stop();
               if (text) {
-                try { await useStore.getState().send(text); } catch (e) { setError(String(e)); }
+                try {
+                  const outcome = await handleSpoken(text, heardEcho);
+                  if (outcome && outcome !== "Verstanden") setStatus(outcome);
+                } catch (e) { setError(String(e)); }
               } else setError("Keine Sprache erkannt. Bitte erneut versuchen.");
             }
           } catch (e) {

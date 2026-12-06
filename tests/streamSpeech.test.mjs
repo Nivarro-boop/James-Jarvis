@@ -59,3 +59,21 @@ test("stopping before or during speech keeps later deltas and the final announce
   }
   assert.equal(new AnswerNarration().finish("Die nächste Antwort."), "Die nächste Antwort.");
 });
+
+test("long answers are only read in part and point to the window", async () => {
+  const { AnswerNarration, MORE_ON_SCREEN } = await import("../src/speech.ts");
+  const sentence = "Das ist ein ganz normaler Satz mit etwa sechzig Zeichen Länge. ";
+  const long = sentence.repeat(12);
+  // Streamed: passages stop after the budget, the end only adds the hint.
+  const streamed = new AnswerNarration(200);
+  let spoken = "";
+  for (let i = 1; i <= 12; i++) spoken += streamed.grow(sentence.repeat(i));
+  assert.ok(spoken.length >= 200 && spoken.length < 330, String(spoken.length));
+  assert.equal(streamed.finish(long), MORE_ON_SCREEN);
+  // Not streamed: whole sentences up to the budget, then the hint.
+  const whole = new AnswerNarration(200).finish(long);
+  assert.ok(whole.endsWith(MORE_ON_SCREEN));
+  assert.ok(whole.length < 260 && whole.startsWith("Das ist"), whole);
+  // A short answer is read completely and without a hint.
+  assert.equal(new AnswerNarration(200).finish("Erledigt, Lautstärke auf 50."), "Erledigt, Lautstärke auf 50.");
+});

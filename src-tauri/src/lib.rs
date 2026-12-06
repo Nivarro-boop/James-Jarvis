@@ -15,6 +15,7 @@ mod desktop;
 mod dodo;
 mod events;
 mod google;
+mod google_tts;
 mod gumroad;
 mod learning;
 mod local_llm;
@@ -279,6 +280,7 @@ impl AppServices {
                             google_write: false,
                             connectors: false,
                             shell: false,
+                            quick: false,
                         },
                         provider_name: provider_name.clone(),
                         secrets: secrets.clone(),
@@ -744,17 +746,19 @@ struct UiConfirmer {
 
 #[async_trait::async_trait]
 impl Confirmer for UiConfirmer {
-    async fn ask(&self, _id: &str, title: &str, detail: &str) -> bool {
+    async fn ask(&self, _id: &str, title: &str, detail: &str, voice: bool) -> bool {
         // Nach einem Stopp keine weitere Freigabe mehr anfragen.
         if self.cancel.load(Ordering::SeqCst) {
             return false;
         }
         self.pending
-            .ask(
+            .ask_with(
                 title,
                 detail,
+                voice,
                 &emitter(&self.app),
                 std::time::Duration::from_secs(120),
+                &self.cancel,
             )
             .await
     }
@@ -1337,24 +1341,99 @@ async fn voice_server_speak(
 
 #[tauri::command]
 async fn synthesize_speech(state: State<'_, AppState>, text: String) -> Result<String, String> {
-    let (voice, gender) = {
+    let (google, voice, gender) = {
         let settings = state.settings.lock().unwrap();
-        // Ohne diese Wahl darf kein Text an OpenAI gehen, auch nicht auf Anfrage der Oberfläche.
-        if !tts::engine_uses_openai(&settings.tts_engine) {
-            return Err("Die OpenAI-Stimme ist in den Einstellungen nicht ausgewählt.".into());
+        // Ohne diese Wahl darf kein Text an OpenAI oder Google gehen, auch nicht auf Anfrage der Oberfläche.
+        if google_tts::engine_uses_google(&settings.tts_engine) {
+            (
+                true,
+                settings.google_voice.clone(),
+                settings.voice_gender.clone(),
+            )
+        } else if tts::engine_uses_openai(&settings.tts_engine) {
+            (
+                false,
+                settings.openai_voice.clone(),
+                settings.voice_gender.clone(),
+            )
+        } else {
+            return Err("In den Einstellungen ist keine Online-Stimme ausgewählt.".into());
         }
-        (settings.openai_voice.clone(), settings.voice_gender.clone())
     };
-    speech_audio(&state, &text, &voice, &gender).await
+    if google {
+        google_speech(&state, &text, &voice, &gender).await
+    } else {
+        speech_audio(&state, &text, &voice, &gender).await
+    }
 }
 
+/// Stimmprobe in den Einstellungen. `engine` "google" spielt die Google-Stimme, sonst OpenAI.
 #[tauri::command]
 async fn preview_voice(
     state: State<'_, AppState>,
     voice: String,
     gender: String,
+    engine: Option<String>,
 ) -> Result<String, String> {
-    speech_audio(&state, tts::PREVIEW_TEXT, &voice, &gender).await
+    if engine
+        .as_deref()
+        .is_some_and(google_tts::engine_uses_google)
+    {
+        google_speech(&state, tts::PREVIEW_TEXT, &voice, &gender).await
+    } else {
+        speech_audio(&state, tts::PREVIEW_TEXT, &voice, &gender).await
+    }
+}
+
+/// Google-Stimme (Gemini-Sprachausgabe). Liefert eine WAV-Datei als Base64.
+async fn google_speech(
+    state: &AppState,
+    text: &str,
+    voice: &str,
+    gender: &str,
+) -> Result<String, String> {
+    use base64::Engine as _;
+    let _turn = state.speaking.lock().await;
+    let body = google_tts::request_body(text, voice, gender)?;
+    let key = state
+        .secrets
+        .get("gemini_api_key")
+        .ok_or("Für die Google-Stimme wird ein Gemini-API-Schlüssel benötigt.")?;
+    let mut last = String::from("Google-Stimme nicht erreichbar.");
+    for model in google_tts::MODELS {
+        let response = state
+            .http
+            .post(format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            ))
+            .header("x-goog-api-key", &key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = response.status();
+        let json: serde_json::Value = response.bounded_json().await.map_err(|e| e.to_string())?;
+        if status.is_success() {
+            let (pcm, rate) = google_tts::audio_from_response(&json)?;
+            return Ok(
+                base64::engine::general_purpose::STANDARD.encode(google_tts::wav(&pcm, rate))
+            );
+        }
+        last = format!(
+            "Google-Stimme ({status}): {}",
+            json.pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("API-Fehler")
+        );
+        // Nur ein fehlendes Modell führt zum nächsten; andere Fehler (Schlüssel, Kontingent) nicht.
+        if !matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST
+        ) {
+            break;
+        }
+    }
+    Err(last)
 }
 
 async fn speech_audio(
@@ -2172,9 +2251,11 @@ fn agent_system_prompt(settings: &Settings) -> String {
     let now = chrono::Local::now().format("%d.%m.%Y");
     format!(
         "Du bist James, ein persönlicher Sprach-Assistent auf Deutsch. \
-         Antworte auf gesprochenes Deutsch wie im Gespräch, mit klarer Aussprache und kurzen, vollständigen Sätzen. \
-         Beginne mit dem Ergebnis oder der nächsten Entscheidung. Bei einfachen Fragen reichen meist ein bis drei Sätze. \
-         Nutze bei komplexen Aufträgen eine kurze Zusammenfassung vor den Details. Zahlen mit Einheit und Währung nennen. \
+         Antworte auf gesprochenes Deutsch wie im Gespräch: kurz, einfach, in vollständigen Sätzen ohne Fachwörter. \
+         Beginne mit dem Ergebnis. Meist reichen ein oder zwei Sätze; ausführlich nur, wenn der Nutzer das ausdrücklich will. \
+         Hast du etwas erledigt, bestätige es in einem Satz („Erledigt, Lautstärke auf 50.“), ohne zu erklären, wie. \
+         Ist die Absicht klar, handle sofort statt nachzufragen. Keine Überschriften, Tabellen oder langen Listen, außer der Nutzer will sie. \
+         Bei komplexen Aufträgen zuerst ein Satz Zusammenfassung, Details darunter. Zahlen mit Einheit und Währung nennen. \
          Schreibe Rechnungen als einfachen Text (120 km ÷ 1,5 h = 80 km/h), nie als LaTeX-Formel. \
          Lies Links und technische Kennungen nicht vor; zeige sie bei Bedarf in der Ansicht. \
          Deute offensichtliche Transkriptionsfehler anhand des Gesprächs. Bei einer unklaren Aktion, Person, Summe oder Frist stelle eine gezielte Rückfrage. \

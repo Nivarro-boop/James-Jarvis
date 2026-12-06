@@ -54,7 +54,7 @@ interface Backend {
   clearHistory(): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
-  previewVoice(voice: string, gender: string): Promise<string>;
+  previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
   /** Lokaler Stimm-Server (Qwen3-TTS auf der Grafikkarte). */
   voiceServerStatus(): Promise<VoiceServerStatus>;
@@ -126,7 +126,7 @@ async function realBackend(): Promise<Backend> {
     clearHistory: () => invoke("clear_history"),
     startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
-    previewVoice: (voice, gender) => invoke("preview_voice", { voice, gender }),
+    previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
     voiceServerStatus: () => invoke("voice_server_status"),
     voiceServerInstall: () => invoke("voice_server_install"),
@@ -171,7 +171,17 @@ function mockBackend(): Backend {
   let busy = false;
   let cancelled = false;
   const confirms = new Map<string, (approved: boolean) => void>();
-  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "martin", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: false, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
+  /** Wie der Rust-Kern: Ungefährliches läuft sofort, sonst eine Freigabe, die auch ein gesprochenes „Ja“ beantwortet. */
+  const QUICK = new Set(["open_link", "remember", "flashcards_add"]);
+  const askUser = async (confirm: string, title: string, detail: string, tool: string): Promise<boolean> => {
+    if (settings.tool_permissions?.quick !== false && QUICK.has(tool)) return true;
+    emit({ type: "confirm", id: confirm, title, detail, voice: true });
+    const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
+    confirms.delete(confirm);
+    emit({ type: "confirm_resolved", id: confirm });
+    return approved;
+  };
+  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "james", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: true, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
   let secrets: Record<string, boolean> = {};
   const DEMO_HITS = [
     { title: "Beispiel: Tippfehler in einer Anleitung korrigieren", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$50" },
@@ -446,10 +456,7 @@ function mockBackend(): Backend {
         const list: [string, string][] = [["the luggage", "das Gepäck"], ["the departure", "die Abfahrt"], ["to book", "buchen"], ["the receipt", "die Quittung"]];
         const confirm = "c" + id;
         emit({ type: "activity", id: "a" + id, tool: "flashcards_add", label: `${list.length} Lernkarten für „${deck}“`, status: "running", detail: null });
-        emit({ type: "confirm", id: confirm, title: `${list.length} Lernkarten für „${deck}“`, detail: `Werkzeug: flashcards_add\n\n${list.map(([f, b]) => `${f} → ${b}`).join("\n")}` });
-        const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
-        confirms.delete(confirm);
-        emit({ type: "confirm_resolved", id: confirm });
+        const approved = await askUser(confirm, `${list.length} Lernkarten für „${deck}“`, `Werkzeug: flashcards_add\n\n${list.map(([f, b]) => `${f} → ${b}`).join("\n")}`, "flashcards_add");
         emit({ type: "activity", id: "a" + id, tool: "flashcards_add", label: `${list.length} Lernkarten für „${deck}“`, status: approved ? "done" : "denied", detail: null });
         if (!approved) { if (!cancelled) await answer(id, "In Ordnung, ich lege keine Karten an."); return; }
         addCards(deck, list);
@@ -480,10 +487,7 @@ function mockBackend(): Backend {
       const activity = "a" + id;
       const confirm = "c" + id;
       emit({ type: "activity", id: activity, tool: "open_link", label: "Link im Browser öffnen", status: "running", detail: null });
-      emit({ type: "confirm", id: confirm, title: "Link im Browser öffnen", detail: "Werkzeug: open_link\n\n{\n  \"url\": \"https://de.wikipedia.org/wiki/Wien\"\n}" });
-      const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
-      confirms.delete(confirm);
-      emit({ type: "confirm_resolved", id: confirm });
+      const approved = await askUser(confirm, "Link im Browser öffnen", "Werkzeug: open_link\n\n{\n  \"url\": \"https://de.wikipedia.org/wiki/Wien\"\n}", "open_link");
       emit({ type: "activity", id: activity, tool: "open_link", label: "Link im Browser öffnen", status: approved ? "done" : "denied", detail: null });
       if (!cancelled) await answer(id, approved ? "Geöffnet: [Wien in der Wikipedia](https://de.wikipedia.org/wiki/Wien)." : "In Ordnung, ich öffne nichts.");
     } else if (/spät|uhr/i.test(text)) {
@@ -536,10 +540,7 @@ function mockBackend(): Backend {
       const activity = "a" + id;
       const confirm = "c" + id;
       emit({ type: "activity", id: activity, tool: "remember", label: `Merken: ${fact}`, status: "running", detail: null });
-      emit({ type: "confirm", id: confirm, title: `Merken: ${fact}`, detail: `Werkzeug: remember\n\n${JSON.stringify({ fact }, null, 2)}` });
-      const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
-      confirms.delete(confirm);
-      emit({ type: "confirm_resolved", id: confirm });
+      const approved = await askUser(confirm, `Merken: ${fact}`, `Werkzeug: remember\n\n${JSON.stringify({ fact }, null, 2)}`, "remember");
       if (approved) {
         memory = [...memory, { id: ++memoryId, fact, created: new Date().toISOString().slice(0, 16).replace("T", " ") }];
         emit({ type: "panel", id: "p" + id, kind: "memory", title: "Gedächtnis", data: { entries: memory } });
@@ -821,8 +822,8 @@ function mockBackend(): Backend {
     },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
-    previewVoice: async () => { throw new Error("Die OpenAI-Vorschau benötigt die Desktop-App."); },
-    synthesizeSpeech: async () => { throw new Error("Die OpenAI-Stimme ist nur in der Desktop-App verfügbar."); },
+    previewVoice: async () => { throw new Error("Die Vorschau der Online-Stimmen benötigt die Desktop-App."); },
+    synthesizeSpeech: async () => { throw new Error("Online-Stimmen sind nur in der Desktop-App verfügbar."); },
     voiceServerStatus: async () => ({ installed: false, running: false, ready: false, device: "", error: "" }),
     voiceServerInstall: async () => { throw new Error("Die Qwen-Stimme lässt sich in der Desktop-App einrichten."); },
     voiceServerStart: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },

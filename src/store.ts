@@ -8,11 +8,11 @@ import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp, nativeRate } from "./localTts";
 import { localVoice, type LocalVoice } from "./voiceChoice";
-import { AnswerNarration, speechPassages } from "./speech";
+import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
 import type { SendAttachment } from "./attachmentLogic";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earnings";
-import type { CaptureMode, VoicePhase } from "./voiceLogic";
+import type { AppCommand, CaptureMode, VoicePhase } from "./voiceLogic";
 import { normalizeSummary, type UsageSummary } from "./usageLogic";
 import { chime } from "./chime";
 import { learnedText } from "./learnedText";
@@ -78,11 +78,68 @@ interface Store {
   /** Nummern bereits gemeldeter Erinnerungen; das Panel blendet sie aus. */
   firedReminders: number[];
   dismissAlert: (id: number) => void;
+  /** Sprachbefehl für das Fenster (Einstellungen, Verlauf, Schließen); App.tsx führt ihn aus. */
+  appRequest: { command: AppCommand; n: number } | null;
+}
+
+/** Tempo-Schritt für „schneller“ und „langsamer“; dieselben Grenzen wie der Regler in den Einstellungen. */
+const RATE_STEP = 0.15;
+const clampRate = (rate: number) => Math.round(Math.min(2, Math.max(0.6, rate)) * 100) / 100;
+
+async function saveVoiceSetting(change: Record<string, unknown>) {
+  const next = { ...useStore.getState().settings, ...change };
+  try {
+    await (await getBackend()).saveSettings(next);
+    useStore.getState().updateSettings(next);
+  } catch (e) { useStore.setState({ error: `Einstellung nicht gespeichert: ${String(e)}` }); }
+}
+
+/** Führt einen gesprochenen App-Befehl aus, ohne die KI zu fragen. */
+export function runAppCommand(command: AppCommand): void {
+  const store = useStore.getState();
+  switch (command) {
+    case "stop":
+      stopReading();
+      if (store.state === "thinking" || store.submitting) void store.cancel();
+      break;
+    case "new_chat":
+      void store.clearHistory();
+      break;
+    case "faster":
+    case "slower": {
+      const rate = clampRate((store.settings.speech_rate ?? 1) + (command === "faster" ? RATE_STEP : -RATE_STEP));
+      void saveVoiceSetting({ speech_rate: rate }).then(() => readAnswer(command === "faster" ? "So spreche ich schneller." : "So spreche ich langsamer."));
+      break;
+    }
+    case "speak_on":
+      void saveVoiceSetting({ speak: true }).then(() => readAnswer("Ich lese wieder vor."));
+      break;
+    case "speak_off":
+      stopReading();
+      void saveVoiceSetting({ speak: false });
+      break;
+    case "repeat": {
+      const last = [...store.messages].reverse().find(m => m.role === "assistant" && m.text.trim());
+      stopReading();
+      if (last) readAnswer(last.text, 140);
+      break;
+    }
+    default:
+      useStore.setState({ appRequest: { command, n: (store.appRequest?.n ?? 0) + 1 } });
+  }
+}
+
+/** James stellt eine Freigabe auch laut, damit man sie ohne Blick auf den Bildschirm beantworten kann. */
+function announceConfirm(confirm: Confirm) {
+  if (useStore.getState().settings.speak === false) return;
+  // Ohne Antwortwörter wie „ja“ oder „einverstanden“: Das eigene Echo darf die Freigabe nicht beantworten.
+  const title = confirm.title.replace(/\s+/g, " ").trim().slice(0, 160);
+  readAnswer(confirm.voice ? `${title}. Darf ich?` : `${title}. Das bestätigst du bitte mit einem Klick.`);
 }
 
 let voiceErrorShown = false;
 
-let narration = new AnswerNarration();
+let narration = new AnswerNarration(SPOKEN_BUDGET);
 
 /** Stoppt auch später eintreffende Ansagen der laufenden Runde. */
 export function stopReading() {
@@ -157,6 +214,7 @@ export function readAnswer(text: string, firstPassage = 280) {
   const voice = localVoice(settings);
   // Auch während das Modell noch lädt: Die Antwort wartet auf die gewählte Stimme.
   const local = voice !== null && localReady.get(voice) !== false;
+  const google = settings.tts_engine === "google" && secrets.gemini;
   const cloud = settings.tts_engine === "openai" && secrets.openai;
   const qwen = settings.tts_engine === "qwen";
   for (const passage of speechPassages(text, 280, firstPassage)) {
@@ -166,18 +224,23 @@ export function readAnswer(text: string, firstPassage = 280) {
       gender: settings.voice_gender,
       // Fällt die Qwen-Stimme aus, spricht Martin weiter statt der Windows-Stimme.
       synthesize: qwen ? chunk => getBackend().then(b => b.voiceServerSpeak(chunk)).then(data => base64ToBlob(data, "audio/wav"))
-        .catch(async error => { if (await localVoiceStored("martin")) return localVoiceSynthesize(chunk, "martin"); throw error; })
+        .catch(async error => {
+          // Fällt die Qwen-Stimme aus, spricht die eigene Stimme weiter, sonst Martin.
+          for (const fallback of ["james", "martin"] as const) if (await localVoiceStored(fallback)) return localVoiceSynthesize(chunk, fallback);
+          throw error;
+        })
         : local ? async chunk => {
           if (!await waitForLocalVoice(voice, settings, LOCAL_VOICE_WAIT_MS)) throw new Error("Das Stimmmodell ist noch nicht geladen.");
           return localVoiceSynthesize(chunk, voice, settings.speech_rate ?? 1);
         }
+        : google ? chunk => getBackend().then(b => b.synthesizeSpeech(chunk)).then(data => base64ToBlob(data, "audio/wav"))
         : cloud ? chunk => getBackend().then(b => b.synthesizeSpeech(chunk)) : undefined,
       nativeRate: local && voice !== null && nativeRate(voice),
       onActivity: syncSpeaking,
       onError: error => {
         if (!voiceErrorShown) {
           voiceErrorShown = true;
-          useStore.setState({ error: `${qwen ? "Qwen-Stimme" : local ? "Lokale Stimme" : "OpenAI-Stimme"}: ${error instanceof Error ? error.message : String(error)} Die Windows-Stimme übernimmt.` });
+          useStore.setState({ error: `${qwen ? "Qwen-Stimme" : local ? "Lokale Stimme" : google ? "Google-Stimme" : "OpenAI-Stimme"}: ${error instanceof Error ? error.message : String(error)} Die Windows-Stimme übernimmt.` });
         }
       },
     });
@@ -340,6 +403,7 @@ export const useStore = create<Store>((set, get) => ({
   alerts: [],
   firedReminders: [],
   dismissAlert: (id) => set({ alerts: get().alerts.filter(a => a.id !== id) }),
+  appRequest: null,
 }));
 
 type Set = (partial: Partial<Store>) => void;
@@ -359,7 +423,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       syncSpeaking();
       break;
     case "user_text":
-      narration = new AnswerNarration();
+      narration = new AnswerNarration(SPOKEN_BUDGET);
       set({ messages: appendMessage(get().messages, { role: "user", text: ev.text, attachments: ev.attachments }), focusedPanel: null });
       break;
     case "assistant_delta": {
@@ -400,9 +464,12 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       set({ panels, focusedPanel: panels.some(p => p.id === get().focusedPanel) ? get().focusedPanel : null });
       break;
     }
-    case "confirm":
-      set({ confirms: [...get().confirms, { id: ev.id, title: ev.title, detail: ev.detail }] });
+    case "confirm": {
+      const confirm = { id: ev.id, title: ev.title, detail: ev.detail, voice: ev.voice === true };
+      set({ confirms: [...get().confirms, confirm] });
+      announceConfirm(confirm);
       break;
+    }
     case "confirm_resolved":
       set({ confirms: get().confirms.filter((c) => c.id !== ev.id) });
       break;

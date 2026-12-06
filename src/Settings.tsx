@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
 import { localModelAvailable, setupProblems, verifyAndSaveKey } from "./setupLogic";
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
-import { localVoiceLabel, localVoiceRemove, localVoiceStored, localVoiceSynthesize } from "./localTts";
+import { localVoiceLabel, localVoiceRemove, localVoiceStored, localVoiceSynthesize, nativeRate } from "./localTts";
 import { permissionGroups, permissionsFrom } from "./security";
 import { prepareLocalVoice, useStore } from "./store";
-import { VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
+import { GOOGLE_VOICES, VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
 import { loadLocalStt } from "./localStt";
 import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
@@ -42,7 +42,7 @@ const SETUP_CHOICES = [
 ] as const;
 const SETUP_EXTRAS = [{ id: "api", label: "mit API-Schlüssel" }, { id: "mock", label: "nur ausprobieren" }] as const;
 const choiceOf = (provider: string) => provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
-const TEST_TEXT = "Hallo, ich bin James. Wie kann ich dir heute helfen?";
+const TEST_TEXT = "Hallo, ich bin James. Dein Termin ist um 9:05 Uhr. Soll ich dich 10 Min. vorher erinnern?";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Vorlagen für häufige Verbindungen. Alles bleibt danach änderbar. */
@@ -198,8 +198,8 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   }, []);
   // Bei der Einrichtung gilt die neue Standardstimme, auch wenn noch die frühere Voreinstellung gespeichert ist.
   // Bei der Einrichtung ist das Mikrofon an; James ist ein Sprachassistent. Abwählen bleibt möglich.
-  const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "martin" } : {}),
-    ...(!settings.setup_done ? { mic_enabled: true, transcription_model: "local" } : {}),
+  const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "martin", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "james" } : {}),
+    ...(!settings.setup_done ? { mic_enabled: true, wake_word: true, transcription_model: "local" } : {}),
     tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
   const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
   const [keys, setKeys] = useState<Record<string, string>>({});
@@ -353,16 +353,18 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const testVoice = async () => {
     stopTest(); stopVoice(); setError("");
     const gender = (draft.voice_gender ?? "") as "" | "female" | "male";
-    if (local === null && draft.tts_engine !== "openai" && draft.tts_engine !== "qwen") { speakText(TEST_TEXT, draft.system_voice, true, undefined, gender, undefined, draft.speech_rate ?? 1); return; }
+    if (local === null && draft.tts_engine !== "openai" && draft.tts_engine !== "google" && draft.tts_engine !== "qwen") { speakText(TEST_TEXT, draft.system_voice, true, undefined, gender, undefined, draft.speech_rate ?? 1); return; }
     setWorking(true);
     const generation = previewGeneration.current;
+    const rate = draft.speech_rate ?? 1;
     try {
       const blob = draft.tts_engine === "qwen" ? base64ToBlob(await (await getBackend()).voiceServerSpeak(spokenForm(speechText(TEST_TEXT)), gender), "audio/wav")
-        : local !== null ? await localVoiceSynthesize(spokenForm(speechText(TEST_TEXT)), local)
+        : local !== null ? await localVoiceSynthesize(spokenForm(speechText(TEST_TEXT)), local, rate)
+        : draft.tts_engine === "google" ? base64ToBlob(await (await getBackend()).previewVoice(draft.google_voice ?? "", gender, "google"), "audio/wav")
         : base64ToBlob(await (await getBackend()).previewVoice(draft.openai_voice ?? "", gender), "audio/mpeg");
       if (generation !== previewGeneration.current) return;
       const audio = new Audio(URL.createObjectURL(blob));
-      audio.playbackRate = draft.speech_rate ?? 1;
+      audio.playbackRate = local !== null && nativeRate(local) ? 1 : rate;
       testAudio.current = audio;
       audio.onended = () => {
         if (testAudio.current === audio) {
@@ -378,7 +380,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       }
     } finally { setWorking(false); }
   };
-  useEffect(() => stopTest, [section, draft.tts_engine, draft.voice_gender, draft.openai_voice, draft.system_voice, draft.speech_rate]);
+  useEffect(() => stopTest, [section, draft.tts_engine, draft.voice_gender, draft.openai_voice, draft.google_voice, draft.system_voice, draft.speech_rate]);
   useEffect(() => {
     if (section !== "privacy") return;
     let current = true;
@@ -495,7 +497,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   };
   const openDownload = (provider: LocalProvider) => void getBackend().then(b => b.openUrl(LOCAL_DOWNLOADS[provider]))
     .catch(() => setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."));
-  const voiceCanTest = draft.tts_engine === "qwen" ? !!qwen?.installed : local !== null ? !!piperReady : draft.tts_engine === "openai" ? !!connected.openai : voices.length > 0;
+  const voiceCanTest = draft.tts_engine === "qwen" ? !!qwen?.installed : local !== null ? !!piperReady : draft.tts_engine === "openai" ? !!connected.openai : draft.tts_engine === "google" ? !!connected.gemini : voices.length > 0;
   return <dialog ref={dialog} className={onboarding ? "settings setup-dialog" : "settings preferences"}
     aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
     <div className="settings-heading"><div className="dialog-title">{onboarding && <BrandMark />}
@@ -601,7 +603,8 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         <label>Stimme<select value={choice} disabled={download !== null} onChange={e => chooseVoice(e.target.value)}>
           {VOICE_CHOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
         </select></label>
-        {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen.</p>}
+        {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen{draft.tts_engine === "james" ? " (rund 400 MB)" : ""}.</p>}
+        {draft.tts_engine === "james" && <p className="muted">Eigene Stimme von James mit deutscher Aussprache, gebaut auf Supertonic 3 von Supertone (Lizenz <a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE" onClick={e => { e.preventDefault(); const url = e.currentTarget.href; void getBackend().then(b => b.openUrl(url)).catch(() => {}); }}>OpenRAIL-M</a>). Die Stimme ist computergeneriert; die Lizenz verbietet zum Beispiel Täuschung, das Nachahmen echter Personen und Belästigung.</p>}
         {local !== null && <div className="setting-actions">
           {download !== null ? <><span className="muted">Lädt … {Math.round(download * 100)} %</span><progress className="voice-progress" max={1} value={download} /></>
             : piperReady === false ? <button type="button" onClick={() => void downloadVoice()}>Stimme jetzt laden</button>
@@ -620,13 +623,23 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           {qwen?.error && <p className="local-error">{qwen.error}</p>}
         </>}
         {draft.tts_engine === "openai" && <p>Die Antworttexte gehen zur Vertonung an OpenAI. Ohne gespeicherten API-Schlüssel spricht die Windows-Stimme.</p>}
+        {draft.tts_engine === "google" && <>
+          <p>Die Antworttexte gehen zur Vertonung an Google (Gemini). Dafür genügt ein Gemini-API-Schlüssel; ohne ihn spricht die Windows-Stimme.</p>
+          {!connected.gemini ? <><label>Gemini API-Schlüssel<input type="password" autoComplete="off" value={keys.gemini ?? ""} onChange={e => setKeys({ ...keys, gemini: e.target.value })} placeholder="AIza…" /></label>
+            <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage("gemini")}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys.gemini ?? "").trim()} onClick={() => void setKey("gemini")}>Prüfen und speichern</button></div></>
+            : <p className="settings-notice">Gemini-Schlüssel gespeichert.</p>}
+        </>}
         <label>Sprechtempo · {(draft.speech_rate ?? 1).toLocaleString("de-AT")}×<input type="range" min="0.75" max="1.5" step="0.05" value={draft.speech_rate ?? 1} onChange={e => update("speech_rate", Number(e.target.value))} /></label>
         <div className="setting-actions"><button disabled={working || !voiceCanTest} onClick={() => void testVoice()}><AudioLines /> Stimme testen</button>
           <button onClick={stopTest}>Stopp</button></div>
-        {(draft.tts_engine === "system" || draft.tts_engine === "openai") && <details><summary>Weitere Stimmoptionen</summary>
+        {(draft.tts_engine === "system" || draft.tts_engine === "openai" || draft.tts_engine === "google") && <details><summary>Weitere Stimmoptionen</summary>
           {draft.tts_engine === "openai" && <label>OpenAI-Stimme<select value={draft.openai_voice ?? ""} onChange={e => update("openai_voice", e.target.value)}>
             <option value="">Standard</option>
             {["marin", "cedar", "coral", "nova", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "fable", "onyx", "verse"].map(v => <option key={v} value={v}>{v[0].toUpperCase() + v.slice(1)}</option>)}
+          </select></label>}
+          {draft.tts_engine === "google" && <label>Google-Stimme<select value={draft.google_voice ?? ""} onChange={e => update("google_voice", e.target.value)}>
+            <option value="">Standard (passend zu Frau/Mann)</option>
+            {GOOGLE_VOICES.map(v => <option key={v} value={v}>{v}</option>)}
           </select></label>}
           <label>Windows-Stimme<select value={draft.system_voice ?? ""} onChange={e => update("system_voice", e.target.value)}>
             <option value="">Automatisch (beste deutsche Stimme)</option>

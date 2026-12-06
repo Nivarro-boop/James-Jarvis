@@ -102,18 +102,35 @@ export function speechText(text: string): string {
     .trim();
 }
 
-const ABBREVIATION = /(?:^|[\s(])(?:\d+|[a-zA-ZäöüÄÖÜ]|ca|bzw|usw|ggf|evtl|inkl|Nr|Dr|Std|Min|vs|etc|Mo|Di|Mi|Do|Fr|Sa|So)\.$/;
+const ABBREVIATION = /(?:^|[\s(])(?:\d+|[a-zA-ZäöüÄÖÜ]|ca|bzw|usw|ggf|evtl|inkl|zzgl|Nr|Dr|Prof|Std|Min|vs|etc|Mo|Di|Mi|Do|Fr|Sa|So)\.$/;
 
 /** Advances only past complete phrases in prose. Offsets still refer to Markdown. */
 function speakableEnd(text: string, from: number): number {
   const pending = maskCodeBlocks(text.slice(from));
   let end = from;
-  for (const match of pending.matchAll(/[.!?…:;](?=\s)|\n/g)) {
-    const cut = match.index + 1;
+  for (const match of pending.matchAll(/[.!?…]+[„“”"'»«)\]]*(?=\s)|\n/g)) {
+    const cut = match.index + match[0].length;
     if (match[0] === "." && ABBREVIATION.test(pending.slice(Math.max(0, cut - 12), cut))) continue;
     end = from + cut;
   }
   return end;
+}
+
+/** So viel einer Antwort liest James von selbst vor (Zeichen, etwa eine halbe Minute). Den Rest zeigt das Fenster. */
+export const SPOKEN_BUDGET = 420;
+/** Hinweis am Ende einer nur angelesenen Antwort. */
+export const MORE_ON_SCREEN = " Mehr steht im Fenster.";
+
+/** Der Anfang eines Texts bis zum letzten Satzende innerhalb von `room` Zeichen, mindestens der erste Satz. */
+function sentencesWithin(text: string, room: number): string {
+  let end = 0;
+  for (const match of maskCodeBlocks(text).matchAll(/[.!?…]+[„“”"'»«)\]]*(?=\s|$)|\n/g)) {
+    const cut = match.index + match[0].length;
+    if (match[0] === "." && ABBREVIATION.test(text.slice(Math.max(0, cut - 12), cut))) continue;
+    if (cut > room && end > 0) break;
+    end = cut;
+  }
+  return end > 0 ? text.slice(0, end) : text.slice(0, room);
 }
 
 /** Tracks the text submitted to the voice for one answer, including its tool steps. */
@@ -121,14 +138,20 @@ export class AnswerNarration {
   private text = "";
   private spoken = 0;
   private closed = false;
+  /** Lange Antworten werden nur angelesen: Nach `budget` Zeichen kommt nichts mehr dazu. */
+  private full = false;
+  private readonly budget: number;
+
+  constructor(budget = Infinity) { this.budget = budget; }
 
   stop() { this.closed = true; }
 
   grow(text: string): string {
-    if (this.closed) return "";
+    if (this.closed || this.full) return "";
     this.text = text;
     const end = speakableEnd(text, this.spoken);
     if (end - this.spoken < 24) return "";
+    if (this.spoken >= this.budget) { this.full = true; return ""; }
     const passage = text.slice(this.spoken, end);
     this.spoken = end;
     return passage;
@@ -137,6 +160,19 @@ export class AnswerNarration {
   finish(announcement: string): string {
     if (this.closed) return "";
     this.closed = true;
+    return this.cap(this.rest(announcement));
+  }
+
+  /** Nur so viel vom Rest, wie ins Budget passt; ein gekürzter Rest endet mit dem Hinweis aufs Fenster. */
+  private cap(rest: string): string {
+    if (this.budget === Infinity || !speechText(rest)) return rest;
+    const room = this.budget - this.spoken;
+    if (this.full || room <= 0) return MORE_ON_SCREEN;
+    if (rest.length <= room * 1.25) return rest;
+    return sentencesWithin(rest, room).trimEnd() + MORE_ON_SCREEN;
+  }
+
+  private rest(announcement: string): string {
     // The backend can announce just the last tool step, or add a final unsent suffix.
     const streamed = this.text.trimEnd();
     const final = announcement.trim();
@@ -193,12 +229,17 @@ const SPOKEN: [RegExp, string][] = [
   [/\bz\.\s?B\./g, "zum Beispiel"],
   [/\bd\.\s?h\./g, "das heißt"],
   [/\bu\.\s?a\./g, "unter anderem"],
+  // Am Textende bleibt der Punkt als Satzende stehen.
+  [/\busw\.(?=\s*$)/g, "und so weiter."],
   [/\busw\./g, "und so weiter"],
   [/\bbzw\./g, "beziehungsweise"],
   [/\bca\./g, "circa"],
   [/\bggf\./g, "gegebenenfalls"],
   [/\bevtl\./g, "eventuell"],
   [/\binkl\./g, "inklusive"],
+  [/\bzzgl\./g, "zuzüglich"],
+  [/\bProf\.(?=\s|$)/g, "Professor"],
+  [/\bDr\.(?=\s|$)/g, "Doktor"],
   [/\bMo\.(?=\s|$)/g, "Montag"],
   [/\bDi\.(?=\s|$)/g, "Dienstag"],
   [/\bMi\.(?=\s|$)/g, "Mittwoch"],
@@ -207,21 +248,31 @@ const SPOKEN: [RegExp, string][] = [
   [/\bSa\.(?=\s|$)/g, "Samstag"],
   [/\bSo\.(?=\s+\d)/g, "Sonntag"],
   [/\bNr\./g, "Nummer"],
-  [/(\d)\s*Std\.(?=\s|$)/g, "$1 Stunden"],
-  [/(\d)\s*Min\.(?=\s|$)/g, "$1 Minuten"],
+  // Am Textende bleibt der Punkt als Satzende stehen: „Das dauert 1 Std.“ → „… eine Stunde.“
+  // Nach Präpositionen mit Dativ: „in 1 Min.“ → „in einer Minute“.
+  [/(?<=\b(?:[Ii]n|[Nn]ach|[Vv]or|[Ss]eit|[Mm]it|[Bb]innen|[Vv]on)\s)1\s*Std(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "einer Stunde"],
+  [/(?<=\b(?:[Ii]n|[Nn]ach|[Vv]or|[Ss]eit|[Mm]it|[Bb]innen|[Vv]on)\s)1\s*Min(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "einer Minute"],
+  [/(?<![\d,.])1\s*Std(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "eine Stunde"],
+  [/(?<![\d,.])1\s*Min(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "eine Minute"],
+  [/(\d)\s*Std(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "$1 Stunden"],
+  [/(\d)\s*Min(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "$1 Minuten"],
   [/(\d)\s?°\s?C\b/g, "$1 Grad Celsius"],
   [/(\d)\s?°/g, "$1 Grad"],
-  [/(\d)\s?km\/h\b/g, "$1 Kilometer pro Stunde"],
-  [/(\d)\s?km\b/g, "$1 Kilometer"],
-  [/(\d)\s?kg\b/g, "$1 Kilogramm"],
-  [/(\d)\s?cm\b/g, "$1 Zentimeter"],
+  // Einheiten nur als eigenes Wort: nicht in „2 löffel“ (\b kennt kein ö) oder „3g.txt“.
+  [/(\d)\s?km\/h(?![\p{L}\d])/gu, "$1 Kilometer pro Stunde"],
+  [/(\d)\s?km(?![\p{L}\d]|\.\p{L})/gu, "$1 Kilometer"],
+  [/(\d)\s?kg(?![\p{L}\d]|\.\p{L})/gu, "$1 Kilogramm"],
+  [/(\d)\s?g(?![\p{L}\d]|\.\p{L})/gu, "$1 Gramm"],
+  [/(\d)\s?ml(?![\p{L}\d]|\.\p{L})/gu, "$1 Milliliter"],
+  [/(\d)\s?(?:ltr\.(?!\p{L})|l(?![\p{L}\d]|\.\p{L}))/gu, "$1 Liter"],
+  [/(\d)\s?cm(?![\p{L}\d]|\.\p{L})/gu, "$1 Zentimeter"],
   [/(\d)\s?%/g, "$1 Prozent"],
   [/(\d)\s?€/g, "$1 Euro"],
-  [/€\s?(\d[\d.,]*)/g, "$1 Euro"],
+  [/€\s?(\d(?:[\d.,]*\d)?)/g, "$1 Euro"],
   [/(\d)\s?(?:USD\b|\$)/g, "$1 US-Dollar"],
-  [/\$\s?(\d[\d.,]*)/g, "$1 US-Dollar"],
+  [/\$\s?(\d(?:[\d.,]*\d)?)/g, "$1 US-Dollar"],
   [/(\d)\s?(?:GBP\b|£)/g, "$1 britische Pfund"],
-  [/£\s?(\d[\d.,]*)/g, "$1 britische Pfund"],
+  [/£\s?(\d(?:[\d.,]*\d)?)/g, "$1 britische Pfund"],
   [/(\d)\s?CHF\b/g, "$1 Schweizer Franken"],
   [/(\d)\s?EUR\b/g, "$1 Euro"],
   [/\b(\d{1,2}):(\d{2}):\d{2}(?=\s?Uhr\b)/g, "$1:$2"],

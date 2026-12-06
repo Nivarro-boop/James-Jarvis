@@ -56,6 +56,8 @@ pub enum UiEvent {
         id: String,
         title: String,
         detail: String,
+        /// true = ein gesprochenes „Ja“ oder „Nein“ beantwortet die Freigabe.
+        voice: bool,
     },
     ConfirmResolved {
         id: String,

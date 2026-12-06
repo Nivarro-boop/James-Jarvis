@@ -377,17 +377,21 @@ pub fn format_prompt_with_attachments(question: &str, attachments: &[SendAttachm
 // ---------- TXT / CSV ----------
 
 fn extract_plain_text(name: &str, bytes: &[u8]) -> Result<String> {
-    if bytes.starts_with(b"\xFF\xFE") && bytes.len() % 2 == 0 {
+    if bytes.starts_with(b"\xFF\xFE") && bytes.len().is_multiple_of(2) {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&units)
             .map_err(|_| anyhow!("Die Datei „{name}“ (UTF-16) ist beschädigt oder unlesbar."));
     }
-    if bytes.starts_with(b"\xFE\xFF") && bytes.len() % 2 == 0 {
+    if bytes.starts_with(b"\xFE\xFF") && bytes.len().is_multiple_of(2) {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16(&units)
@@ -645,15 +649,13 @@ fn parse_docx_xml(xml: &str) -> Result<(String, Option<usize>)> {
                         in_cell = false;
                     }
                 }
-                "tr" => {
-                    if in_table_row {
-                        if row_cells.iter().any(|c| !c.is_empty()) {
-                            out.push_str(&row_cells.join(" | "));
-                            out.push('\n');
-                        }
-                        row_cells.clear();
-                        in_table_row = false;
+                "tr" if in_table_row => {
+                    if row_cells.iter().any(|c| !c.is_empty()) {
+                        out.push_str(&row_cells.join(" | "));
+                        out.push('\n');
                     }
+                    row_cells.clear();
+                    in_table_row = false;
                 }
                 _ => {}
             },
@@ -941,10 +943,20 @@ fn parse_sheet_xml(xml: &str, shared: &[String]) -> Result<String> {
 
 // ---------- PDF (Text + Windows.Data.Pdf + OCR Fallback) ----------
 
+/// PDF-Wörterbuch: Schlüssel ohne führenden Schrägstrich.
+type PdfDict = HashMap<String, PdfObj>;
+/// Eine Seite: ihr Wörterbuch und die geerbten Ressourcen.
+type PdfPage = (PdfDict, Option<PdfDict>);
+/// Form-XObject: Wörterbuch und entpackter Inhalt.
+type PdfXObject = (PdfDict, Vec<u8>);
+/// Gelesene PDF: Text, Seitenzahl, Hinweise und ob dafür Texterkennung (OCR) lief.
+type PdfText = (String, Option<usize>, Vec<String>, bool);
+
 #[derive(Clone, Debug)]
 enum PdfObj {
     Null,
-    Bool(bool),
+    // Der Wert wird mitgelesen, damit das Objekt vollständig ist; ausgewertet wird er nicht.
+    Bool(#[allow(dead_code)] bool),
     Int(i64),
     Real(f64),
     Name(String),
@@ -1159,7 +1171,9 @@ impl<'a> PdfDoc<'a> {
             .max(0) as u32;
         let index_pairs: Vec<(u32, u32)> = match dict.get("Index").and_then(PdfObj::as_array) {
             Some(arr) => arr
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .filter_map(|c| {
                     Some((
                         u32::try_from(c[0].as_i64()?).ok()?,
@@ -1251,7 +1265,7 @@ impl<'a> PdfDoc<'a> {
             .split_whitespace()
             .filter_map(|s| s.parse::<i64>().ok())
             .collect();
-        for pair in nums.chunks_exact(2).take(n) {
+        for pair in nums.as_chunks::<2>().0.iter().take(n) {
             let id = u32::try_from(pair[0]).ok();
             let rel_off = usize::try_from(pair[1]).ok();
             if let (Some(id), Some(rel_off)) = (id, rel_off) {
@@ -1277,9 +1291,7 @@ impl<'a> PdfDoc<'a> {
         Ok(cur)
     }
 
-    fn collect_pages(
-        &mut self,
-    ) -> Result<Vec<(HashMap<String, PdfObj>, Option<HashMap<String, PdfObj>>)>> {
+    fn collect_pages(&mut self) -> Result<Vec<PdfPage>> {
         let root_ref = self
             .root_ref
             .ok_or_else(|| anyhow!("PDF ohne /Root-Katalog."))?;
@@ -1300,7 +1312,7 @@ impl<'a> PdfDoc<'a> {
         node_num: u32,
         inherited_res: Option<HashMap<String, PdfObj>>,
         visited: &mut HashSet<u32>,
-        out: &mut Vec<(HashMap<String, PdfObj>, Option<HashMap<String, PdfObj>>)>,
+        out: &mut Vec<PdfPage>,
         depth: usize,
     ) -> Result<()> {
         if depth > MAX_PDF_NESTING {
@@ -1359,10 +1371,7 @@ impl<'a> PdfDoc<'a> {
     fn page_fonts_and_xobjects(
         &mut self,
         res: &Option<HashMap<String, PdfObj>>,
-    ) -> Result<(
-        HashMap<String, PdfFont>,
-        HashMap<String, (HashMap<String, PdfObj>, Vec<u8>)>,
-    )> {
+    ) -> Result<(HashMap<String, PdfFont>, HashMap<String, PdfXObject>)> {
         let mut fonts = HashMap::new();
         let mut xobjects = HashMap::new();
         let Some(res) = res else {
@@ -1474,9 +1483,9 @@ impl PdfFont {
         if !self.cmap.is_empty() {
             // Versuche 2-Byte-CID-Codes für Type0 oder wenn Keys > 255 vorhanden sind.
             let two_byte = self.is_cid || self.cmap.keys().any(|&k| k > 0xFF);
-            if two_byte && bytes.len() >= 2 && bytes.len() % 2 == 0 {
+            if two_byte && bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
                 let mut out = String::new();
-                for pair in bytes.chunks_exact(2) {
+                for pair in bytes.as_chunks::<2>().0 {
                     let code = u32::from_be_bytes([0, 0, pair[0], pair[1]]);
                     if let Some(s) = self.cmap.get(&code) {
                         out.push_str(s);
@@ -1499,9 +1508,11 @@ impl PdfFont {
             }
             return out;
         }
-        if bytes.starts_with(b"\xFE\xFF") && bytes.len() % 2 == 0 {
+        if bytes.starts_with(b"\xFE\xFF") && bytes.len().is_multiple_of(2) {
             let units: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             return String::from_utf16_lossy(&units);
@@ -1709,7 +1720,7 @@ fn parse_hex_utf16_raw(tok: &str) -> Option<Vec<u16>> {
     if !hex.is_ascii() {
         return None;
     }
-    if hex.is_empty() || hex.len() % 4 != 0 {
+    if hex.is_empty() || !hex.len().is_multiple_of(4) {
         if hex.len() == 2 {
             return u16::from_str_radix(hex, 16).ok().map(|v| vec![v]);
         }
@@ -1729,7 +1740,7 @@ fn parse_hex_utf16(tok: &str) -> Option<String> {
 fn extract_content_text(
     stream: &[u8],
     fonts: &HashMap<String, PdfFont>,
-    xobjects: &HashMap<String, (HashMap<String, PdfObj>, Vec<u8>)>,
+    xobjects: &HashMap<String, PdfXObject>,
     doc: &mut PdfDoc<'_>,
     depth: usize,
 ) -> String {
@@ -1890,7 +1901,7 @@ fn extract_content_text(
     out
 }
 
-fn extract_pdf(name: &str, bytes: &[u8]) -> Result<(String, Option<usize>, Vec<String>, bool)> {
+fn extract_pdf(name: &str, bytes: &[u8]) -> Result<PdfText> {
     if !bytes.windows(5).take(1024).any(|w| w == b"%PDF-") {
         bail!("Die Datei „{name}“ ist keine gültige PDF-Datei.");
     }
@@ -1980,7 +1991,7 @@ fn ocr_pdf_pages(
     name: &str,
     bytes: &[u8],
     only_pages: Option<&[usize]>,
-) -> Result<Option<(String, Option<usize>, Vec<String>, bool)>> {
+) -> Result<Option<PdfText>> {
     let map = match ocr_pdf_specific_pages_all(bytes, only_pages) {
         Ok(m) => m,
         Err(e) => {
@@ -2016,7 +2027,7 @@ fn ocr_pdf_pages(
     _name: &str,
     _bytes: &[u8],
     _only_pages: Option<&[usize]>,
-) -> Result<Option<(String, Option<usize>, Vec<String>, bool)>> {
+) -> Result<Option<PdfText>> {
     Ok(None)
 }
 
@@ -2259,7 +2270,7 @@ fn parse_literal_string(data: &[u8], pos: usize) -> Result<(PdfObj, usize)> {
                     }
                     b'\n' => {}
                     b'0'..=b'7' => {
-                        let mut oct = (data[i] - b'0') as u8;
+                        let mut oct = data[i] - b'0';
                         for _ in 0..2 {
                             if let Some(&d) = data.get(i + 1).filter(|b| (b'0'..=b'7').contains(b))
                             {
@@ -2300,7 +2311,7 @@ fn parse_hex_string(data: &[u8], pos: usize) -> Result<(PdfObj, usize)> {
         hex.push(b'0');
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
-    for pair in hex.chunks_exact(2) {
+    for pair in hex.as_chunks::<2>().0 {
         let s = std::str::from_utf8(pair).unwrap_or("00");
         out.push(u8::from_str_radix(s, 16).unwrap_or(0));
     }
@@ -2877,7 +2888,7 @@ mod hardening_tests {
     #[test]
     fn deep_pdf_nesting_fails_without_stack_overflow() {
         let mut data = b"%PDF-1.4\n".to_vec();
-        data.extend(std::iter::repeat(b'[').take(200_000));
+        data.extend(std::iter::repeat_n(b'[', 200_000));
         assert!(parse_obj(&data, 9).is_err());
     }
 

@@ -415,6 +415,8 @@ details.setting-card summary { font-size: 13px; font-weight: 560; }
 .confirmation-dialog h2 { margin: 8px 0; }
 .confirm-details { max-height: 36vh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .confirm-btns { justify-content: end; }
+.confirm-voice { margin: 10px 0 2px; color: var(--accent); font-size: 13px; }
+.confirm-mic { margin-right: auto; }
 
 @media (max-width: 1120px) {
   .app { grid-template-columns: 180px minmax(0,1fr); }
@@ -483,7 +485,8 @@ button.primary:active:not(:disabled) { transform: scale(.97); }
 :is(.learn, .quiz) kbd { display: inline-grid; place-items: center; min-width: 19px; height: 19px; padding: 0 5px; border: 1px solid #b6cfc130; border-bottom-width: 2px; border-radius: 5px; font: 600 10.5px/1 "DM Sans", system-ui, sans-serif; color: var(--muted); background: #0f1716; }
 
 /* Learning: flashcards */
-.panel-flashcards, .panel-quiz { grid-column: span 2; }
+/* Ganze Zeile statt „span 2“: Bei nur einer Spalte erzwang span 2 eine zweite, zu schmale Spalte. */
+.panel-flashcards, .panel-quiz { grid-column: 1 / -1; }
 .panel-focus .panel-flashcards, .panel-focus .panel-quiz { grid-column: auto; }
 .learn, .quiz { display: grid; gap: 12px; min-width: 0; outline: none; }
 .learn:focus-visible, .quiz:focus-visible { outline: 2px solid #efc49640; outline-offset: 6px; border-radius: 8px; }

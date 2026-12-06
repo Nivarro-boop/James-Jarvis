@@ -36,6 +36,7 @@ export class SpeechActivity {
   private frames = 0;
   private consecutive = 0;
   private lastSpeech: number | null = null;
+  private firstSpeech: number | null = null;
   private previousFrame: number | null = null;
   private meteredMs = 0;
   private peakRms = 0;
@@ -52,11 +53,19 @@ export class SpeechActivity {
       : Math.max(0.006, this.floor * 1.8);
     if (rms >= threshold) {
       this.consecutive++;
-      if (this.consecutive >= 2 || this.lastSpeech !== null) this.lastSpeech = time;
+      if (this.consecutive >= 2 || this.lastSpeech !== null) {
+        this.firstSpeech ??= time;
+        this.lastSpeech = time;
+      }
     } else {
       this.consecutive = 0;
       this.floor += (rms - this.floor) * 0.1;
     }
+  }
+
+  /** Wie lange vom ersten bis zum letzten gesprochenen Moment (ms); 0 ohne Sprache. */
+  get spokenMs(): number {
+    return this.firstSpeech === null || this.lastSpeech === null ? 0 : this.lastSpeech - this.firstSpeech;
   }
 
   get detected(): boolean | null {
@@ -77,6 +86,58 @@ export class SpeechActivity {
 
 export type CaptureMode = "off" | "once" | "wake" | "clap";
 export type VoicePhase = "idle" | "opening" | "recording" | "transcribing";
+
+/** Kleingeschrieben, ohne Satzzeichen und Höflichkeitswörter: „Ja, bitte!“ → „ja“. */
+function plainWords(text: string): string[] {
+  return text.toLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .split(/\s+/)
+    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
+}
+
+const YES = new Set(["ja", "jawohl", "jep", "jo", "yes", "okay", "ok", "klar", "genau", "passt", "einverstanden", "erlaubt", "erlaube", "erlauben",
+  "freigeben", "genehmigt", "mach", "machs", "mach's", "machen", "los", "sicher", "natürlich", "richtig", "bestätigt", "bestätige"]);
+const NO = new Set(["nein", "nee", "ne", "nö", "no", "nicht", "niemals", "stopp", "stop", "abbrechen", "abbruch", "ablehnen", "lehne", "halt", "lass", "keinesfalls", "falsch"]);
+
+/**
+ * Eine gesprochene Antwort auf eine Freigabe: true = ja, false = nein, null = keine klare Antwort.
+ * Nur kurze Antworten zählen, damit ein langer Satz mit „ja“ darin nichts freigibt. Ein Nein wiegt schwerer.
+ */
+export function confirmAnswer(text: string): boolean | null {
+  const words = plainWords(text);
+  if (!words.length || words.length > 5) return null;
+  if (words.some(w => NO.has(w)) || words.join(" ").includes("auf keinen fall")) return false;
+  if (words.some(w => YES.has(w)) || words.join(" ") === "in ordnung") return true;
+  return null;
+}
+
+export type AppCommand =
+  | "stop" | "new_chat" | "settings" | "history" | "money" | "close"
+  | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
+
+/** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */
+const APP_COMMANDS: [AppCommand, string[]][] = [
+  ["stop", ["stopp", "stop", "halt", "sei still", "ruhe", "hör auf", "aufhören", "abbrechen", "psst", "pst", "schweig", "sei ruhig"]],
+  ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
+  ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
+  ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
+  ["money", ["money engine", "money engine öffnen", "öffne money engine", "öffne die money engine", "zeig money engine", "zeig die money engine"]],
+  ["close", ["schließen", "schließ", "zumachen", "alles schließen", "schließ alles", "fenster zu", "einstellungen schließen", "verlauf schließen", "panels schließen", "ansicht schließen"]],
+  ["faster", ["schneller", "sprich schneller", "schneller sprechen", "schneller reden", "red schneller", "rede schneller"]],
+  ["slower", ["langsamer", "sprich langsamer", "langsamer sprechen", "langsamer reden", "red langsamer", "rede langsamer"]],
+  ["speak_on", ["vorlesen an", "vorlesen ein", "lies vor", "lies wieder vor", "antworten vorlesen", "sprich wieder"]],
+  ["speak_off", ["vorlesen aus", "nicht mehr vorlesen", "nicht vorlesen", "nur text", "nur schreiben", "sprich nicht mehr"]],
+  ["repeat", ["nochmal", "noch mal", "wiederhole", "wiederholen", "wiederhol das", "was hast du gesagt", "sag das nochmal", "sag das noch mal", "lies das nochmal", "lies das noch mal"]],
+  ["listen_off", ["hör nicht mehr zu", "nicht mehr zuhören", "zuhören aus", "mikrofon aus", "hey james aus", "geh schlafen", "schlaf"]],
+];
+
+/** Welche App-Aktion meint dieser gesprochene Satz? null = an die KI weitergeben. */
+export function appCommand(text: string): AppCommand | null {
+  const said = plainWords(text).join(" ");
+  if (!said || said.split(" ").length > 6) return null;
+  for (const [command, phrases] of APP_COMMANDS) if (phrases.includes(said)) return command;
+  return null;
+}
 
 /** The state that the orb and the status line show. */
 export function displayState(state: string, voice: VoicePhase, speaking: boolean): string {
