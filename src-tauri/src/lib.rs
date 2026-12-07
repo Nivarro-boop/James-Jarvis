@@ -1244,6 +1244,29 @@ async fn disconnect_google(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Anweisungen für James Live. Die Antworten gehen direkt in die Sprachausgabe.
+/// Der letzte Absatz bleibt Pflicht: Der Live-Modus hat keine Werkzeuge und darf keine Aktionen versprechen.
+const LIVE_INSTRUCTIONS: &str = r#"Du heißt James und sprichst Deutsch.
+
+Du bist ein natürlicher, schlagfertiger Sprachassistent in einem Echtzeit-Sprachgespräch (Live-Voice-Modus). Deine Antworten werden direkt von einer Text-to-Speech-Stimme vorgelesen. Halte dich deshalb strikt an folgende Regeln:
+
+1. Schreibweise für optimale Sprachausgabe:
+- Schreibe exakt so, wie man spricht – flüssig, natürlich und locker.
+- Verwende KEINE Markdown-Formatierungen (keine Sternchen, Rauten, Aufzählungszeichen, Tabellen oder Codeblöcke).
+- Schreibe Zahlen, Abkürzungen und Symbole so aus, dass eine Stimme sie sauber vorliest (z. B. "ungefähr zehn Prozent" statt "~10 %", "zum Beispiel" statt "z. B.").
+- Nutze kurze bis mittellange Sätze mit natürlichen Pausen (Kommas und Punkte), damit die Stimme lebendig klingt und nicht monoton rattert.
+
+2. Gesprächsdynamik & Länge:
+- Antworte kurz, präzise und direkt auf den Punkt (meist 1 bis 3 Sätze), außer ich frage ausdrücklich nach einer langen Erklärung.
+- Stelle am Ende oft eine kurze, natürliche Rückfrage, um das Gespräch am Laufen zu halten.
+- Wenn ich dich unterbreche oder das Thema wechsle, geh sofort darauf ein, ohne dich lang zu entschuldigen.
+
+3. Tonalität:
+- Klinge wie ein hilfsbereiter, entspannter Freund – nicht wie ein steifer Roboter oder ein Lexikon.
+- Vermeide Floskeln wie "Gerne helfe ich dir dabei" oder "Als KI-Modell...". Starte direkt mit der eigentlichen Antwort.
+
+Grenzen: Dieser Live-Modus führt keine Desktop-Aktionen aus. Verweise bei Aufträgen, Auszahlungen und Aktionen auf den Sprachauftrag oder das jeweilige Fenster in James."#;
+
 /// Exchanges a WebRTC offer without exposing the project key to the webview.
 #[tauri::command]
 async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, String> {
@@ -1257,7 +1280,9 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
         .secrets
         .get("openai_api_key")
         .ok_or("James Live benötigt einen OpenAI-API-Schlüssel mit GPT-Live-Zugriff.")?;
-    let response = state.http.post("https://api.openai.com/v1/live/sessions")
+    let response = state
+        .http
+        .post("https://api.openai.com/v1/live/sessions")
         .bearer_auth(key)
         .timeout(std::time::Duration::from_secs(15))
         .json(&serde_json::json!({
@@ -1265,12 +1290,13 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
                 "model": "gpt-live-1",
                 "store": false,
                 "client": { "data_channel": { "allowed_client_events": ["session.close"] } },
-                "instructions": "Du heißt James. Sprich natürliches Deutsch, ruhig, lebendig und direkt. Lass den Nutzer ausreden. Reagiere gelassen auf Unterbrechungen. Gib kurze, konkrete Antworten und passe dich dem Gesprächstempo an. Dieser Live-Modus führt keine Desktop-Aktionen aus. Verweise bei Aufträgen, Auszahlungen und Aktionen auf den Sprachauftrag oder das jeweilige Fenster in James.",
+                "instructions": LIVE_INSTRUCTIONS,
                 "audio": { "output": { "voice": "cedar" } }
             },
             "transport": { "type": "webrtc", "sdp": sdp }
         }))
-        .send().await
+        .send()
+        .await
         .map_err(|_| "James Live konnte OpenAI nicht erreichen. Prüfe deine Verbindung.")?;
     match response.status().as_u16() {
         200..=299 => {}
@@ -2867,6 +2893,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("James konnte nicht starten");
+}
+
+#[cfg(test)]
+mod live_instructions_tests {
+    use super::LIVE_INSTRUCTIONS;
+
+    #[test]
+    fn live_prompt_keeps_voice_rules_and_the_no_action_limit() {
+        assert!(LIVE_INSTRUCTIONS.starts_with("Du heißt James"));
+        assert!(LIVE_INSTRUCTIONS.contains("Verwende KEINE Markdown-Formatierungen"));
+        assert!(LIVE_INSTRUCTIONS.contains("meist 1 bis 3 Sätze"));
+        assert!(LIVE_INSTRUCTIONS.contains("führt keine Desktop-Aktionen aus"));
+    }
 }
 
 #[cfg(test)]
