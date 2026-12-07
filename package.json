@@ -13,8 +13,7 @@
   },
   "dependencies": {
     "@diffusionstudio/piper-wasm": "^1.0.0",
-    "@fontsource-variable/dm-sans": "^5.3.0",
-    "@fontsource/instrument-serif": "^5.3.0",
+    "@fontsource-variable/geist": "^5.3.1",
     "@huggingface/transformers": "^4.3.2",
     "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@tauri-apps/api": "^2.12.4",

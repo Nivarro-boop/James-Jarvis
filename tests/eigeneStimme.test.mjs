@@ -54,11 +54,37 @@ test("own voice text matches the model's format and is cut into short chunks", a
   const long = "Eins, " + "wort ".repeat(60) + "ende. Zwei! Drei?";
   const chunks = speechChunks(long, 120);
   assert.ok(chunks.every(c => c.length <= 120));
-  assert.deepEqual(chunks.slice(-2), ["Zwei!", "Drei?"]);
+  assert.ok(chunks.at(-1).endsWith("ende. Zwei! Drei?"));
   assert.equal(chunks.join(" ").replace(/\s+/g, " "), long.replace(/\s+/g, " "));
+  // Kurze Sätze werden gemeinsam gesprochen, nach einer Frage beginnt ein neuer Abschnitt.
+  assert.deepEqual(speechChunks("Alles klar. Ich mache das. Soll ich? Gut."), ["Alles klar. Ich mache das. Soll ich?", "Gut."]);
+  assert.deepEqual(speechChunks("Hallo. Hallo. Hallo.", 12), ["Hallo.", "Hallo.", "Hallo."]);
+  const { seededNoise } = await import("../src/jamesModel.ts");
+  assert.deepEqual([...seededNoise(6)], [...seededNoise(6)]);
+  const many = seededNoise(20000);
+  const mean = many.reduce((a, b) => a + b, 0) / many.length;
+  const sd = Math.sqrt(many.reduce((a, b) => a + (b - mean) ** 2, 0) / many.length);
+  assert.ok(Math.abs(mean) < 0.05 && Math.abs(sd - 1) < 0.05);
   const style = (a, b) => ({ style_ttl: { dims: [1, 1, 2], data: [[[a, a]]] }, style_dp: { dims: [1, 1, 1], data: [[[b]]] } });
   const mixed = mixProfile([{ style: style(1, 10), weight: 3 }, { style: style(3, 20), weight: 1 }]);
   assert.deepEqual([...mixed.ttl], [1.5, 1.5]);
   assert.deepEqual([...mixed.dp], [12.5]);
   assert.deepEqual(mixed.ttlDims, [1, 1, 2]);
+});
+
+test("own voice splits long uninterrupted words without partial Unicode characters", async () => {
+  const { speechChunks } = await import("../src/jamesModel.ts");
+  const longWord = "Donaudampfschifffahrtsgesellschaft".repeat(7);
+  const chunks = speechChunks(longWord);
+  assert.deepEqual(chunks, [longWord.slice(0, 180), longWord.slice(180)]);
+  const unicode = "a".repeat(179) + "𐍈b";
+  assert.deepEqual(speechChunks(unicode), [unicode.slice(0, 179), "𐍈b"]);
+});
+
+test("own voice keeps German closing quotations and pauses after quoted questions", async () => {
+  const { speechChunks } = await import("../src/jamesModel.ts");
+  const { pauseAfter } = await import("../src/kokoroText.ts");
+  const question = "Sie fragt: „Geht das?“";
+  assert.deepEqual(speechChunks(`${question} Danach geht sie.`), [question, "Danach geht sie."]);
+  assert.equal(pauseAfter(question), 0.36);
 });

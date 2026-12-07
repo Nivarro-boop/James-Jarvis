@@ -21,6 +21,8 @@ npm run tauri dev
 
 Die Python-Tests prüfen den Start des Stimmservers und seine HTTP-Schnittstelle mit einem simulierten Modell. Sie laufen ohne GPU und ohne Modelldownload.
 
+Mit `/` im Eingabefeld öffnet sich die Befehlsliste. `/new` startet ein Gespräch, `/stop` hält die Antwort oder Sprachausgabe an, `/status` öffnet Verbrauch und Kosten und `/model` die Modellauswahl. Auf dem Desktop führt `/jobs` zu Aufträgen und Freigaben. Die Befehle laufen lokal.
+
 ### Handprüfungen
 
 `cargo test` in `src-tauri` prüft Kern, Werkzeuge, Datenbank, Money Engine, Autopilot, Gumroad und den Verbrauchszähler ohne Netz. Mit echter KI prüfst du das Zusammenspiel in der laufenden App (`npm run tauri dev`): eine Frage an Ollama oder LM Studio erhöht unter Einstellungen → Verbrauch die Zahlen, „Money Engine starten“ läuft einen Zyklus.

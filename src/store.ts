@@ -94,7 +94,7 @@ async function saveVoiceSetting(change: Record<string, unknown>) {
   } catch (e) { useStore.setState({ error: `Einstellung nicht gespeichert: ${String(e)}` }); }
 }
 
-/** Führt einen gesprochenen App-Befehl aus, ohne die KI zu fragen. */
+/** Führt einen App-Befehl lokal aus. */
 export function runAppCommand(command: AppCommand): void {
   const store = useStore.getState();
   switch (command) {

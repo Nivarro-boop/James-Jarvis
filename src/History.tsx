@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getBackend, type ConversationInfo } from "./backend";
 import { useStore } from "./store";
+import { useWorkspaceDialog } from "./workspaceDialog";
 import "./history.css";
 
 function shown(stamp: string): string {
@@ -9,7 +10,7 @@ function shown(stamp: string): string {
 }
 
 export function History({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useWorkspaceDialog();
   const search = useRef<HTMLInputElement>(null);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
@@ -22,16 +23,6 @@ export function History({ onClose }: { onClose: () => void }) {
   const openConversation = useStore((s) => s.openConversation);
   const saving = useStore((s) => s.settings.save_history !== false);
   const answering = useStore((s) => s.submitting || s.state === "thinking");
-
-  useEffect(() => {
-    const element = dialog.current;
-    const previous = document.activeElement;
-    element?.showModal();
-    return () => {
-      element?.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -119,7 +110,7 @@ export function History({ onClose }: { onClose: () => void }) {
       </>}
 
       <div className="history-browser" hidden={!!pending}>
-        {!saving && <p className="settings-intro">Das Speichern ist ausgeschaltet. Du kannst es unter Einstellungen → Sicherheit aktivieren.</p>}
+        {!saving && <p className="settings-intro">Aktiviere das Speichern unter Einstellungen → Erweitert → Datenschutz und Gedächtnis.</p>}
         <input
           ref={search}
           type="search"
@@ -128,9 +119,14 @@ export function History({ onClose }: { onClose: () => void }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
               e.preventDefault();
-              dismiss();
+              if (query) setQuery("");
+              else dismiss();
+            } else if (e.key === "Enter" && !e.repeat && query.trim() && matches.length === 1 && !working && !answering) {
+              e.preventDefault();
+              void open(matches[0].id);
             }
           }}
         />
@@ -139,7 +135,7 @@ export function History({ onClose }: { onClose: () => void }) {
           {list === null ? (error ? "" : "Verlauf wird geladen …")
             : list.length === 0 ? "Noch keine gespeicherten Gespräche."
             : matches.length === 0 ? "Kein passendes Gespräch gefunden."
-            : query.trim() ? `${matches.length} von ${list.length} gefunden`
+            : query.trim() ? `${matches.length} von ${list.length} gefunden${matches.length === 1 && !answering && !working ? " · Mit Enter öffnen" : ""}`
             : `${list.length} ${list.length === 1 ? "Gespräch" : "Gespräche"}`}
         </p>
         {matches.length > 0 && <ul className="history-list" aria-label="Gespräche">

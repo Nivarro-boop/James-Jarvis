@@ -1,4 +1,4 @@
-import { History, Plus, Settings2, Wallet } from "lucide-react";
+import { Plus, Settings2 } from "lucide-react";
 import { getBackend } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
@@ -7,7 +7,7 @@ export function BrandMark() {
   return <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>;
 }
 
-/** Öffnet die Money Engine mit ihrem aktuellen Stand (Seitenleiste und Sprachbefehl). */
+/** Öffnet die Money Engine mit ihrem aktuellen Stand (Menü „Mehr“ und Sprachbefehl). */
 export function openMoneyEngine(): void {
   void getBackend()
     .then(b => b.moneyEngine({ action: "status" }))
@@ -17,13 +17,11 @@ export function openMoneyEngine(): void {
 
 type Props = {
   live: boolean;
-  historyOpen: boolean;
-  onHistory: () => void;
   onSettings: (section: SettingsSection) => void;
 };
 
-/** Schmale Leiste: neues Gespräch, Verlauf, Einstellungen. Alles Weitere erreicht man im Gespräch oder in den Einstellungen. */
-export function Navigation({ live, historyOpen, onHistory, onSettings }: Props) {
+/** Schmale Leiste: nur neues Gespräch und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
+export function Navigation({ live, onSettings }: Props) {
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
   const busy = useStore(s => s.submitting || s.state === "thinking");
   const blocked = !ready || busy || live;
@@ -32,9 +30,6 @@ export function Navigation({ live, historyOpen, onHistory, onSettings }: Props) 
     <nav className="navigation" aria-label="Hauptnavigation">
       <button className="new-chat" type="button" title="Neues Gespräch (Strg+N)" aria-label="Neues Gespräch" disabled={blocked}
         onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus /></button>
-      <button type="button" disabled={!ready} aria-current={historyOpen ? "page" : undefined} title="Verlauf (Strg+H)" aria-label="Verlauf" onClick={onHistory}>
-        <History /></button>
-      <button type="button" disabled={!ready} title="Money Engine" aria-label="Money Engine" onClick={openMoneyEngine}><Wallet /></button>
     </nav>
     <div className="navigation sidebar-bottom">
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>

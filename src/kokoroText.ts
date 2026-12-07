@@ -45,7 +45,7 @@ export function phonemeChunks(phonemes: string, max = MAX_PHONEMES): string[] {
 
 /** Pause nach einem gesprochenen Abschnitt, je nach Satzzeichen an seinem Ende (Sekunden). */
 export function pauseAfter(chunk: string): number {
-  const end = chunk.trimEnd().replace(/[”"'»«)\]]+$/, "").slice(-1);
+  const end = chunk.trimEnd().replace(/["'“”’»«)\]}]+$/, "").slice(-1);
   if (end === "?") return 0.36;
   if (end === "…") return 0.42;
   if (end === "." || end === "!") return 0.32;

@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 
 type Palette = { light: string; mid: string; shade: string; rim: string };
-const idle = { light: "#ffdfae", mid: "#dfa56e", shade: "#78604d", rim: "#86b5aa" };
+const idle = { light: "#e4dcff", mid: "#8b6cff", shade: "#3b2a8a", rim: "#2fd3e0" };
 const colors: Record<string, Palette> = {
-  idle, hearing: { light: "#ddfff6", mid: "#7be1c8", shade: "#48877d", rim: "#eabc80" },
-  thinking: { light: "#ffe5c2", mid: "#e4a17c", shade: "#8c6358", rim: "#cab7ee" },
-  speaking: { light: "#fcf4c7", mid: "#d5c08d", shade: "#78765a", rim: "#81e1cf" },
+  idle, hearing: { light: "#d8fffb", mid: "#2fd3e0", shade: "#145e6e", rim: "#a99bff" },
+  thinking: { light: "#ffd9fb", mid: "#d16cff", shade: "#5a2380", rim: "#7cc4ff" },
+  speaking: { light: "#dcecff", mid: "#5b9cff", shade: "#23408a", rim: "#2fd3e0" },
 };
 const tau = Math.PI * 2;
 // The same longitudes are projected along each contour.
@@ -57,8 +57,8 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
         ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, angle, start, end);
         ctx.strokeStyle = stroke; ctx.lineWidth = 0.006; ctx.stroke();
       };
-      orbit(1.52, 0.51, -0.39, 0, tau, "#c9a47b50");
-      orbit(1.33, 0.90, 0.66, 0, tau, "#7ba69e38");
+      orbit(1.52, 0.51, -0.39, 0, tau, "#a99bff50");
+      orbit(1.33, 0.90, 0.66, 0, tau, "#2fd3e038");
       const halo = ctx.createRadialGradient(0, 0, 0.92, 0, 0, 1.34);
       const glow = Math.round(0x26 + energy * 0x50).toString(16).padStart(2, "0");
       halo.addColorStop(0, palette.mid + glow); halo.addColorStop(1, palette.mid + "00");
@@ -67,11 +67,11 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
       ctx.beginPath(); ctx.arc(0, 0, 1, 0, tau); ctx.clip();
       const body = ctx.createRadialGradient(-0.50, -0.68, 0, 0.05, 0.04, 1.26);
       body.addColorStop(0, palette.mid); body.addColorStop(0.37, palette.shade);
-      body.addColorStop(0.68, "#353c3b"); body.addColorStop(0.87, "#223b3c"); body.addColorStop(1, "#0f2023");
+      body.addColorStop(0.68, "#1f1b3a"); body.addColorStop(0.87, "#13183a"); body.addColorStop(1, "#0a0b1c");
       ctx.fillStyle = body; ctx.fillRect(-1, -1, 2, 2);
       const wire = ctx.createLinearGradient(-0.75, -0.85, 0.65, 0.83);
-      wire.addColorStop(0, palette.light); wire.addColorStop(0.36, palette.mid); wire.addColorStop(0.64, "#c09272");
-      wire.addColorStop(0.83, palette.rim); wire.addColorStop(1, "#d0ded0");
+      wire.addColorStop(0, palette.light); wire.addColorStop(0.36, palette.mid); wire.addColorStop(0.64, "#7a62e6");
+      wire.addColorStop(0.83, palette.rim); wire.addColorStop(1, "#d6f7ff");
       ctx.strokeStyle = wire; ctx.lineWidth = 0.007;
       const tilt = -0.47 + Math.sin(phase * 0.4) * 0.045;
       const cos = Math.cos(tilt), sin = Math.sin(tilt);
@@ -99,7 +99,7 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
       ctx.stroke();
       ctx.restore();
       orbit(1, 1, 0, 0, tau, palette.light + "80");
-      orbit(1.52, 0.51, -0.39, 0.06, Math.PI - 0.03, "#e1c69c95");
+      orbit(1.52, 0.51, -0.39, 0.06, Math.PI - 0.03, "#c4b8ff95");
       ctx.restore();
     };
     const restart = () => {

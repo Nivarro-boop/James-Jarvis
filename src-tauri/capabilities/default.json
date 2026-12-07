@@ -62,6 +62,11 @@
     "allow-flashcards-grade",
     "allow-delete-skill",
     "allow-delete-routine",
+    "allow-list-jobs",
+    "allow-cancel-job",
+    "allow-check-job-actions",
+    "allow-resolve-job-action",
+    "allow-retry-job",
     "allow-window-toggle-maximize"
   ]
 }

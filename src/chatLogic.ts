@@ -45,6 +45,16 @@ export function sentTexts(messages: ChatMessage[]): string[] {
   return texts;
 }
 
+/** Beim Durchgehen früherer Fragen bleibt der aktuelle Entwurf erhalten. */
+export function movePromptHistory(
+  sent: readonly string[], cursor: { position: number; draft: string }, currentText: string, direction: -1 | 1,
+): { position: number; draft: string; text: string } | null {
+  const position = cursor.position + direction;
+  if (position < -1 || position >= sent.length) return null;
+  const draft = cursor.position === -1 ? currentText : cursor.draft;
+  return { position, draft, text: position === -1 ? draft : sent[position] };
+}
+
 /** Zahl mit deutschem Dezimalkomma; „2.500“ ist zweitausendfünfhundert. */
 const CALC_NUMBER = String.raw`\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?`;
 const CALC_TERM = String.raw`\(*\s*-?\s*(?:${CALC_NUMBER})(?:\s*\))*`;

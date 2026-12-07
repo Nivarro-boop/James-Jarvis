@@ -169,7 +169,7 @@ test("Kokoro voices get clean phonemes in short chunks and James is the default"
   assert.ok(wordChunks.every(c => c.length <= 13));
   assert.ok(phonemeChunks("x".repeat(30), 12).every(c => c.length <= 12));
   assert.equal(localVoice({}), "james");
-  assert.equal(localVoice({ tts_engine: "auto", voice_gender: "female" }), "jana");
+  assert.equal(localVoice({ tts_engine: "auto", voice_gender: "female" }), "james");
   assert.equal(localVoice({ tts_engine: "martin" }), "martin");
   assert.equal(localVoice({ tts_engine: "canora" }), "jonas");
   assert.equal(localVoice({ tts_engine: "canora", voice_gender: "female" }), "lena");

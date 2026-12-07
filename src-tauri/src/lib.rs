@@ -17,6 +17,7 @@ mod events;
 mod google;
 mod google_tts;
 mod gumroad;
+mod jobs;
 mod learning;
 mod local_llm;
 mod memory;
@@ -55,6 +56,77 @@ impl Drop for BusyReset {
     }
 }
 
+#[derive(Default)]
+struct ActiveChat(Mutex<Option<RunningChat>>);
+
+struct RunningChat {
+    job_id: Option<i64>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct ChatTurn {
+    active: Arc<ActiveChat>,
+    busy: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ActiveChat {
+    fn begin(self: &Arc<Self>, busy: Arc<AtomicBool>) -> Option<ChatTurn> {
+        let mut active = self.0.lock().unwrap();
+        if busy.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *active = Some(RunningChat {
+            job_id: None,
+            cancel: cancel.clone(),
+        });
+        Some(ChatTurn {
+            active: self.clone(),
+            busy,
+            cancel,
+        })
+    }
+
+    fn approvals(
+        &self,
+        pending: &PendingConfirmations,
+    ) -> (Option<i64>, Vec<confirmations::OpenConfirm>) {
+        let active = self.0.lock().unwrap();
+        let job_id = active.as_ref().and_then(|chat| chat.job_id);
+        (job_id, pending.list())
+    }
+
+    fn cancel(&self, job_id: Option<i64>, pending: &PendingConfirmations) -> bool {
+        let active = self.0.lock().unwrap();
+        let Some(chat) = active
+            .as_ref()
+            .filter(|chat| job_id.is_none() || chat.job_id == job_id)
+        else {
+            return false;
+        };
+        chat.cancel.store(true, Ordering::SeqCst);
+        pending.deny_all();
+        true
+    }
+}
+
+impl ChatTurn {
+    fn set_job_id(&self, job_id: Option<i64>) {
+        if let Some(chat) = self.active.0.lock().unwrap().as_mut() {
+            chat.job_id = job_id;
+        }
+    }
+}
+
+impl Drop for ChatTurn {
+    fn drop(&mut self) {
+        let mut active = self.active.0.lock().unwrap();
+        *active = None;
+        self.busy.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Gemeinsamer Zustand. Alles teilbare liegt in Arc, damit Hintergrund-Aufgaben es klonen können.
 struct AppState {
     settings: Arc<Mutex<Settings>>,
@@ -74,8 +146,7 @@ struct AppState {
     busy: Arc<AtomicBool>,
     /// Selbstprüfung nach Antworten (Fakten und Fähigkeiten lernen).
     learner: Arc<learning::Learner>,
-    /// Gesetzt, sobald der Nutzer die laufende Antwort stoppt.
-    cancel: Arc<AtomicBool>,
+    active_chat: Arc<ActiveChat>,
     /// Automatik: Die letzte Antwort kam aus der Cloud (kurze Rückfragen bleiben dort).
     last_cloud: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
@@ -642,6 +713,7 @@ impl AppState {
             },
         };
         let db = Db::open(&dir.join("jarvis.db"))?;
+        let _ = db.recover_interrupted_jobs(unix_now());
         let http = reqwest::Client::builder()
             .user_agent("James/0.1 (lokaler Assistent)")
             .timeout(std::time::Duration::from_secs(120))
@@ -663,7 +735,8 @@ impl AppState {
                         desktop::notify(&notify_app, title, text)
                     }),
                     changed: Arc::new(move |status: serde_json::Value| {
-                        emit(UiEvent::Autopilot { status })
+                        emit(UiEvent::Autopilot { status });
+                        emit(UiEvent::JobsChanged);
                     }),
                 },
             )
@@ -680,7 +753,8 @@ impl AppState {
                         desktop::notify(&notify_app, title, text)
                     }),
                     changed: Arc::new(move |status: serde_json::Value| {
-                        emit(UiEvent::MoneyEngine { status })
+                        emit(UiEvent::MoneyEngine { status });
+                        emit(UiEvent::JobsChanged);
                     }),
                 },
             )
@@ -712,7 +786,7 @@ impl AppState {
             turn: Arc::new(AtomicU64::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
             learner: Arc::new(learning::Learner::default()),
-            cancel: Arc::new(AtomicBool::new(false)),
+            active_chat: Arc::new(ActiveChat::default()),
             last_cloud: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
@@ -761,6 +835,10 @@ impl Confirmer for UiConfirmer {
                 &self.cancel,
             )
             .await
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
     }
 }
 
@@ -1491,16 +1569,23 @@ fn delete_memory(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn resolve_confirm(state: State<'_, AppState>, id: String, approved: bool) -> Result<(), String> {
-    state.pending.resolve(&id, approved)
+fn resolve_confirm(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    approved: bool,
+) -> Result<(), String> {
+    let res = state.pending.resolve(&id, approved);
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    res
 }
 
 /// Stoppt die laufende Antwort: Offene Freigaben gelten als abgelehnt, ein
 /// wartender Modellaufruf endet. Ein bereits laufendes Werkzeug läuft zu Ende.
 #[tauri::command]
-fn cancel_turn(state: State<'_, AppState>) {
-    state.cancel.store(true, Ordering::SeqCst);
-    state.pending.deny_all();
+fn cancel_turn(app: AppHandle, state: State<'_, AppState>) {
+    state.active_chat.cancel(None, &state.pending);
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
 }
 
 /// Autopilot aus der Oberfläche: start, stop, status, check oder config.
@@ -1632,6 +1717,138 @@ fn preview_send_route(
     )
 }
 
+struct DbJobRecorder {
+    db: Arc<Db>,
+    job_id: i64,
+    emit: Emitter,
+}
+
+impl agent::ActionRecorder for DbJobRecorder {
+    fn on_model_step(&self, label: &str) {
+        let _ = self
+            .db
+            .set_job_step_label(self.job_id, "running", label, unix_now());
+        (self.emit)(UiEvent::JobsChanged);
+    }
+
+    fn on_start(
+        &self,
+        call_id: &str,
+        tool: &str,
+        label: &str,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let ext_kind = jobs::external_kind_for(tool);
+        let ext_status = if ext_kind.is_empty() { "" } else { "unknown" };
+        let now = unix_now();
+        self.db.record_job_step(
+            self.job_id,
+            call_id,
+            tool,
+            label,
+            &args.to_string(),
+            "running",
+            ext_kind,
+            ext_status,
+            "",
+            "",
+            now,
+        )?;
+        let _ = self
+            .db
+            .set_job_step_label(self.job_id, "running", label, now);
+        (self.emit)(UiEvent::JobsChanged);
+        Ok(())
+    }
+
+    fn on_done(
+        &self,
+        call_id: &str,
+        tool: &str,
+        label: &str,
+        args: &serde_json::Value,
+        summary: &str,
+    ) {
+        let ext_kind = jobs::external_kind_for(tool);
+        let ext_status = if ext_kind.is_empty() { "" } else { "succeeded" };
+        let ext_ref: String = if ext_kind.is_empty() {
+            String::new()
+        } else {
+            summary.chars().take(240).collect()
+        };
+        let _ = self.db.record_job_step(
+            self.job_id,
+            call_id,
+            tool,
+            label,
+            &args.to_string(),
+            "done",
+            ext_kind,
+            ext_status,
+            &ext_ref,
+            &summary.chars().take(400).collect::<String>(),
+            unix_now(),
+        );
+        (self.emit)(UiEvent::JobsChanged);
+    }
+
+    fn on_error(
+        &self,
+        call_id: &str,
+        tool: &str,
+        label: &str,
+        args: &serde_json::Value,
+        error: &str,
+    ) {
+        let ext_kind = jobs::external_kind_for(tool);
+        let ext_status = if ext_kind.is_empty() { "" } else { "unknown" };
+        let _ = self.db.record_job_step(
+            self.job_id,
+            call_id,
+            tool,
+            label,
+            &args.to_string(),
+            "error",
+            ext_kind,
+            ext_status,
+            "",
+            &error.chars().take(500).collect::<String>(),
+            unix_now(),
+        );
+        (self.emit)(UiEvent::JobsChanged);
+    }
+
+    fn on_denied(
+        &self,
+        call_id: &str,
+        tool: &str,
+        label: &str,
+        args: &serde_json::Value,
+        reason: &str,
+    ) {
+        let ext_kind = jobs::external_kind_for(tool);
+        let ext_status = if ext_kind.is_empty() {
+            ""
+        } else {
+            "confirmed_not_done"
+        };
+        let _ = self.db.record_job_step(
+            self.job_id,
+            call_id,
+            tool,
+            label,
+            &args.to_string(),
+            "denied",
+            ext_kind,
+            ext_status,
+            "",
+            reason,
+            unix_now(),
+        );
+        (self.emit)(UiEvent::JobsChanged);
+    }
+}
+
 #[tauri::command]
 fn send_message(
     app: AppHandle,
@@ -1648,22 +1865,52 @@ fn send_message(
         security::validate_message(&trimmed).map_err(|e| e.to_string())?;
         trimmed
     };
+    let model_text = attachments::format_prompt_with_attachments(&user_text, &attachments);
+    let history_question = attachments::history_question_text(&user_text, &attachments);
+    let title = db::conversation_title(&user_text);
+    start_chat_turn(
+        &app,
+        &state,
+        title,
+        user_text.clone(),
+        user_text,
+        model_text,
+        history_question,
+        attachments,
+        None,
+        std::collections::HashSet::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_chat_turn(
+    app: &AppHandle,
+    state: &AppState,
+    job_title: String,
+    job_prompt: String,
+    display_text: String,
+    model_text: String,
+    history_question: String,
+    attachments: Vec<attachments::SendAttachment>,
+    retry_of: Option<i64>,
+    skip_actions: std::collections::HashSet<String>,
+) -> Result<(), String> {
     let attachment_bytes: usize = attachments.iter().map(|a| a.text.len()).sum();
     // Nur eine Runde gleichzeitig.
-    if state.busy.swap(true, Ordering::SeqCst) {
+    let Some(chat_turn) = state.active_chat.begin(state.busy.clone()) else {
         return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
-    }
+    };
 
     // Eine laufende Selbstprüfung macht Platz: Die Antwort an den Nutzer hat Vorrang.
     state.learner.cancel.store(true, Ordering::SeqCst);
-    let emit = emitter(&app);
+    let emit = emitter(app);
     let base = state.settings.lock().unwrap().clone();
     // Automatik: leichte Fragen lokal, schwere in die Cloud. Klappt die Cloud nicht, antwortet das lokale Modell.
     let mut route = router::Route::Local;
     let mut route_note = None;
     if let Some(cloud) = router::auto_cloud(&base) {
         let wanted = router::route_request(
-            &user_text,
+            &job_prompt,
             attachment_bytes,
             state.last_cloud.load(Ordering::SeqCst),
         );
@@ -1699,7 +1946,6 @@ fn send_message(
             emit(UiEvent::Error {
                 message: e.to_string(),
             });
-            state.busy.store(false, Ordering::SeqCst);
             return Err(e.to_string());
         }
     };
@@ -1711,12 +1957,10 @@ fn send_message(
     let history = state.history.clone();
     let conversation = state.conversation.clone();
     let turn_counter = state.turn.clone();
-    let busy = state.busy.clone();
     let pending = state.pending.clone();
     let secrets = state.secrets.clone();
     let services: Arc<dyn tools::Services> = state.services.clone();
-    let cancel = state.cancel.clone();
-    cancel.store(false, Ordering::SeqCst);
+    let cancel = chat_turn.cancel.clone();
     let provider = agent::Cancellable {
         inner: provider,
         cancel: cancel.clone(),
@@ -1728,14 +1972,43 @@ fn send_message(
     };
 
     let attachment_summaries = attachments::summaries_from(&attachments);
-    let model_text = attachments::format_prompt_with_attachments(&user_text, &attachments);
-    let history_question = attachments::history_question_text(&user_text, &attachments);
+    let job_id = if base.save_history {
+        let stored = serde_json::to_string(&attachments)
+            .map_err(anyhow::Error::from)
+            .and_then(|attachments_json| {
+                db.create_job(
+                    "chat",
+                    &job_title,
+                    &job_prompt,
+                    &attachments_json,
+                    "Anfrage gestartet",
+                    retry_of,
+                    unix_now(),
+                )
+            });
+        match stored {
+            Ok(id) => Some(id),
+            Err(error) => {
+                return Err(format!(
+                    "Der Auftrag konnte nicht gespeichert werden: {error}"
+                ));
+            }
+        }
+    } else {
+        if retry_of.is_some() {
+            return Err(
+                "Aktiviere das Speichern von Gesprächen, um den Auftrag zu wiederholen.".into(),
+            );
+        }
+        None
+    };
+    chat_turn.set_job_id(job_id);
+    emit(UiEvent::JobsChanged);
 
     tauri::async_runtime::spawn(async move {
-        let busy_reset = BusyReset(busy);
         let turn = turn_counter.fetch_add(1, Ordering::SeqCst) + 1;
         emit(UiEvent::UserText {
-            text: user_text.clone(),
+            text: display_text.clone(),
             source: "chat".into(),
             attachments: attachment_summaries,
         });
@@ -1760,7 +2033,7 @@ fn send_message(
         permissions.google_read &= google_connected;
         permissions.google_write &= google_connected;
         let ctx = tools::ToolCtx {
-            db,
+            db: db.clone(),
             http,
             city: settings.city.clone(),
             permissions,
@@ -1787,7 +2060,19 @@ fn send_message(
         let question = history_question;
         local.push(Msg::user(model_text));
 
-        let result = std::panic::AssertUnwindSafe(agent::run_turn(
+        let hooks = agent::TurnHooks {
+            skip_actions,
+            recorder: job_id.map(|id| {
+                Arc::new(DbJobRecorder {
+                    db: db.clone(),
+                    job_id: id,
+                    emit: emit.clone(),
+                }) as Arc<dyn agent::ActionRecorder>
+            }),
+            ..Default::default()
+        };
+
+        let result = std::panic::AssertUnwindSafe(agent::run_turn_with_hooks(
             &provider,
             registry.as_ref(),
             &ctx,
@@ -1796,6 +2081,7 @@ fn send_message(
             &system,
             &mut local,
             turn,
+            &hooks,
         ))
         .catch_unwind()
         .await
@@ -1838,6 +2124,16 @@ fn send_message(
             if attempted_tools {
                 message.push_str(" Bereits versuchte Aktionen sind in der Aktivität sichtbar. Bitte vor einem erneuten Versuch prüfen.");
             }
+            if let Some(id) = job_id {
+                let step_label = if cancelled {
+                    "Abgebrochen"
+                } else {
+                    "Fehlgeschlagen"
+                };
+                let _ = ctx
+                    .db
+                    .update_job_state(id, "failed", step_label, &message, unix_now());
+            }
             if cancelled {
                 emit(UiEvent::AssistantDone {
                     turn,
@@ -1847,14 +2143,191 @@ fn send_message(
                 emit(UiEvent::Speak { turn, text: "Ich konnte den Auftrag nicht abschließen. Die Fehlermeldung steht im Fenster.".into() });
                 emit(UiEvent::Error { message });
             }
+        } else if let Some(id) = job_id {
+            let has_uncertain = ctx
+                .db
+                .job_steps(id)
+                .unwrap_or_default()
+                .iter()
+                .any(|step| step.external_status == "unknown");
+            if has_uncertain {
+                let _ = ctx.db.update_job_state(
+                    id,
+                    "failed",
+                    "Aktion mit unklarem Status",
+                    "Mindestens eine gestartete Aktion hatte einen unklaren Status.",
+                    unix_now(),
+                );
+            } else {
+                let _ = ctx
+                    .db
+                    .update_job_state(id, "completed", "Abgeschlossen", "", unix_now());
+            }
         }
-        // Die nächste Frage erst freigeben, wenn auch das Speichern abgeschlossen ist.
-        drop(busy_reset);
+        emit(UiEvent::JobsChanged);
         emit(UiEvent::State {
             state: "idle".into(),
         });
+        drop(chat_turn);
     });
     Ok(())
+}
+
+fn current_job_views(state: &AppState) -> Result<Vec<jobs::JobView>, String> {
+    let web = state.settings.lock().unwrap().tool_permissions.web;
+    let research = state
+        .db
+        .research_command("status", None, unix_now(), web)
+        .map_err(|e| e.to_string())?;
+    let autopilot = state.services.autopilot.status();
+    let engine = state.services.engine.status();
+    let (active_job, confirms) = state.active_chat.approvals(&state.pending);
+    let save_history = state.settings.lock().unwrap().save_history;
+    jobs::build_job_views(
+        &state.db,
+        &confirms,
+        &research,
+        &autopilot,
+        &engine,
+        save_history,
+        active_job,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_jobs(state: State<'_, AppState>) -> Result<Vec<jobs::JobView>, String> {
+    current_job_views(&state)
+}
+
+#[tauri::command]
+fn cancel_job(app: AppHandle, state: State<'_, AppState>, job_id: i64) -> Result<(), String> {
+    match job_id {
+        jobs::RESEARCH_JOB_ID => {
+            let web = state.settings.lock().unwrap().tool_permissions.web;
+            state
+                .db
+                .research_command("stop", None, unix_now(), web)
+                .map_err(|e| e.to_string())?;
+        }
+        jobs::AUTOPILOT_JOB_ID => {
+            state.services.autopilot.stop();
+        }
+        jobs::ENGINE_JOB_ID => {
+            state.services.engine.cancel.store(true, Ordering::SeqCst);
+        }
+        id if id > 0 => {
+            if !state.active_chat.cancel(Some(id), &state.pending) {
+                return Err(
+                    "Dieser Auftrag läuft nicht mehr und kann nicht abgebrochen werden.".into(),
+                );
+            }
+        }
+        _ => return Err("Unbekannter Auftrag.".into()),
+    }
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_job_actions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: i64,
+) -> Result<Vec<jobs::JobView>, String> {
+    if job_id > 0 {
+        let permissions = state.settings.lock().unwrap().tool_permissions.clone();
+        jobs::verify_job_actions(
+            &state.db,
+            &state.http,
+            &state.secrets,
+            job_id,
+            &permissions,
+            unix_now(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    current_job_views(&state)
+}
+
+#[tauri::command]
+fn resolve_job_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: i64,
+    step_id: i64,
+    decision: String,
+) -> Result<Vec<jobs::JobView>, String> {
+    jobs::resolve_job_action(&state.db, job_id, step_id, &decision, unix_now())
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    current_job_views(&state)
+}
+
+#[tauri::command]
+async fn retry_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: i64,
+) -> Result<Vec<jobs::JobView>, String> {
+    match job_id {
+        jobs::RESEARCH_JOB_ID => {
+            let permissions = state.settings.lock().unwrap().tool_permissions.clone();
+            if !permissions.business {
+                return Err("Aktiviere Business in den Einstellungen.".into());
+            }
+            let status = state
+                .db
+                .research_command("status", None, unix_now(), permissions.web)
+                .map_err(|e| e.to_string())?;
+            let duration = match (status.started, status.deadline) {
+                (Some(s), Some(d)) if d > s => d - s,
+                _ => 3600,
+            };
+            state
+                .db
+                .research_command("start", Some(duration), unix_now(), permissions.web)
+                .map_err(|e| e.to_string())?;
+        }
+        jobs::ENGINE_JOB_ID => {
+            let services = state.services.clone();
+            services
+                .engine_command(&serde_json::json!({ "action": "run" }))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        id if id > 0 => {
+            if state.busy.load(Ordering::SeqCst) {
+                return Err("Bitte warte, bis der laufende Auftrag beendet ist.".into());
+            }
+            let plan = jobs::prepare_retry(&state.db, id).map_err(|e| e.to_string())?;
+            let attachments: Vec<attachments::SendAttachment> =
+                serde_json::from_str(&plan.original_job.attachments_json)
+                    .map_err(|e| e.to_string())?;
+            attachments::validate_send_attachments(&attachments).map_err(|e| e.to_string())?;
+            let model_text =
+                attachments::format_prompt_with_attachments(&plan.retry_prompt, &attachments);
+            let display_text = format!("Wiederholung: {}", plan.original_job.title);
+            let history_question = attachments::history_question_text(&display_text, &attachments);
+            start_chat_turn(
+                &app,
+                &state,
+                plan.original_job.title,
+                plan.original_job.prompt,
+                display_text,
+                model_text,
+                history_question,
+                attachments,
+                Some(id),
+                plan.skip_actions,
+            )?;
+        }
+        _ => return Err("Dieser Auftrag unterstützt keine Wiederholung.".into()),
+    }
+    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    current_job_views(&state)
 }
 
 #[tauri::command]
@@ -2384,6 +2857,11 @@ pub fn run() {
             flashcards_grade,
             delete_skill,
             delete_routine,
+            list_jobs,
+            cancel_job,
+            check_job_actions,
+            resolve_job_action,
+            retry_job,
             window_hide,
             window_close,
         ])
@@ -2411,5 +2889,33 @@ mod schedule_worker_tests {
         })
         .join();
         assert!(RunningSlot::claim(&set, 9).is_some());
+    }
+}
+
+#[cfg(test)]
+mod active_chat_tests {
+    use super::*;
+
+    #[test]
+    fn stale_job_cancellation_leaves_the_new_chat_running() {
+        let active = Arc::new(ActiveChat::default());
+        let busy = Arc::new(AtomicBool::new(false));
+        let pending = PendingConfirmations::default();
+        let first = active.begin(busy.clone()).unwrap();
+        first.set_job_id(Some(1));
+        assert!(active.begin(busy.clone()).is_none());
+        assert!(active.cancel(Some(1), &pending));
+        assert!(first.cancel.load(Ordering::SeqCst));
+        drop(first);
+
+        let next = active.begin(busy.clone()).unwrap();
+        assert!(!active.cancel(Some(1), &pending));
+        next.set_job_id(Some(2));
+        assert!(!active.cancel(Some(1), &pending));
+        assert!(!next.cancel.load(Ordering::SeqCst));
+        assert!(active.cancel(None, &pending));
+        assert!(next.cancel.load(Ordering::SeqCst));
+        drop(next);
+        assert!(!busy.load(Ordering::SeqCst));
     }
 }

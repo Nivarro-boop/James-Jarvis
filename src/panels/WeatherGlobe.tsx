@@ -12,11 +12,11 @@ export function WeatherGlobe({ city, lat, lon }: { city: string; lat: number; lo
   const path = geoPath(projection);
   return <figure className="weather-globe">
     <svg viewBox="0 0 300 230" role="img" aria-label={`Globus mit dem Wetterstandort ${city}`}>
-      <circle cx="150" cy="115" r="108" fill="#101f34" />
-      <path d={path(land) ?? ""} fill="#437373" />
-      <path d={path(grid) ?? ""} stroke="#86a8bd" opacity=".38" fill="none" strokeWidth=".6" />
+      <circle cx="150" cy="115" r="108" fill="#0f1330" />
+      <path d={path(land) ?? ""} fill="#4b44a8" />
+      <path d={path(grid) ?? ""} stroke="#7cc4ff" opacity=".38" fill="none" strokeWidth=".6" />
       <circle cx="150" cy="115" r="7" fill="none" stroke="#fff" />
-      <circle cx="150" cy="115" r="3" fill="#ffc484" />
+      <circle cx="150" cy="115" r="3" fill="#2fd3e0" />
     </svg>
     <figcaption>{city} · {Math.abs(lat).toFixed(2)}° {lat < 0 ? "S" : "N"} · {Math.abs(lon).toFixed(2)}° {lon < 0 ? "W" : "O"}</figcaption>
   </figure>;

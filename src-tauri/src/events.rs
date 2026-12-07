@@ -115,6 +115,8 @@ pub enum UiEvent {
         prompt: String,
         text: String,
     },
+    /// Aufträge / laufende Schritte / Freigaben haben sich geändert.
+    JobsChanged,
 }
 
 pub type Emitter = Arc<dyn Fn(UiEvent) + Send + Sync>;

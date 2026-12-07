@@ -10,8 +10,17 @@ use std::{
 };
 use tokio::{sync::oneshot, time::Instant};
 
+#[derive(Clone, Debug)]
+pub struct OpenConfirm {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+}
+
 struct Entry {
     expires: Instant,
+    title: String,
+    detail: String,
     sender: oneshot::Sender<bool>,
 }
 
@@ -73,10 +82,15 @@ impl PendingConfirmations {
         let id = uuid::Uuid::new_v4().to_string();
         let expires = Instant::now() + lifetime;
         let (sender, receiver) = oneshot::channel();
-        self.entries
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Entry { expires, sender });
+        self.entries.lock().unwrap().insert(
+            id.clone(),
+            Entry {
+                expires,
+                title: title.to_string(),
+                detail: detail.to_string(),
+                sender,
+            },
+        );
         let _cleanup = Cleanup {
             pending: self,
             id: id.clone(),
@@ -110,6 +124,21 @@ impl PendingConfirmations {
         for entry in entries {
             let _ = entry.sender.send(false);
         }
+    }
+
+    pub fn list(&self) -> Vec<OpenConfirm> {
+        let now = Instant::now();
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, e)| e.expires > now)
+            .map(|(id, e)| OpenConfirm {
+                id: id.clone(),
+                title: e.title.clone(),
+                detail: e.detail.clone(),
+            })
+            .collect()
     }
 
     pub fn resolve(&self, id: &str, approved: bool) -> Result<(), String> {

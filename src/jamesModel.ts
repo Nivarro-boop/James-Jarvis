@@ -3,6 +3,8 @@
 
 /** Längster Abschnitt je Modelldurchlauf (Zeichen). Kürzere Abschnitte klingen gleichmäßiger. */
 const MAX_CHUNK = 180;
+/** Kurze Sätze werden bis zu dieser Länge zu einem Abschnitt zusammengefasst. */
+const PACK_CHUNK = 140;
 
 export type StyleTensor = { dims: number[]; data: unknown };
 export type StyleJson = { style_ttl: StyleTensor; style_dp: StyleTensor };
@@ -63,18 +65,53 @@ export function textIds(text: string, indexer: number[]): number[] {
 }
 
 /** Teilt einen Text in Sätze und lange Sätze an Kommas, höchstens `max` Zeichen je Abschnitt. */
-export function speechChunks(text: string, max = MAX_CHUNK): string[] {
-  const sentences = text.match(/[^.!?…]+(?:[.!?…]+["')\]]*|$)/g)?.map(s => s.trim()).filter(Boolean) ?? [];
+export function speechChunks(text: string, max = MAX_CHUNK, pack = PACK_CHUNK): string[] {
+  if (!Number.isSafeInteger(max) || max < 2) throw new RangeError("Ein Sprachabschnitt braucht Platz für mindestens zwei UTF-16-Codeeinheiten.");
+  const packLimit = Math.min(max, pack);
+  const sentences = text.match(/[^.!?…]+(?:[.!?…]+["'“”’»«)\]}]*|$)/g)?.map(s => s.trim()).filter(Boolean) ?? [];
   const chunks: string[] = [];
+  // Kurze Sätze gemeinsam sprechen: Das Modell findet dann selbst eine durchgehende Satzmelodie.
+  // Nach einer Frage beginnt ein neuer Abschnitt, damit die Frage hörbar endet.
+  const add = (piece: string) => {
+    const last = chunks[chunks.length - 1];
+    if (last && !/\?[.!?…]*["'“”’»«)\]}]*$/.test(last) && last.length + piece.length + 1 <= packLimit) chunks[chunks.length - 1] = `${last} ${piece}`;
+    else chunks.push(piece);
+  };
   for (let sentence of sentences) {
     while (sentence.length > max) {
-      const head = sentence.slice(0, max);
+      const head = sentence.slice(0, max + 1);
       const pause = Math.max(head.lastIndexOf(", "), head.lastIndexOf("; "), head.lastIndexOf(": "));
-      const cut = pause > max / 3 ? pause + 1 : Math.max(head.lastIndexOf(" "), 1);
+      const word = head.lastIndexOf(" ");
+      let cut = pause > max / 3 ? pause + 1 : word > 0 ? word : max;
+      if (/[\uD800-\uDBFF]/.test(sentence[cut - 1]) && /[\uDC00-\uDFFF]/.test(sentence[cut])) cut--;
       chunks.push(sentence.slice(0, cut).trim());
       sentence = sentence.slice(cut).trim();
     }
-    if (sentence) chunks.push(sentence);
+    if (sentence) add(sentence);
   }
   return chunks;
+}
+
+/**
+ * Gleichbleibende Startwerte statt Zufall: Jeder Abschnitt beginnt mit demselben Rauschen.
+ * So klingt James von Satz zu Satz gleich und derselbe Text immer gleich (Pseudozufall mulberry32,
+ * normalverteilt per Box-Muller).
+ */
+export function seededNoise(length: number, seed = 0x4a414d45): Float32Array {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i += 2) {
+    const r = Math.sqrt(-2 * Math.log(Math.max(1e-4, next())));
+    const angle = 2 * Math.PI * next();
+    out[i] = r * Math.cos(angle);
+    if (i + 1 < length) out[i + 1] = r * Math.sin(angle);
+  }
+  return out;
 }

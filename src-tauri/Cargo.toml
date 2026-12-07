@@ -42,7 +42,6 @@ open = "5"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 quick-xml = "0.42"
-whisper-rs = { version = "0.14", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -72,11 +71,6 @@ windows = { version = "0.58", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
-
-[features]
-default = []
-# Lokale Spracherkennung (Whisper). Braucht CMake + LLVM zum Bauen.
-stt-local = ["dep:whisper-rs"]
 
 [profile.release]
 opt-level = 3

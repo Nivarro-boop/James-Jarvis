@@ -112,7 +112,7 @@ export function confirmAnswer(text: string): boolean | null {
 }
 
 export type AppCommand =
-  | "stop" | "new_chat" | "settings" | "history" | "money" | "close"
+  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "close"
   | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
 
 /** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */

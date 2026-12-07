@@ -26,9 +26,33 @@ export type UiEvent =
   | { type: "learned"; facts: string[]; skills: { name: string; created: boolean }[] }
   | { type: "routine"; id: number; prompt: string; text: string }
   | { type: "money_engine"; status: unknown }
+  | { type: "jobs_changed" }
   | { type: "settings_changed" };
 
 export type { ChatMessage } from "./chatLogic";
+
+export interface JobStep {
+  id: number;
+  label: string;
+  status: string;
+  external_status: string;
+  external_ref: string;
+  detail: string;
+  needs_clarification: boolean;
+}
+
+export interface Job {
+  id: number;
+  title: string;
+  status: string;
+  current_step: string;
+  last_error: string;
+  can_cancel: boolean;
+  can_retry: boolean;
+  uncertain_actions: number;
+  open_approvals: { id: string; kind: string; title: string }[];
+  steps: JobStep[];
+}
 
 export interface Activity {
   id: string;

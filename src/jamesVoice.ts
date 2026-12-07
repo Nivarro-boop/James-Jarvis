@@ -1,6 +1,6 @@
-// Eigene Stimme „James“ (und „Jana“): läuft komplett auf diesem PC.
+// Eigene Stimme „James“: läuft komplett auf diesem PC.
 // Grundlage ist das mehrsprachige Modell Supertonic 3 (Supertone, OpenRAIL-M-Lizenz). Eigen sind:
-// - das Stimmprofil: James und Jana sind Mischungen mehrerer Grundstimmen, keine Grundstimme selbst,
+// - das Stimmprofil: James ist eine Mischung mehrerer Grundstimmen, keine Grundstimme selbst,
 // - die deutsche Textaufbereitung (deutschText.ts): Zahlen, Abkürzungen, englische Wörter, Kürzel,
 // - die Satzpausen, die gleichmäßige Lautheit und der saubere Ein- und Ausklang (polishedWav).
 // Kein Text verlässt den PC; die Modelldateien werden einmal von Hugging Face geladen.
@@ -8,7 +8,7 @@
 import { hasGpu } from "./localStt";
 import { pauseAfter, polishedWav } from "./kokoroText";
 import { deutscheAussprache } from "./deutschText";
-import { mixProfile, modelText, speechChunks, textIds, type Profile, type StyleJson } from "./jamesModel";
+import { mixProfile, modelText, seededNoise, speechChunks, textIds, type Profile, type StyleJson } from "./jamesModel";
 
 const REPO = "Supertone/supertonic-3";
 /** Feste Modellversion: ein späterer Upload ändert die Stimme nicht unbemerkt. */
@@ -21,16 +21,15 @@ type Grundstimme = typeof GRUNDSTIMMEN[number];
 /**
  * Die eigenen Stimmen: Anteile der Grundstimmen am Stimmprofil (Summe 1).
  * Ausgewählt nach Messung (Tonhöhe, Spannweite, Verständlichkeit per Whisper):
- * James liegt warm in mittlerer Lage (um 120 Hz) mit lebendiger Satzmelodie, Jana um 190 Hz.
+ * James liegt warm in mittlerer Lage (um 120 Hz) mit lebendiger Satzmelodie.
  */
 export const EIGENE_STIMMEN = {
   james: { label: "James", mix: { M4: 0.45, M1: 0.35, M5: 0.2 } as Partial<Record<Grundstimme, number>> },
-  jana: { label: "Jana", mix: { F1: 0.5, F2: 0.5 } as Partial<Record<Grundstimme, number>> },
 };
 export type EigeneStimme = keyof typeof EIGENE_STIMMEN;
 
-/** Grundtempo: etwas ruhiger als das Modell von sich aus, wirkt im Deutschen natürlicher. */
-export const JAMES_SPEED = 1.0;
+/** Grundtempo des Modells (Empfehlung von Supertone). Das Sprechtempo der Einstellungen wirkt darauf. */
+export const JAMES_SPEED = 1.05;
 
 const fileUrl = (file: string) => `https://huggingface.co/${REPO}/resolve/${REVISION}/${file}`;
 const modelFile = (name: string) => `onnx/${name}.onnx`;
@@ -106,7 +105,7 @@ function load(onProgress?: (part: number) => void, voice: EigeneStimme = "james"
       ...MODELS.map(name => cachedFile(modelFile(name), report(name)).then(r => r.arrayBuffer())),
     ]);
     const ort = ((module as unknown as { default?: Ort }).default ?? module) as Ort;
-    const options = { executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"], graphOptimizationLevel: "all" as const };
+    const options = { executionProviders: gpu ? ["webgpu", "wasm"] : ["wasm"], graphOptimizationLevel: "all" as const, logSeverityLevel: 3 as const };
     // Nacheinander: WebGPU erlaubt nur eine Sitzungserstellung zur selben Zeit.
     const sessions: Session[] = [];
     for (const model of models as ArrayBuffer[]) sessions.push(await ort.InferenceSession.create(new Uint8Array(model), options));
@@ -141,18 +140,6 @@ export async function jamesDownload(voice: EigeneStimme, onProgress?: (part: num
   await Promise.all([load(onProgress, voice), profile(voice)]);
 }
 
-/** Standardnormalverteiltes Rauschen (Box-Muller) als Startpunkt des Modells. */
-function noise(length: number): Float32Array {
-  const out = new Float32Array(length);
-  for (let i = 0; i < length; i += 2) {
-    const r = Math.sqrt(-2 * Math.log(Math.max(1e-4, Math.random())));
-    const angle = 2 * Math.PI * Math.random();
-    out[i] = r * Math.cos(angle);
-    if (i + 1 < length) out[i + 1] = r * Math.sin(angle);
-  }
-  return out;
-}
-
 async function speakChunk(m: Loaded, voice: Profile, text: string, speed: number): Promise<Float32Array> {
   const { ort } = m;
   const ids = textIds(modelText(text), m.indexer);
@@ -165,7 +152,7 @@ async function speakChunk(m: Loaded, voice: Profile, text: string, speed: number
   const seconds = Math.max(0.2, Number((duration.data as Float32Array)[0]) / speed);
   const { text_emb: textEmb } = await m.encoder.run({ text_ids: idTensor, style_ttl: styleTtl, text_mask: textMask });
   const frames = Math.max(1, Math.ceil(Math.floor(seconds * m.sampleRate) / m.chunkSize));
-  let latent = noise(m.latentDim * frames);
+  let latent = seededNoise(m.latentDim * frames);
   const latentMask = new ort.Tensor("float32", new Float32Array(frames).fill(1), [1, 1, frames]);
   const total = new ort.Tensor("float32", Float32Array.of(m.steps), [1]);
   for (let step = 0; step < m.steps; step++) {

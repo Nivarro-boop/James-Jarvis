@@ -193,6 +193,19 @@ pub fn writable_user_path(text: &str, home_dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn check_local_write_path(text: &str) -> Result<bool> {
+    let root = home()?;
+    let path = Path::new(text);
+    if !path.is_absolute()
+        || !matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        || !inside_or_equal(&lexical(path), &root)
+    {
+        bail!("Nur lokale Pfade im Benutzerordner können geprüft werden.");
+    }
+    Ok(writable_user_path(text, &root)?.try_exists()?)
+}
+
 /// Textformate, die sich per Doppelklick nicht selbst ausführen (keine .bat, .ps1, .js, .exe …).
 pub fn writable_extension(path: &Path) -> bool {
     const ALLOWED: [&str; 35] = [

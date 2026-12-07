@@ -76,6 +76,11 @@ fn main() {
             "flashcards_grade",
             "delete_skill",
             "delete_routine",
+            "list_jobs",
+            "cancel_job",
+            "check_job_actions",
+            "resolve_job_action",
+            "retry_job",
         ]),
     ))
     .expect("Tauri permissions could not be generated");

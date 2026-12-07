@@ -3,7 +3,7 @@
 
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
-import type { UiEvent } from "./types";
+import type { Job, UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type Grade, type StudyStats } from "./learnLogic";
 import { earningIntent, previewBudget, type PlanRequest, type PaidPlan, type ResearchAction, type ResearchStatus, moneyQuestion } from "./earnings";
@@ -37,6 +37,11 @@ interface Backend {
   previewSendRoute(text: string, attachmentBytes: number): Promise<RoutePreview>;
   send(text: string, attachments?: SendAttachment[]): Promise<void>;
   cancel(): Promise<void>;
+  listJobs(): Promise<Job[]>;
+  cancelJob(jobId: number): Promise<void>;
+  checkJobActions(jobId: number): Promise<Job[]>;
+  resolveJobAction(jobId: number, stepId: number, decision: "skip" | "retry"): Promise<Job[]>;
+  retryJob(jobId: number): Promise<Job[]>;
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
@@ -113,6 +118,11 @@ async function realBackend(): Promise<Backend> {
     previewSendRoute: (text, attachmentBytes) => invoke("preview_send_route", { text, attachmentBytes }),
     send: (text, attachments) => invoke("send_message", { text, attachments: attachments?.length ? attachments : null }),
     cancel: () => invoke("cancel_turn"),
+    listJobs: () => invoke("list_jobs"),
+    cancelJob: jobId => invoke("cancel_job", { jobId }),
+    checkJobActions: jobId => invoke("check_job_actions", { jobId }),
+    resolveJobAction: (jobId, stepId, decision) => invoke("resolve_job_action", { jobId, stepId, decision }),
+    retryJob: jobId => invoke("retry_job", { jobId }),
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     setSecret: (key, value) => invoke("set_secret", { key, value }),
@@ -781,6 +791,11 @@ function mockBackend(): Backend {
     checkConnector: async () => { throw new Error("Verbindungen lassen sich in der Desktop-App prüfen."); },
     checkApiKey: async () => { throw new Error("Die Schlüsselprüfung ist nur in der Desktop-App verfügbar."); },
     clearHistory: async () => { currentConversation = null; },
+    listJobs: async () => [],
+    cancelJob: async () => {},
+    checkJobActions: async () => [],
+    resolveJobAction: async () => [],
+    retryJob: async () => [],
     listConversations: async () => conversations.map(({ id, title, updated }) => ({ id, title, updated })),
     openConversation: async (id) => {
       const entry = conversations.find((c) => c.id === id);

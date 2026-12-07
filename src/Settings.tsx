@@ -11,9 +11,13 @@ import { loadLocalStt } from "./localStt";
 import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
+import { useWorkspaceDialog } from "./workspaceDialog";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
-export type SettingsSection = "general" | "voice" | "usage" | "connections" | "privacy" | "desktop";
+export type SettingsSection = "general" | "voice" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
+type Tab = "general" | "voice" | "advanced";
+/** Ältere Bereiche liegen jetzt in drei Reitern: Fenster und Start unter Allgemein, der Rest unter Erweitert. */
+const tabOf = (section: SettingsSection): Tab => section === "voice" ? "voice" : section === "general" || section === "desktop" ? "general" : "advanced";
 type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
@@ -32,7 +36,9 @@ const keyPages: Record<string, string> = {
   anthropic: "https://platform.claude.com/settings/keys",
   gemini: "https://aistudio.google.com/app/apikey",
 };
-const SECTIONS: [SettingsSection, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["usage", "Verbrauch"], ["connections", "Verbindungen"], ["privacy", "Datenschutz"], ["desktop", "Desktop"]];
+/** Diese Stimmen stehen oben in der Auswahl, alle anderen unter „Weitere Stimmen“. */
+const MAIN_VOICES = new Set<string>(["james", "google_male", "google_female", "openai", "system"]);
+const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["advanced", "Erweitert"]];
 /** Offizielle Download-Seiten der Programme für lokale KI. */
 const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
 /** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
@@ -181,12 +187,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
 }
 
 export function Settings({ initialSection = "general", settings, onSaved, onClose }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
+  const dialog = useWorkspaceDialog();
   const onboarding = !settings.setup_done;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   useEffect(() => {
@@ -201,7 +202,10 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const [draft, setDraft] = useState({ ...settings, ...(!settings.setup_done && ["", "auto", "martin", "piper_hd", "canora"].includes(settings.tts_engine ?? "") ? { tts_engine: "james" } : {}),
     ...(!settings.setup_done ? { mic_enabled: true, wake_word: true, transcription_model: "local" } : {}),
     tool_permissions: permissionsFrom(settings.tool_permissions), models: { ...defaults, ...settings.models } });
-  const [section, setSection] = useState<SettingsSection>(onboarding && initialSection !== "voice" ? "general" : initialSection);
+  const [section, setTab] = useState<Tab>(onboarding && initialSection !== "voice" ? "general" : tabOf(initialSection));
+  /** Aufgeklappte Gruppe unter „Erweitert“. */
+  const [focus, setFocus] = useState<SettingsSection>(initialSection);
+  const setSection = (target: SettingsSection) => { setTab(tabOf(target)); setFocus(target); };
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [connected, setConnected] = useState<Record<string, boolean>>(useStore.getState().secrets);
   // Lokale Modellserver: LM Studio und Ollama werden gemeinsam gesucht, ohne Port-Eingabe.
@@ -382,7 +386,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   };
   useEffect(() => stopTest, [section, draft.tts_engine, draft.voice_gender, draft.openai_voice, draft.google_voice, draft.system_voice, draft.speech_rate]);
   useEffect(() => {
-    if (section !== "privacy") return;
+    if (section !== "advanced") return;
     let current = true;
     void getBackend().then((b) => b.listMemory()).then((list) => { if (current) setMemory(list); }).catch((e) => { if (current) setError(String(e)); });
     return () => { current = false; };
@@ -504,7 +508,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <h2 id="settings-title">{onboarding ? "Willkommen bei James" : "Einstellungen"}</h2></div>
       {!onboarding && <button type="button" className="icon-btn" disabled={working} onClick={onClose} aria-label="Schließen"><X /></button>}
     </div>
-    {onboarding ? <p className="setup-intro">Wo soll James denken? Alles andere kannst du später in den Einstellungen ändern.</p> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
+    {onboarding ? <p className="setup-intro">Wie soll James denken? Den Rest richtet James selbst ein.</p> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
       {SECTIONS.map(([id, label]) => <button key={id} type="button" disabled={working} aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>)}
     </nav>}
     <div key={section} className="settings-scroll"><fieldset className="settings-content" disabled={working}>
@@ -540,7 +544,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           : localBusy ? <span className="local-scan"><span className="spinner" aria-hidden="true" />Suche KI auf diesem PC …</span>
           : selectedModelReady ? <span className="connection">Bereit · {draft.models[selected]}</span>
           : localMissing ? <div className="local-install">
-            <p>Dafür braucht James das kostenlose Programm Ollama. Installiere es und komm zurück, James macht dann den Rest.</p>
+            <p>Dafür braucht es das kostenlose Programm Ollama. Installieren, zurückkommen, fertig.</p>
             <div className="setting-actions">
               <button type="button" className="primary" disabled={working} onClick={() => openDownload("ollama")}>Ollama herunterladen ↗</button>
               <button type="button" className="link-btn" disabled={working} onClick={() => chooseSetup("mock")}>Erst nur ausprobieren</button>
@@ -595,13 +599,19 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         {!Object.keys(CLOUD_NAMES).some(id => connected[id]) && <p className="muted">Noch kein Cloud-Anbieter verbunden: Wähle oben unter KI-Anbieter zum Beispiel ChatGPT-Konto, melde dich an und stell danach wieder Ollama ein.</p>}
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
-      {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon)</label>}
+      {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon, „Hey James“)</label>}
+      {!onboarding && <details className="settings-group" open={focus === "desktop"}><summary>Fenster und Start</summary>
+        <label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label>
+        <label>Tastenkürzel zum Öffnen<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label>
+        <p className="muted">Leer lassen schaltet das Kürzel aus. Beim Schließen bleibt James im Infobereich.</p>
+      </details>}
     </>}
     {section === "voice" && <>
       <div className="setting-card"><h4>Vorlesen</h4>
         <label className="check"><input type="checkbox" checked={draft.speak !== false} onChange={e => update("speak", e.target.checked)} /> Antworten automatisch vorlesen</label>
         <label>Stimme<select value={choice} disabled={download !== null} onChange={e => chooseVoice(e.target.value)}>
-          {VOICE_CHOICES.map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+          {VOICE_CHOICES.filter(v => MAIN_VOICES.has(v.id)).map(v => <option key={v.id} value={v.id}>{v.label}</option>)}
+          <optgroup label="Weitere Stimmen">{VOICE_CHOICES.filter(v => !MAIN_VOICES.has(v.id)).map(v => <option key={v.id} value={v.id}>{v.label}</option>)}</optgroup>
         </select></label>
         {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen{draft.tts_engine === "james" ? " (rund 400 MB)" : ""}.</p>}
         {draft.tts_engine === "james" && <p className="muted">Eigene Stimme von James mit deutscher Aussprache, gebaut auf Supertonic 3 von Supertone (Lizenz <a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE" onClick={e => { e.preventDefault(); const url = e.currentTarget.href; void getBackend().then(b => b.openUrl(url)).catch(() => {}); }}>OpenRAIL-M</a>). Die Stimme ist computergeneriert; die Lizenz verbietet zum Beispiel Täuschung, das Nachahmen echter Personen und Belästigung.</p>}
@@ -679,16 +689,18 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         </>}
       </div>
     </>}
-    {section === "usage" && <UsageDetails draft={draft} update={update} />}
-    {section === "connections" && <Connections connected={connected} act={act} working={working} />}
-    {section === "privacy" && <><h3>Datenschutz</h3><p>Du entscheidest, welche Werkzeuge James verwenden darf. Gesperrte Bereiche blockiert der Rust-Kern. Uhr und Rechner bleiben verfügbar.</p>
+    {section === "advanced" && <>
+    <details className="settings-group" open={focus === "privacy"}><summary>Datenschutz und Gedächtnis</summary>
+      <p>Was James darf. Gesperrte Bereiche blockiert der Rust-Kern.</p>
       <div className="security-controls">{permissionGroups.map(group => <label className="permission-row" key={group.key}><input type="checkbox" checked={draft.tool_permissions[group.key]} onChange={e => update("tool_permissions", { ...draft.tool_permissions, [group.key]: e.target.checked })} /><span><strong>{group.label}</strong><small>{group.description}</small></span></label>)}</div>
-      <label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche lokal speichern (Verlauf, Strg+H)</label>
+      <label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche und Aufträge lokal speichern</label>
       <label className="check"><input type="checkbox" checked={draft.self_learning !== false} onChange={e => update("self_learning", e.target.checked)} /> Selbst dazulernen: Nach Aufgaben merkt sich James Fakten und gelungene Abläufe (Fähigkeiten). Ansehen mit „Was hast du gelernt?“</label>
       <div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß James dauerhaft über dich. Sag „Merk dir, dass …“, um etwas hinzuzufügen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div>
       <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
+    </details>
+    <details className="settings-group" open={focus === "connections"}><summary>Verbindungen zu anderen Apps</summary><Connections connected={connected} act={act} working={working} /></details>
+    <details className="settings-group" open={focus === "usage"}><summary>Verbrauch und Kosten</summary><UsageDetails draft={draft} update={update} /></details>
     </>}
-    {section === "desktop" && <><h3>Desktop</h3><p>Das Fenster bleibt beim Schließen im Infobereich. Dort kannst du James wieder öffnen oder beenden.</p><label>Globaler Hotkey<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label><p className="muted">Beispiel: Alt+J. Leer lassen deaktiviert den Hotkey.</p><label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label></>}
     </fieldset></div>
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
     <div className="settings-footer"><span className="muted">{onboarding && choiceOf(selected) !== "api" ? "" : "Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto."}</span><div className="setting-actions"><button className="primary" disabled={working || startBlocked} onClick={() => void save()}>{startLabel}</button></div></div>

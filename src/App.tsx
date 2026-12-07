@@ -1,17 +1,17 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
-import { conversationText, greeting, linkWarning, sentTexts } from "./chatLogic";
+import { conversationText, greeting, linkWarning, movePromptHistory, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
 import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
 import { LiveVoice } from "./LiveVoice";
 import { VoiceControl } from "./VoiceControl";
-import { Settings, type SettingsSection } from "./Settings";
+import type { SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { ReminderAlerts } from "./panels/Reminders";
-import { readAnswer, stopReading, useStore, warmLocalModel } from "./store";
+import { readAnswer, runAppCommand, stopReading, useStore, warmLocalModel } from "./store";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
@@ -19,8 +19,11 @@ import { Navigation, openMoneyEngine } from "./Navigation";
 import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
+import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
+const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
+const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -81,13 +84,22 @@ function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onA
     label={live ? "James Live" : VOICE_ACTION[action]} onClick={available ? onActivate : undefined} />;
 }
 
+/** Merkt sich im Fenster, dass James schon benutzt wurde (blendet Vorschläge aus). */
+const USED_KEY = "james-used";
+function hasUsedJames(): boolean {
+  try { return localStorage.getItem(USED_KEY) === "1"; }
+  catch { return false; }
+}
+
 const suggestions = [
   { label: "Wie wird das Wetter?", permission: "web" },
   { label: "Erinnere mich in 10 Minuten an den Tee", permission: "notes" },
   { label: "Was kannst du alles?", permission: "" },
 ];
 
-function Welcome({ onActivate, live, paused }: { onActivate: () => void; live: boolean; paused: boolean }) {
+function Welcome({ onActivate, live, paused, firstTime }: {
+  onActivate: () => void; live: boolean; paused: boolean; firstTime: boolean;
+}) {
   const settings = useStore(s => s.settings);
   const blocked = useStore(s => !s.ready || s.submitting || s.state === "thinking" || s.captureMode !== "off");
   const [now, setNow] = useState(() => new Date());
@@ -100,8 +112,8 @@ function Welcome({ onActivate, live, paused }: { onActivate: () => void; live: b
   return <div className="welcome">
     <div className="welcome-orb"><LiveOrb size={300} live={live} paused={paused} onActivate={onActivate} /></div>
     <h1 id="welcome-title">{live ? "James Live" : greeting(now.getHours(), settings.user_name)}</h1>
-    {!live && <p className="hero-hint">Tipp auf die Kugel und sprich – oder schreib unten.</p>}
-    {!live && <div className="suggestions" aria-label="Vorschläge">
+    {!live && firstTime && <p className="hero-hint">Tipp auf die Kugel und sprich – oder schreib unten.</p>}
+    {!live && firstTime && <div className="suggestions" aria-label="Vorschläge">
       {available.map(({ label }) => <button type="button" key={label} disabled={blocked} onClick={() => send(label)}>{label}</button>)}
     </div>}
   </div>;
@@ -300,15 +312,23 @@ function ImageText({ disabled }: { disabled: boolean }) {
 }
 
 /** Eine Leiste für alles: Mikro links, Textfeld in der Mitte, Senden und „Mehr“ rechts. */
-function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive: (active: boolean) => void; suspended: boolean; onSetup: () => void }) {
+function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
+  live: boolean; onLive: (active: boolean) => void; suspended: boolean;
+  onSetup: () => void; onHistory: () => void; onJobs: () => void;
+}) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const history = useRef<string[]>([]);
-  const position = useRef(-1);
+  const historyCursor = useRef({ position: -1, draft: "" });
+  const draftRevision = useRef(0);
+  const composing = useRef(false);
   const [menu, setMenu] = useState(false);
+  const [commandMenu, setCommandMenu] = useState<"auto" | "open" | "dismissed">("auto");
+  const [selectedCommand, setSelectedCommand] = useState(-1);
   const menuButton = useRef<HTMLButtonElement>(null);
   const optionsOpen = menu || live;
   const action = useStore(voiceAction);
+  const ready = useStore(s => s.ready && !!s.settings.setup_done);
   const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
   const mode = useStore(s => s.captureMode);
   const download = useStore(s => s.voiceDownload);
@@ -317,18 +337,32 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
   const version = useStore(s => s.conversationVersion);
   const attach = useAttachments();
   const picker = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
-  // Neues Gespräch: angehängte Dateien gehören zum alten.
-  useEffect(() => attach.clear(), [version]);
+  // Entwurf und Anhänge gehören zum geöffneten Gespräch.
+  useEffect(() => {
+    draftRevision.current += 1;
+    historyCursor.current = { position: -1, draft: "" };
+    setText("");
+    setCommandMenu("auto");
+    setSelectedCommand(-1);
+    attach.clear();
+  }, [version, attach.clear]);
   const stop = ["cancel", "silence", "finish", "endWake", "endClap"].includes(action);
   const waiting = ["wait", "opening", "transcribing"].includes(action);
   const recording = action === "finish";
-  // Strg+K springt ins Textfeld.
+  // Strg+K springt ins Textfeld; Dateien aus dem Hauptfenster landen im Anhangsfeld.
   useEffect(() => {
     const focus = () => field.current?.focus();
+    const attachFiles = (event: Event) => {
+      const files = (event as CustomEvent<File[]>).detail;
+      if (Array.isArray(files) && files.length > 0) attach.add(files);
+    };
     window.addEventListener("james:type", focus);
-    return () => window.removeEventListener("james:type", focus);
-  }, []);
+    window.addEventListener("james:attach-files", attachFiles);
+    return () => {
+      window.removeEventListener("james:type", focus);
+      window.removeEventListener("james:attach-files", attachFiles);
+    };
+  }, [attach.add]);
   // Höhe folgt dem Text, höchstens sechs Zeilen.
   useEffect(() => {
     const el = field.current;
@@ -336,35 +370,61 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
   }, [text]);
+  const query = commandQuery(text);
+  const commands = ready && !live && !suspended && !confirming &&
+    (commandMenu === "open" || (commandMenu === "auto" && query !== null))
+    ? matchingComposerCommands(query ?? "", isDesktop) : [];
+  const exactCommand = findComposerCommand(text);
+  const updateText = (next: string) => {
+    draftRevision.current += 1;
+    setText(next);
+  };
+  const executeCommand = (command: ComposerCommand) => {
+    if (!ready || suspended || confirming || (busy && command.action !== "stop")) return;
+    if (command.desktopOnly && !isDesktop) {
+      attach.setNotice("Die Auftragsübersicht ist in der Desktop-App verfügbar.");
+      return;
+    }
+    attach.setNotice("");
+    if (query !== null) updateText("");
+    setMenu(false);
+    setSelectedCommand(-1);
+    setCommandMenu(command.action === "help" ? "open" : "auto");
+    field.current?.focus();
+    if (command.action !== "help") runAppCommand(command.action);
+  };
   const submit = async () => {
+    if (composing.current) return;
+    const command = commands[selectedCommand] ?? exactCommand;
+    if (command) { executeCommand(command); return; }
+    if (query === "") { setCommandMenu("open"); return; }
     const value = text.trim();
     const files = attach.ready;
     if ((!value && files.length === 0) || busy || suspended || confirming) return;
     if (attach.reading) { attach.setNotice("Bitte warten, bis alle Dateien ausgelesen sind."); return; }
+    if (attach.failed) { attach.setNotice("Bitte fehlerhafte Anhänge vor dem Senden entfernen."); return; }
     const tooBig = attachmentTotalProblem(files);
     if (tooBig) { attach.setNotice(tooBig); return; }
+    const submittedDraft = draftRevision.current;
+    const submittedIds = new Set(attach.files.map(file => file.id));
     try {
       await useStore.getState().send(value, files);
       if (value) history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
-      position.current = -1;
-      setText("");
-      attach.clear();
+      if (draftRevision.current === submittedDraft) {
+        historyCursor.current = { position: -1, draft: "" };
+        updateText("");
+        setCommandMenu("auto");
+        setSelectedCommand(-1);
+      }
+      attach.consumeSent(submittedIds);
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
   const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
-  const hasFiles = (event: { dataTransfer: DataTransfer | null }) => !!event.dataTransfer?.types.includes("Files");
-  return <footer className={`voice-dock${dragging ? " dragging" : ""}`} aria-label="Eingabe"
-    onDragOver={event => { if (!canAttach || !hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setDragging(true); }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
-    onDrop={event => {
-      if (!hasFiles(event)) return;
+  return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
+    if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       event.preventDefault();
-      setDragging(false);
-      if (canAttach) attach.add(Array.from(event.dataTransfer.files));
-    }}
-    onKeyDown={event => {
-    if (event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
+      event.stopPropagation();
       setMenu(false);
       menuButton.current?.focus();
     }
@@ -373,7 +433,15 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
       <progress max={1} value={download} /></p>}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
-    {!live && <RouteNote text={text} ready={attach.ready} />}
+    {!live && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
+    {commands.length > 0 && <ul id="composer-commands" className="composer-commands" aria-label="App-Befehle">
+      {commands.map((command, index) => <li key={command.name}>
+        <button type="button" disabled={busy && command.action !== "stop"} aria-current={index === selectedCommand || undefined}
+          onClick={() => executeCommand(command)}>
+          <strong>/{command.name}</strong><span>{command.description}</span>
+        </button>
+      </li>)}
+    </ul>}
     <form className="composer-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
       {live ? <span className="live-indicator"><AudioLines />James Live</span>
         : <button type="button" className={`mic-button${recording ? " recording" : ""}${stop ? " stop" : ""}`} id="speak-button"
@@ -393,7 +461,16 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
         </button>
       </>}
       {!live && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
-        onChange={event => setText(event.target.value)} onFocus={warmLocalModel}
+        aria-controls={commands.length > 0 ? "composer-commands" : undefined}
+        onChange={event => {
+          historyCursor.current = { position: -1, draft: "" };
+          updateText(event.target.value);
+          setCommandMenu("auto");
+          setSelectedCommand(-1);
+        }}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={() => { composing.current = false; }}
+        onFocus={warmLocalModel}
         onPaste={event => {
           const pasted = Array.from(event.clipboardData.files);
           if (pasted.length === 0 || !canAttach) return;
@@ -401,19 +478,36 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
           attach.add(pasted);
         }}
         onKeyDown={event => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
-          else if (event.key === "Escape" && text) { event.preventDefault(); event.stopPropagation(); setText(""); }
-          else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !text.includes("\n")) {
-            const next = position.current + (event.key === "ArrowUp" ? 1 : -1);
-            if (next < -1 || next >= history.current.length) return;
+          if (composing.current || event.nativeEvent.isComposing) { event.stopPropagation(); return; }
+          const plainArrow = (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+            !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
+          if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); }
+          else if (event.key === "Escape" && commands.length > 0) {
+            event.preventDefault(); event.stopPropagation(); setCommandMenu("dismissed"); setSelectedCommand(-1);
+          }
+          else if (plainArrow && commands.length > 0) {
             event.preventDefault();
-            position.current = next;
-            setText(next === -1 ? "" : history.current[next]);
+            const direction = event.key === "ArrowDown" ? 1 : -1;
+            const available = commands.map((command, index) => (!busy || command.action === "stop") ? index : -1).filter(index => index >= 0);
+            const current = available.indexOf(selectedCommand);
+            const start = current < 0 && direction < 0 ? 0 : current;
+            if (available.length) setSelectedCommand(available[(start + direction + available.length) % available.length]);
+          }
+          else if (plainArrow && (historyCursor.current.position >= 0 || !text.includes("\n"))) {
+            const next = movePromptHistory(history.current, historyCursor.current, text, event.key === "ArrowUp" ? 1 : -1);
+            if (!next) return;
+            event.preventDefault();
+            historyCursor.current = next;
+            updateText(next.text);
+            setCommandMenu("auto");
+            setSelectedCommand(-1);
           }
         }} />}
-      {!live && (text.trim() || attach.ready.length > 0) && <button type="submit" className="send-button" disabled={busy || suspended || confirming} aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
+      {!live && (text.trim() || attach.ready.length > 0) && <button type="submit" className="send-button"
+        disabled={suspended || confirming || (busy && (commands[selectedCommand] ?? exactCommand)?.action !== "stop")}
+        aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
       <button ref={menuButton} type="button" className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
-        aria-label="Mehr Optionen" title="Mehr: Hey James, Bildtext, Spracheinstellungen" disabled={live} onClick={() => setMenu(open => !open)}>
+        aria-label="Mehr Optionen" title="Weitere Funktionen" disabled={live} onClick={() => setMenu(open => !open)}>
         <Ellipsis />
       </button>
     </form>
@@ -421,6 +515,10 @@ function VoiceDock({ live, onLive, suspended, onSetup }: { live: boolean; onLive
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
+        {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); field.current?.focus(); }}>Befehle</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); openMoneyEngine(); }}>Money Engine</button>}
         {!live && <button type="button" className="chip" onClick={onSetup}>Spracheinstellungen</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
       </div>
@@ -437,29 +535,30 @@ export function App() {
   const init = useStore((s) => s.init);
   const updateSettings = useStore((s) => s.updateSettings);
   const status = useDisplayState();
-  const [showSettings, setShowSettings] = useState<false | SettingsSection>(false);
-  const [showHistory, setShowHistory] = useState(false);
+  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | null>(null);
   const [live, setLive] = useState(false);
   const focused = useStore(s => s.panels.find(p => p.id === s.focusedPanel));
-  const suspended = !!showSettings || showHistory || !settings.setup_done;
+  const showSettings = overlay !== "history" && overlay !== "jobs" ? overlay : null;
+  const suspended = !!overlay || !settings.setup_done;
   // Im Verlauf hört James weiter zu, damit „schließen“ per Stimme geht.
   const listeningSuspended = !!showSettings || !settings.setup_done;
-  const openVoiceSettings = () => setShowSettings("voice");
+  const openVoiceSettings = () => setOverlay("voice");
   const activate = () => activateVoice(openVoiceSettings);
   const appRequest = useStore(s => s.appRequest);
 
   useEffect(() => { void init(); }, [init]);
 
-  // Sprachbefehle für das Fenster: „Einstellungen“, „Verlauf“, „Money Engine“, „schließen“.
+  // Ansichten aus Sprach- und Texteingabe laufen über dieselbe Navigation.
   useEffect(() => {
     if (!appRequest || !ready || !settings.setup_done) return;
     switch (appRequest.command) {
-      case "settings": setShowHistory(false); setShowSettings("general"); break;
-      case "history": setShowSettings(false); setShowHistory(true); break;
-      case "money": setShowHistory(false); openMoneyEngine(); break;
+      case "settings": setOverlay("general"); break;
+      case "history": setOverlay("history"); break;
+      case "jobs": if (isDesktop) setOverlay("jobs"); break;
+      case "usage": setOverlay("usage"); break;
+      case "money": setOverlay(null); openMoneyEngine(); break;
       case "close":
-        setShowSettings(false);
-        setShowHistory(false);
+        setOverlay(null);
         useStore.setState({ panels: [], focusedPanel: null });
         break;
     }
@@ -469,27 +568,52 @@ export function App() {
   // Strg+H Gespräche, Leertaste Aufnahme (außerhalb von Eingabefeldern).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"], dialog[open]')) return;
+      if (e.defaultPrevented || e.isComposing || overlay || document.querySelector('[role="dialog"], dialog[open]')) return;
       if (live && !e.ctrlKey) return;
       const store = useStore.getState();
       if (e.key === "Escape" && store.state === "thinking") { e.preventDefault(); void store.cancel(); }
       else if (e.key === "Escape" && isSpeaking()) { e.preventDefault(); stopReading(); }
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
-      else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setShowSettings("general"); }
-      else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setShowHistory(true); }
+      else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setOverlay("general"); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setOverlay("history"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); window.dispatchEvent(new Event("james:type")); }
-      else if (e.key === " " && !e.ctrlKey && !e.altKey && !e.metaKey && !(e.target as HTMLElement).closest('button, input, textarea, select, a, summary, [role=button], [contenteditable=true], [tabindex="0"]')) {
+      else if (e.key === " " && !e.ctrlKey && !e.altKey && !e.metaKey && e.target instanceof Element &&
+        !e.target.closest('button, input, textarea, select, a, summary, [role=button], [contenteditable=true], [tabindex="0"]')) {
         e.preventDefault();
         if (!e.repeat) activateVoice(openVoiceSettings);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [live]);
+  }, [live, overlay]);
 
   const hasMessages = useStore((s) => s.messages.length > 0);
+  const [usedJames, setUsedJames] = useState(hasUsedJames);
+  useEffect(() => {
+    if (!hasMessages) return;
+    setUsedJames(true);
+    try { localStorage.setItem(USED_KEY, "1"); } catch { /* Vorschläge bleiben für dieses Fenster ausgeblendet. */ }
+  }, [hasMessages]);
   const speaking = useStore((s) => s.speaking);
   const [copiedAll, setCopiedAll] = useState(false);
+  const [workspaceDragging, setWorkspaceDragging] = useState(false);
+  const canDropWorkspace = ready && !live && !suspended && !confirm;
+  useEffect(() => { if (!canDropWorkspace) setWorkspaceDragging(false); }, [canDropWorkspace]);
+  useEffect(() => {
+    const prevent = (e: DragEvent) => { if (e.dataTransfer?.types.includes("Files")) e.preventDefault(); };
+    const reset = () => setWorkspaceDragging(false);
+    const drop = (e: DragEvent) => { prevent(e); reset(); };
+    window.addEventListener("dragover", prevent);
+    window.addEventListener("drop", drop);
+    window.addEventListener("dragend", reset);
+    window.addEventListener("blur", reset);
+    return () => {
+      window.removeEventListener("dragover", prevent);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("dragend", reset);
+      window.removeEventListener("blur", reset);
+    };
+  }, []);
   const copyAll = () => {
     const clipboard = navigator.clipboard;
     if (!clipboard) { useStore.setState({ error: COPY_FAILED }); return; }
@@ -505,8 +629,28 @@ export function App() {
 
   return (
     <div className="app">
-      <Navigation live={live} historyOpen={showHistory} onHistory={() => setShowHistory(true)} onSettings={setShowSettings} />
-      <div className="workspace">
+      <Navigation live={live} onSettings={setOverlay} />
+      <div
+        className={`workspace${workspaceDragging ? " workspace-dragging" : ""}`}
+        onDragOver={e => {
+          if (!canDropWorkspace || !e.dataTransfer?.types.includes("Files")) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          setWorkspaceDragging(true);
+        }}
+        onDragLeave={e => {
+          if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setWorkspaceDragging(false);
+        }}
+        onDrop={e => {
+          if (!e.dataTransfer?.types.includes("Files")) return;
+          e.preventDefault();
+          setWorkspaceDragging(false);
+          if (!canDropWorkspace) return;
+          const files = Array.from(e.dataTransfer.files);
+          if (files.length > 0) window.dispatchEvent(new CustomEvent("james:attach-files", { detail: files }));
+        }}
+      >
+        {workspaceDragging && canDropWorkspace && <div className="drop-banner" aria-hidden="true">Dateien hier ablegen … (PDF, DOCX, XLSX, TXT, CSV, PNG, JPEG)</div>}
         <header className="titlebar" data-tauri-drag-region>
           <span className={`status status-${live ? "hearing" : ready ? status : "loading"}`} role="status" data-tauri-drag-region>
             {live ? "James Live" : ready ? STATE_LABEL[status] ?? status : "Startet …"}</span>
@@ -526,18 +670,23 @@ export function App() {
             {hasMessages ? <>
               <div className="chat-heading"><LiveOrb size={72} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1></div>
               <Caption live={live} key={conversationVersion} />
-            </> : <Welcome onActivate={activate} live={live} paused={suspended} />}
+            </> : <Welcome onActivate={activate} live={live} paused={suspended} firstTime={!usedJames} />}
             <Feed key={conversationVersion} />
           </div>
           {hasPanels && <Suspense fallback={<p role="status">Ansicht wird geladen …</p>}><PanelHost /></Suspense>}
         </main>
-        <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings} />
+        <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
+          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
       </div>
-      {confirm && <Confirmation key={confirm.id} request={confirm} />}
-      <ErrorToast onSettings={() => setShowSettings("general")} />
+      {ready && overlay === "jobs" && <Suspense fallback={<p role="status">Aufträge werden geladen …</p>}><Jobs onClose={() => setOverlay(null)} /></Suspense>}
+      <ErrorToast onSettings={() => setOverlay("general")} />
       <ReminderAlerts />
-      {ready && (showSettings || !settings.setup_done) && <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setShowSettings(false)} onSaved={next => { updateSettings(next); setShowSettings(false); }} />}
-      {ready && showHistory && <History onClose={() => setShowHistory(false)} />}
+      {ready && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
+        <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)}
+          onSaved={next => { updateSettings(next); setOverlay(null); }} />
+      </Suspense>}
+      {ready && overlay === "history" && <History onClose={() => setOverlay(null)} />}
+      {confirm && <Confirmation key={confirm.id} request={confirm} />}
     </div>
   );
 }

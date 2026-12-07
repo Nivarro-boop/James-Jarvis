@@ -156,6 +156,20 @@ test("earlier questions come back newest first without direct repeats", async ()
   assert.deepEqual(sentTexts(messages), ["B", "A"]);
 });
 
+test("walking through earlier questions restores the unsent draft", async () => {
+  const { movePromptHistory } = await import("../src/chatLogic.ts");
+  const questions = ["Letzte Frage\nmit zweiter Zeile", "Ältere Frage"];
+  const draft = "Mein ungesendeter Entwurf";
+  const initial = { position: -1, draft: "" };
+  assert.equal(movePromptHistory(questions, initial, draft, -1), null);
+  const newest = movePromptHistory(questions, initial, draft, 1);
+  assert.deepEqual(newest, { position: 0, draft, text: questions[0] });
+  const oldest = movePromptHistory(questions, newest, newest.text, 1);
+  assert.deepEqual(oldest, { position: 1, draft, text: questions[1] });
+  assert.equal(movePromptHistory(questions, oldest, oldest.text, 1), null);
+  assert.deepEqual(movePromptHistory(questions, newest, newest.text, -1), { position: -1, draft, text: draft });
+});
+
 test("demo calculator handles decimal commas and rejects division by zero", async () => {
   const { simpleCalc } = await import("../src/chatLogic.ts");
   assert.deepEqual(simpleCalc("Rechne 12 * 3,5"), { expr: "12 * 3,5", result: "42" });

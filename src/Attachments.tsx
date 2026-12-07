@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Cloud, FileSpreadsheet, FileText, Image as ImageIcon, LoaderCircle, Monitor, X } from "lucide-react";
 import { getBackend } from "./backend";
+import { useStore } from "./store";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE, attachmentCountProblem, attachmentDetail, extractedBytes, formatFileSize, toSendAttachment, validateAttachmentFile,
   type AttachmentSummary, type ExtractedAttachment, type RoutePreview, type SendAttachment,
@@ -75,10 +76,18 @@ export function useAttachments() {
     commit([]);
   }, []);
 
-  const ready: SendAttachment[] = files.flatMap(entry => entry.state === "ready" && entry.result ? [toSendAttachment(entry.result)] : []);
+  const consumeSent = useCallback((ids: ReadonlySet<number>) => {
+    const remaining = list.current.filter(entry => !ids.has(entry.id));
+    if (remaining.length === 0) setNotice("");
+    commit(remaining);
+  }, []);
+
+  const ready = useMemo(() =>
+    files.flatMap(entry => entry.state === "ready" && entry.result ? [toSendAttachment(entry.result)] : []),
+  [files]);
   const reading = files.some(entry => entry.state === "reading");
   const failed = files.some(entry => entry.state === "error");
-  return { files, ready, reading, failed, notice, setNotice, add, remove, clear };
+  return { files, ready, reading, failed, notice, setNotice, add, remove, clear, consumeSent };
 }
 
 function KindIcon({ kind }: { kind: string }) {
@@ -112,20 +121,30 @@ export function AttachmentTray({ files, onRemove }: { files: PendingFile[]; onRe
 
 /** Zeigt vor dem Senden, ob die Dateiinhalte diesen PC verlassen. */
 export function RouteNote({ text, ready }: { text: string; ready: SendAttachment[] }) {
-  const [preview, setPreview] = useState<RoutePreview | null>(null);
-  const bytes = extractedBytes(ready);
+  const settings = useStore(s => s.settings);
+  const secrets = useStore(s => s.secrets);
+  const thinking = useStore(s => s.state === "thinking");
+  const bytes = useMemo(() => extractedBytes(ready), [ready]);
+  const prompt = text.trim() || "Bitte werte die angehängten Dateien aus.";
+  const hasAttachments = ready.length > 0;
+  // Nur die Auskunft für den aktuellen Text und Modellkontext anzeigen.
+  const request = useMemo(() => ({ prompt, bytes }), [prompt, bytes, settings, secrets, thinking, hasAttachments]);
+  const [result, setResult] = useState<{ request: typeof request; preview: RoutePreview | null } | null>(null);
   useEffect(() => {
-    if (ready.length === 0) { setPreview(null); return; }
+    if (!hasAttachments) return;
     let stale = false;
     const timer = window.setTimeout(() => {
       void getBackend()
-        .then(backend => backend.previewSendRoute(text, bytes))
-        .then(result => { if (!stale) setPreview(result); })
-        .catch(() => { if (!stale) setPreview(null); });
+        .then(backend => backend.previewSendRoute(request.prompt, request.bytes))
+        .then(preview => { if (!stale) setResult({ request, preview }); })
+        .catch(() => { if (!stale) setResult({ request, preview: null }); });
     }, 250);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [text, bytes, ready.length]);
-  if (!preview || ready.length === 0) return null;
+  }, [request, hasAttachments]);
+  if (!hasAttachments) return null;
+  if (result?.request !== request) return <p className="composer-note route-note" role="status">Ziel für die Dateiinhalte wird geprüft …</p>;
+  const { preview } = result;
+  if (!preview) return <p className="composer-note route-note" role="status">Das Ziel für die Dateiinhalte konnte nicht geprüft werden.</p>;
   const target = preview.model ? `${preview.provider_label} (${preview.model})` : preview.provider_label;
   return preview.cloud
     ? <p className="composer-note route-note route-cloud" role="status"><Cloud aria-hidden="true" />

@@ -185,6 +185,52 @@ fn recovery_message() -> Msg {
     Msg::assistant("Die Antwort wurde nach Werkzeugaufrufen unterbrochen. Prüfe die Ergebnisse der bereits versuchten Aktionen; führe sie nicht automatisch erneut aus.")
 }
 
+/// Callback für Auftrags- und Schrittverfolgung sowie Schutz vor doppelten externen Aktionen.
+pub trait ActionRecorder: Send + Sync {
+    fn on_model_step(&self, _label: &str) {}
+    fn on_start(
+        &self,
+        call_id: &str,
+        tool: &str,
+        label: &str,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<()>;
+    fn on_done(
+        &self,
+        _call_id: &str,
+        _tool: &str,
+        _label: &str,
+        _args: &serde_json::Value,
+        _summary: &str,
+    ) {
+    }
+    fn on_error(
+        &self,
+        _call_id: &str,
+        _tool: &str,
+        _label: &str,
+        _args: &serde_json::Value,
+        _error: &str,
+    ) {
+    }
+    fn on_denied(
+        &self,
+        _call_id: &str,
+        _tool: &str,
+        _label: &str,
+        _args: &serde_json::Value,
+        _reason: &str,
+    ) {
+    }
+}
+
+#[derive(Default)]
+pub struct TurnHooks {
+    pub skip_actions: std::collections::HashSet<String>,
+    pub recorder: Option<std::sync::Arc<dyn ActionRecorder>>,
+    pub attempted_actions: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
 /// Führt eine komplette Antwortrunde aus (inkl. mehrfacher Tool-Aufrufe).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_turn(
@@ -208,6 +254,35 @@ pub async fn run_turn(
         turn,
         0,
         &DeniedTools::default(),
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_turn_with_hooks(
+    provider: &dyn Provider,
+    registry: &Registry,
+    ctx: &ToolCtx,
+    emit: &Emitter,
+    confirm: &dyn Confirmer,
+    system: &str,
+    history: &mut Vec<Msg>,
+    turn: u64,
+    hooks: &TurnHooks,
+) -> anyhow::Result<()> {
+    run_turn_at(
+        provider,
+        registry,
+        ctx,
+        emit,
+        confirm,
+        system,
+        history,
+        turn,
+        0,
+        &DeniedTools::default(),
+        Some(hooks),
     )
     .await
 }
@@ -225,7 +300,9 @@ async fn run_turn_at(
     turn: u64,
     depth: u32,
     denied_tools: &DeniedTools,
+    hooks: Option<&TurnHooks>,
 ) -> anyhow::Result<()> {
+    let record_scope = new_id();
     let direct = history
         .last()
         .filter(|m| m.role == "user")
@@ -234,7 +311,10 @@ async fn run_turn_at(
         .as_ref()
         .map_or(provider, |command| command as &dyn Provider);
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
-    for _ in 0..MAX_STEPS {
+    for step in 0..MAX_STEPS {
+        if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
+            rec.on_model_step(&format!("Schritt {}: Modellantwort abrufen", step + 1));
+        }
         emit(UiEvent::State {
             state: "thinking".into(),
         });
@@ -379,6 +459,27 @@ async fn run_turn_at(
                 continue;
             }
             let label: String = tool.label(&call.arguments).chars().take(180).collect();
+            if hooks.is_some_and(|hooks| {
+                !hooks.skip_actions.is_empty()
+                    && hooks
+                        .skip_actions
+                        .contains(&crate::jobs::action_fingerprint(
+                            &call.name,
+                            &call.arguments,
+                        ))
+            }) {
+                let detail =
+                    "Übersprungen: Der Schritt wurde vor dieser Wiederholung bereits geklärt.";
+                emit(UiEvent::Activity {
+                    id: call.id.clone(),
+                    tool: call.name.clone(),
+                    label,
+                    status: "done".into(),
+                    detail: Some(detail.into()),
+                });
+                results[index] = Some(Msg::tool_result(&call.id, detail));
+                continue;
+            }
             emit(UiEvent::Activity {
                 id: call.id.clone(),
                 tool: call.name.clone(),
@@ -424,6 +525,15 @@ async fn run_turn_at(
                         status: "denied".into(),
                         detail: None,
                     });
+                    if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
+                        rec.on_denied(
+                            &format!("{record_scope}:{}", call.id),
+                            &call.name,
+                            &label,
+                            &call.arguments,
+                            "Freigabe abgelehnt oder abgelaufen.",
+                        );
+                    }
                     results[index] = Some(Msg::tool_result(
                         &call.id,
                         "Abgelehnt oder Freigabe abgelaufen. Nicht ohne neuen Nutzerauftrag erneut anfordern.",
@@ -441,17 +551,48 @@ async fn run_turn_at(
                 emit(UiEvent::Activity {
                     id: call.id.clone(),
                     tool: call.name.clone(),
-                    label,
+                    label: label.clone(),
                     status: "denied".into(),
                     detail: Some(TOOL_CANCELLED.into()),
                 });
+                if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
+                    rec.on_denied(
+                        &format!("{record_scope}:{}", call.id),
+                        &call.name,
+                        &label,
+                        &call.arguments,
+                        TOOL_CANCELLED,
+                    );
+                }
                 results[index] = Some(Msg::tool_result(&call.id, TOOL_CANCELLED));
             }
         }
 
-        let finished = futures_util::future::join_all(ready.iter().map(|(index, tool, _)| {
+        let finished = futures_util::future::join_all(ready.iter().map(|(index, tool, label)| {
             let call = &calls[*index];
+            let record_key = format!("{record_scope}:{}", call.id);
             async move {
+                if confirm.cancelled() {
+                    return (*index, Err(anyhow::anyhow!(TOOL_CANCELLED)));
+                }
+                if let Some(hooks) = hooks {
+                    if !crate::jobs::external_kind_for(&call.name).is_empty()
+                        && !hooks.attempted_actions.lock().unwrap().insert(
+                            crate::jobs::action_fingerprint(&call.name, &call.arguments),
+                        )
+                    {
+                        return (*index, Err(anyhow::anyhow!("Diese Aktion wurde in diesem Auftrag bereits versucht. Prüfe ihren Status.")));
+                    }
+                    if let Some(rec) = &hooks.recorder {
+                        if let Err(error) = rec.on_start(&record_key, &call.name, label, &call.arguments) {
+                            return (*index, Err(anyhow::anyhow!("Der Schritt konnte nicht gespeichert werden: {error}")));
+                        }
+                        if confirm.cancelled() {
+                            rec.on_denied(&record_key, &call.name, label, &call.arguments, TOOL_CANCELLED);
+                            return (*index, Err(anyhow::anyhow!(TOOL_CANCELLED)));
+                        }
+                    }
+                }
                 let outcome = if call.name == DELEGATE_TOOL {
                     delegate(
                         provider,
@@ -461,11 +602,18 @@ async fn run_turn_at(
                         confirm,
                         &call.arguments,
                         denied_tools,
+                        hooks,
                     )
                     .await
                 } else {
                     tool.run(call.arguments.clone(), ctx).await
                 };
+                if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
+                    match &outcome {
+                        Ok(outcome) => rec.on_done(&record_key, &call.name, label, &call.arguments, &outcome.summary),
+                        Err(error) => rec.on_error(&record_key, &call.name, label, &call.arguments, &error.to_string()),
+                    }
+                }
                 (*index, outcome)
             }
         }))
@@ -491,7 +639,7 @@ async fn run_turn_at(
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
                         tool: call.name.clone(),
-                        label,
+                        label: label.clone(),
                         status: "done".into(),
                         detail: Some(summary.clone()),
                     });
@@ -507,12 +655,13 @@ async fn run_turn_at(
                     results[index] = Some(result);
                 }
                 Err(e) => {
+                    let err_text = e.to_string();
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
                         tool: call.name.clone(),
-                        label,
+                        label: label.clone(),
                         status: "error".into(),
-                        detail: Some(e.to_string()),
+                        detail: Some(err_text.clone()),
                     });
                     results[index] = Some(Msg::tool_result(&call.id, format!("Fehler: {e}")));
                 }
@@ -578,6 +727,7 @@ impl Confirmer for PrefixedConfirmer<'_> {
 /// Erledigt Teilaufgaben gleichzeitig mit je einem Hilfsagenten: eigener, leerer Verlauf, kurzer eigener Prompt,
 /// dieselben Werkzeuge außer delegate_tasks. Der Fortschritt erscheint live als Panel „agents“.
 /// Gibt eine Zukunft mit festem Typ zurück, damit die Rekursion über run_turn_at endlich bleibt.
+#[allow(clippy::too_many_arguments)]
 fn delegate<'a>(
     provider: &'a dyn Provider,
     registry: &'a Registry,
@@ -586,6 +736,7 @@ fn delegate<'a>(
     confirm: &'a dyn Confirmer,
     args: &'a serde_json::Value,
     denied_tools: &'a DeniedTools,
+    hooks: Option<&'a TurnHooks>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<crate::tools::Outcome>> + Send + 'a>,
 > {
@@ -683,6 +834,7 @@ fn delegate<'a>(
                     0,
                     1,
                     denied_tools,
+                    hooks,
                 )
                 .await;
                 let (text, ok) = match outcome {
@@ -1214,6 +1366,7 @@ mod tests {
             0,
             1,
             &denied,
+            None,
         ))
         .unwrap();
         assert!(history

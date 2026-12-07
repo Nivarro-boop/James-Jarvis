@@ -17,3 +17,8 @@ dialog.history::backdrop { background: rgba(4, 6, 12, .65); backdrop-filter: blu
 .history #history-delete-title, .history-error { overflow-wrap: anywhere; }
 .history-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .history-error { display: grid; justify-items: start; gap: 8px; }
+.jobs-list { min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.jobs-steps { display: grid; gap: 10px; padding-inline-start: 20px; }
+.jobs-steps p { margin: 4px 0; }
+.jobs-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.jobs-actions:not(:empty) { margin-top: 8px; }

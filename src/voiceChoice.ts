@@ -6,13 +6,13 @@ import type { VoiceGender } from "./speech";
 /** Die eigene Stimme James ist Standard. "auto" und fehlende Werte stammen aus älteren Einstellungen. */
 export const DEFAULT_ENGINE = "james";
 
-export type LocalVoice = VoiceGender | "hd" | "jonas" | "lena" | "martin" | "james" | "jana";
+export type LocalVoice = VoiceGender | "hd" | "jonas" | "lena" | "martin" | "james";
 
 /** Lokales Stimmmodell für diese Einstellungen, oder null für Windows- bzw. OpenAI-Stimme. */
 export function localVoice(settings: { tts_engine?: string; voice_gender?: string }): LocalVoice | null {
   const engine = settings.tts_engine || DEFAULT_ENGINE;
   if (engine === "martin") return "martin";
-  if (engine === "james" || engine === "auto") return settings.voice_gender === "female" ? "jana" : "james";
+  if (engine === "james" || engine === "auto") return "james";
   if (engine === "canora") return settings.voice_gender === "female" ? "lena" : "jonas";
   if (engine === "piper_hd") return "hd";
   if (engine === "piper") return settings.voice_gender === "female" ? "female" : "male";
@@ -26,7 +26,6 @@ export const GOOGLE_VOICES = ["Kore", "Charon", "Aoede", "Leda", "Puck", "Fenrir
 /** Eine Auswahl im Stimmenmenü, abgebildet auf tts_engine und voice_gender. */
 export const VOICE_CHOICES = [
   { id: "james", label: "James · eigene deutsche Stimme, lokal (Standard)", engine: "james", gender: "male" },
-  { id: "jana", label: "Jana · eigene deutsche Stimme, lokal, weiblich", engine: "james", gender: "female" },
   { id: "qwen_male", label: "Qwen3 Ryan · Grafikkarte, sehr natürlich, langsam", engine: "qwen", gender: "male" },
   { id: "qwen_female", label: "Qwen3 Serena · Grafikkarte, weiblich, langsam", engine: "qwen", gender: "female" },
   { id: "martin", label: "Martin · lokal, natürlich", engine: "martin", gender: "male" },
@@ -45,7 +44,7 @@ export function voiceChoice(settings: { tts_engine?: string; voice_gender?: stri
   const engine = settings.tts_engine || DEFAULT_ENGINE;
   if (engine === "qwen") return settings.voice_gender === "female" ? "qwen_female" : "qwen_male";
   if (engine === "martin") return "martin";
-  if (engine === "james" || engine === "auto") return settings.voice_gender === "female" ? "jana" : "james";
+  if (engine === "james" || engine === "auto") return "james";
   if (engine === "canora") return settings.voice_gender === "female" ? "canora_female" : "canora_male";
   if (engine === "piper_hd") return "piper_hd";
   if (engine === "piper") return settings.voice_gender === "female" ? "piper_female" : "piper_male";

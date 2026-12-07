@@ -1,4 +1,4 @@
-// Eine Schnittstelle für alle Stimmen, die auf diesem PC sprechen: James und Jana (eigene Stimmen),
+// Eine Schnittstelle für alle Stimmen, die auf diesem PC sprechen: James (eigene Stimme),
 // Martin, Canora (Lena, Jonas) und Piper.
 
 import { canoraDownload, canoraRemove, canoraStored, canoraSynthesize, canoraWarmUp, CANORA_VOICES, type CanoraVoice } from "./canoraVoice";

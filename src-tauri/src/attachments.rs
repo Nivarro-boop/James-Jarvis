@@ -7,6 +7,7 @@ use flate2::read::ZlibDecoder;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -529,10 +530,21 @@ fn attr_str(attr: &quick_xml::events::attributes::Attribute<'_>) -> String {
         .into_owned()
 }
 
-fn text_str(e: &quick_xml::events::BytesText<'_>) -> String {
-    quick_xml::escape::unescape(e.as_ref())
-        .unwrap_or_else(|_| std::borrow::Cow::Borrowed(e.as_ref()))
-        .into_owned()
+fn xml_text<'a>(event: &'a Event<'_>) -> Cow<'a, str> {
+    match event {
+        Event::Text(text) => Cow::Borrowed(text.as_ref()),
+        Event::CData(text) => Cow::Borrowed(text.as_ref()),
+        Event::GeneralRef(reference) => {
+            if let Some(text) = quick_xml::escape::resolve_xml_entity(reference.as_ref()) {
+                Cow::Borrowed(text)
+            } else if let Ok(Some(character)) = reference.resolve_char_ref() {
+                Cow::Owned(character.to_string())
+            } else {
+                Cow::Owned(format!("&{};", reference.as_ref()))
+            }
+        }
+        _ => unreachable!("Nur XML-Text und Referenzen werden übernommen."),
+    }
 }
 
 fn parse_docx_xml(xml: &str) -> Result<(String, Option<usize>)> {
@@ -615,18 +627,10 @@ fn parse_docx_xml(xml: &str) -> Result<(String, Option<usize>)> {
                 }
                 _ => {}
             },
-            Ok(Event::Text(e)) => {
-                if in_text {
-                    let unescaped = text_str(&e);
-                    if in_cell {
-                        if !unescaped.trim().is_empty() {
-                            cell_has_text = true;
-                        }
-                        current_cell.push_str(&unescaped);
-                    } else {
-                        out.push_str(&unescaped);
-                    }
-                }
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_text => {
+                let text = xml_text(&event);
+                cell_has_text |= in_cell && !text.trim().is_empty();
+                push_char_or_str(&text, &mut out, in_cell, &mut current_cell);
             }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
                 "t" => in_text = false,
@@ -811,8 +815,10 @@ fn parse_shared_strings(xml: &str) -> Result<Vec<String>> {
                 "t" if in_si => in_t = true,
                 _ => {}
             },
-            Ok(Event::Text(e)) if in_si && in_t => {
-                current.push_str(&text_str(&e));
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)))
+                if in_si && in_t =>
+            {
+                current.push_str(&xml_text(&event));
             }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
                 "t" => in_t = false,
@@ -844,7 +850,7 @@ fn col_index_from_ref(cell_ref: &str) -> Option<usize> {
             break;
         }
     }
-    any.then(|| col.saturating_sub(1)).filter(|&c| c < 128)
+    any.then(|| col.saturating_sub(1))
 }
 
 fn parse_sheet_xml(xml: &str, shared: &[String]) -> Result<String> {
@@ -882,8 +888,10 @@ fn parse_sheet_xml(xml: &str, shared: &[String]) -> Result<String> {
                 "v" | "t" if in_cell => capture_text = true,
                 _ => {}
             },
-            Ok(Event::Text(e)) if in_cell && capture_text => {
-                cell_val.push_str(&text_str(&e));
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)))
+                if in_cell && capture_text =>
+            {
+                cell_val.push_str(&xml_text(&event));
             }
             Ok(Event::End(e)) => match local_name(e.name().as_ref()) {
                 "v" | "t" => capture_text = false,
@@ -2765,8 +2773,8 @@ mod tests {
                 br#"<?xml version="1.0" encoding="UTF-8"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
-    <w:p><w:r><w:t>Leistungsbeschreibung</w:t></w:r></w:p>
-    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Montage</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>450 EUR</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:p><w:r><w:t>Planung &amp; Montage &lt; 10 Tage</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Montage</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>450 &#x20AC;</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
     <w:p><w:r><w:br w:type="page"/><w:t>Lieferzeit 2 Wochen</w:t></w:r></w:p>
   </w:body>
 </w:document>"#,
@@ -2778,7 +2786,8 @@ mod tests {
         assert_eq!(extracted.kind, "docx");
         assert_eq!(extracted.pages, Some(2));
         assert!(extracted.text.contains("--- Seite 1 ---"));
-        assert!(extracted.text.contains("Montage | 450 EUR"));
+        assert!(extracted.text.contains("Planung & Montage < 10 Tage"));
+        assert!(extracted.text.contains("Montage | 450 €"));
         assert!(extracted.text.contains("--- Seite 2 ---"));
         assert!(extracted.text.contains("Lieferzeit 2 Wochen"));
     }
@@ -2815,7 +2824,7 @@ mod tests {
             zip.write_all(
                 br#"<?xml version="1.0" encoding="UTF-8"?>
 <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <si><t>Artikel</t></si>
+  <si><t>Artikel &amp; Dienstleistung</t></si>
   <si><t>Preis EUR</t></si>
   <si><t>Serverwartung</t></si>
 </sst>"#,
@@ -2828,7 +2837,7 @@ mod tests {
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
     <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
-    <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="n"><v>990</v></c></row>
+    <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="n"><v>990</v></c><c r="XFD2" t="n"><v>112233</v></c></row>
   </sheetData>
 </worksheet>"#,
             )
@@ -2839,7 +2848,7 @@ mod tests {
                 br#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
-    <row r="1"><c r="A1" t="inlineStr"><is><t>Zahlungsziel 14 Tage</t></is></c></row>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Zahlungsziel &lt; 14 Tage &#8364; <![CDATA[& netto]]></t></is></c></row>
   </sheetData>
 </worksheet>"#,
             )
@@ -2850,12 +2859,15 @@ mod tests {
         assert_eq!(extracted.kind, "xlsx");
         assert_eq!(extracted.sheets, vec!["Preise", "Konditionen"]);
         assert!(extracted.text.contains("--- Tabellenblatt: Preise ---"));
-        assert!(extracted.text.contains("Artikel | Preis EUR"));
+        assert!(extracted
+            .text
+            .contains("Artikel & Dienstleistung | Preis EUR"));
         assert!(extracted.text.contains("Serverwartung | 990"));
+        assert!(!extracted.text.contains("112233"));
         assert!(extracted
             .text
             .contains("--- Tabellenblatt: Konditionen ---"));
-        assert!(extracted.text.contains("Zahlungsziel 14 Tage"));
+        assert!(extracted.text.contains("Zahlungsziel < 14 Tage € & netto"));
     }
 
     #[test]
@@ -2915,27 +2927,36 @@ mod sample_files {
     #[test]
     #[ignore]
     fn real_sample_files() {
-        let Ok(dir) = std::env::var("JAMES_SAMPLE_DIR") else {
-            eprintln!("JAMES_SAMPLE_DIR ist nicht gesetzt.");
-            return;
-        };
+        let dir =
+            std::env::var_os("JAMES_SAMPLE_DIR").expect("JAMES_SAMPLE_DIR ist nicht gesetzt.");
         let mut entries: Vec<_> = std::fs::read_dir(&dir)
             .expect("Ordner lesbar")
-            .flatten()
-            .map(|e| e.path())
+            .map(|e| e.expect("Ordnereintrag lesbar").path())
             .filter(|p| p.is_file())
+            .filter(|p| attachment_kind(&p.to_string_lossy()).is_ok())
             .collect();
         entries.sort();
+        assert!(
+            !entries.is_empty(),
+            "Keine unterstützten Anhänge im Ordner."
+        );
+        let mut errors = Vec::new();
         for path in entries {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
             let bytes = std::fs::read(&path).expect("Datei lesbar");
             match extract_from_bytes(&name, &bytes) {
                 Ok(x) => println!(
-                    "== {name}: kind={} pages={:?} sheets={:?} ocr={} truncated={}\n{}\n",
-                    x.kind, x.pages, x.sheets, x.ocr_used, x.truncated, x.text
+                    "== {name}: kind={} pages={:?} sheets={} ocr={} truncated={} text={} Bytes",
+                    x.kind,
+                    x.pages,
+                    x.sheets.len(),
+                    x.ocr_used,
+                    x.truncated,
+                    x.text.len()
                 ),
-                Err(e) => println!("== {name}: FEHLER {e}\n"),
+                Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 }
