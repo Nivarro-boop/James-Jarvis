@@ -1,4 +1,4 @@
-import { Plus, Settings2 } from "lucide-react";
+import { Boxes, CircleUserRound, Plus, Settings2 } from "lucide-react";
 import { getBackend } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
@@ -18,10 +18,11 @@ export function openMoneyEngine(): void {
 type Props = {
   live: boolean;
   onSettings: (section: SettingsSection) => void;
+  onModels: () => void;
 };
 
-/** Schmale Leiste: nur neues Gespräch und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
-export function Navigation({ live, onSettings }: Props) {
+/** Schmale Leiste: neues Gespräch, Modelle, Konto und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
+export function Navigation({ live, onSettings, onModels }: Props) {
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
   const busy = useStore(s => s.submitting || s.state === "thinking");
   const blocked = !ready || busy || live;
@@ -32,6 +33,8 @@ export function Navigation({ live, onSettings }: Props) {
         onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus /></button>
     </nav>
     <div className="navigation sidebar-bottom">
+      <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle von Hugging Face" aria-label="Modelle"><Boxes /></button>
+      <button type="button" onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></button>
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>
     </div>
   </aside>;

@@ -112,7 +112,7 @@ export function confirmAnswer(text: string): boolean | null {
 }
 
 export type AppCommand =
-  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "close"
+  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "account" | "close"
   | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
 
 /** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */
@@ -121,6 +121,8 @@ const APP_COMMANDS: [AppCommand, string[]][] = [
   ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
   ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
   ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
+  ["models", ["modelle", "modelle öffnen", "öffne modelle", "öffne die modelle", "zeig modelle", "zeig die modelle", "modell laden", "modelle laden"]],
+  ["account", ["konto", "konto öffnen", "öffne konto", "öffne mein konto", "mein konto", "zeig mein konto", "konto und abgleich", "jetzt abgleichen"]],
   ["money", ["money engine", "money engine öffnen", "öffne money engine", "öffne die money engine", "zeig money engine", "zeig die money engine"]],
   ["close", ["schließen", "schließ", "zumachen", "alles schließen", "schließ alles", "fenster zu", "einstellungen schließen", "verlauf schließen", "panels schließen", "ansicht schließen"]],
   ["faster", ["schneller", "sprich schneller", "schneller sprechen", "schneller reden", "red schneller", "rede schneller"]],

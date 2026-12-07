@@ -24,6 +24,7 @@ import { commandQuery, findComposerCommand, matchingComposerCommands, type Compo
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
 const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
+const Models = lazy(() => import("./Models").then(module => ({ default: module.Models })));
 
 const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
@@ -312,9 +313,9 @@ function ImageText({ disabled }: { disabled: boolean }) {
 }
 
 /** Eine Leiste für alles: Mikro links, Textfeld in der Mitte, Senden und „Mehr“ rechts. */
-function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
+function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onModels }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
-  onSetup: () => void; onHistory: () => void; onJobs: () => void;
+  onSetup: () => void; onHistory: () => void; onJobs: () => void; onModels: () => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -532,6 +533,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onModels(); }}>Modelle</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); field.current?.focus(); }}>Befehle</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); openMoneyEngine(); }}>Money Engine</button>}
         {!live && <button type="button" className="chip" onClick={onSetup}>Spracheinstellungen</button>}
@@ -550,10 +552,10 @@ export function App() {
   const init = useStore((s) => s.init);
   const updateSettings = useStore((s) => s.updateSettings);
   const status = useDisplayState();
-  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | null>(null);
+  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | "models" | null>(null);
   const [live, setLive] = useState(false);
   const focused = useStore(s => s.panels.find(p => p.id === s.focusedPanel));
-  const showSettings = overlay !== "history" && overlay !== "jobs" ? overlay : null;
+  const showSettings = overlay !== "history" && overlay !== "jobs" && overlay !== "models" ? overlay : null;
   const suspended = !!overlay || !settings.setup_done;
   // Im Verlauf hört James weiter zu, damit „schließen“ per Stimme geht.
   const listeningSuspended = !!showSettings || !settings.setup_done;
@@ -571,6 +573,8 @@ export function App() {
       case "history": setOverlay("history"); break;
       case "jobs": if (isDesktop) setOverlay("jobs"); break;
       case "usage": setOverlay("usage"); break;
+      case "models": setOverlay("models"); break;
+      case "account": setOverlay("account"); break;
       case "money": setOverlay(null); openMoneyEngine(); break;
       case "close":
         setOverlay(null);
@@ -644,7 +648,7 @@ export function App() {
 
   return (
     <div className="app">
-      <Navigation live={live} onSettings={setOverlay} />
+      <Navigation live={live} onSettings={setOverlay} onModels={() => setOverlay("models")} />
       <div
         className={`workspace${workspaceDragging ? " workspace-dragging" : ""}`}
         onDragOver={e => {
@@ -691,13 +695,14 @@ export function App() {
           {hasPanels && <Suspense fallback={<p role="status">Ansicht wird geladen …</p>}><PanelHost /></Suspense>}
         </main>
         <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
-          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
+          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} onModels={() => setOverlay("models")} />
       </div>
       {ready && overlay === "jobs" && <Suspense fallback={<p role="status">Aufträge werden geladen …</p>}><Jobs onClose={() => setOverlay(null)} /></Suspense>}
+      {ready && overlay === "models" && <Suspense fallback={<p role="status">Modelle werden geladen …</p>}><Models onClose={() => setOverlay(null)} /></Suspense>}
       <ErrorToast onSettings={() => setOverlay("general")} />
       <ReminderAlerts />
       {ready && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
-        <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)}
+        <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)} onModels={() => setOverlay("models")}
           onSaved={next => { updateSettings(next); setOverlay(null); }} />
       </Suspense>}
       {ready && overlay === "history" && <History onClose={() => setOverlay(null)} />}

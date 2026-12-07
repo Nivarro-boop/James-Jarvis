@@ -117,6 +117,10 @@ pub enum UiEvent {
     },
     /// Aufträge / laufende Schritte / Freigaben haben sich geändert.
     JobsChanged,
+    /// Neuer Stand von Konto und Abgleich (ohne Tokens).
+    Cloud {
+        status: Value,
+    },
 }
 
 pub type Emitter = Arc<dyn Fn(UiEvent) + Send + Sync>;

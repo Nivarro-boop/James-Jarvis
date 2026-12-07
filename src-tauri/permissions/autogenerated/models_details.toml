@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-details"
+description = "Enables the models_details command without any pre-configured scope."
+commands.allow = ["models_details"]
+
+[[permission]]
+identifier = "deny-models-details"
+description = "Denies the models_details command without any pre-configured scope."
+commands.deny = ["models_details"]

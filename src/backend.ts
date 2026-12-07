@@ -17,6 +17,19 @@ export interface ConversationInfo { id: number; title: string; updated: string }
 export interface StoredLine { role: string; text: string }
 export interface Connector { id: string; name: string; kind: "stdio" | "http"; command: string; args: string[]; url: string; enabled: boolean }
 export interface ConnectorStatus { id: string; name: string; ok: boolean; tools: string[]; error: string; has_token: boolean }
+/** Treffer der Modellsuche auf Hugging Face (GGUF, für Ollama). */
+export interface HubModel { id: string; downloads: number; likes: number; updated: string; gated: boolean; task: string }
+/** Ladbare Variante: `model` ist der Name für Ollama (`hf.co/autor/repo:Q4_K_M`). */
+export interface HubVariant { quant: string; size: number; parts: number; model: string }
+export interface HubDetails { id: string; gated: boolean; license: string; task: string; variants: HubVariant[] }
+export interface InstalledModel { name: string; size: number; modified: string; family: string; params: string; quant: string; chat: boolean }
+export interface SystemInfo { vram: number; ram: number; disk_free: number }
+export interface OllamaState { installed: boolean; running: boolean; models: InstalledModel[]; pulling: { model: string; progress: number } | null; system: SystemInfo }
+/** Konto bei Supabase; enthält nie Tokens. */
+export interface CloudStatus {
+  configured: boolean; builtin: boolean; url: string; signed_in: boolean; email: string; auto: boolean;
+  syncing: boolean; last_sync: number; error: string; summary: string; pending: number; stored: Record<string, number>;
+}
 
 interface Backend {
   planWork(request: PlanRequest): Promise<PaidPlan>;
@@ -53,6 +66,26 @@ interface Backend {
   resetLocalUsage(): Promise<UsageSummary | null>;
   /** Lädt ein Chatmodell mit LM Studio oder Ollama herunter. */
   localDownload(provider: string, model: string): Promise<void>;
+  /** Sprachmodelle auf Hugging Face suchen; sort: trending | downloads | likes | updated. */
+  modelsSearch(query: string, sort: string): Promise<HubModel[]>;
+  modelsDetails(repo: string): Promise<HubDetails>;
+  /** Ollama auf diesem PC: Modelle, laufender Download und Leistung des PCs. */
+  modelsInstalled(): Promise<OllamaState>;
+  /** Lädt ein Modell mit Ollama; Fortschritt kommt als Ereignis `download` (Name `model`). */
+  modelsPull(model: string): Promise<void>;
+  modelsCancel(): Promise<boolean>;
+  modelsDelete(model: string): Promise<void>;
+  cloudStatus(): Promise<CloudStatus>;
+  /** SQL für das eigene Supabase-Projekt. */
+  cloudSchema(): Promise<string>;
+  cloudConfigure(url: string, key: string): Promise<CloudStatus>;
+  cloudReset(): Promise<CloudStatus>;
+  cloudSignUp(email: string, password: string): Promise<{ signed_in: boolean; confirm: boolean }>;
+  cloudSignIn(email: string, password: string): Promise<CloudStatus>;
+  cloudSignOut(): Promise<CloudStatus>;
+  cloudSync(): Promise<CloudStatus>;
+  cloudSetAuto(enabled: boolean): Promise<CloudStatus>;
+  cloudDeleteAccount(): Promise<CloudStatus>;
   refreshConnectors(): Promise<ConnectorStatus[]>;
   checkConnector(connector: Connector, token?: string): Promise<string[]>;
   checkApiKey(provider: string, value: string): Promise<void>;
@@ -128,6 +161,22 @@ async function realBackend(): Promise<Backend> {
     setSecret: (key, value) => invoke("set_secret", { key, value }),
     localModels: (provider) => invoke("local_models", { provider }),
     localDownload: (provider, model) => invoke("local_download", { provider, model }),
+    modelsSearch: (query, sort) => invoke("models_search", { query, sort }),
+    modelsDetails: (repo) => invoke("models_details", { repo }),
+    modelsInstalled: () => invoke("models_installed"),
+    modelsPull: (model) => invoke("models_pull", { model }),
+    modelsCancel: () => invoke("models_cancel"),
+    modelsDelete: (model) => invoke("models_delete", { model }),
+    cloudStatus: () => invoke("cloud_status"),
+    cloudSchema: () => invoke("cloud_schema"),
+    cloudConfigure: (url, key) => invoke("cloud_configure", { url, key }),
+    cloudReset: () => invoke("cloud_reset"),
+    cloudSignUp: (email, password) => invoke("cloud_sign_up", { email, password }),
+    cloudSignIn: (email, password) => invoke("cloud_sign_in", { email, password }),
+    cloudSignOut: () => invoke("cloud_sign_out"),
+    cloudSync: () => invoke("cloud_sync"),
+    cloudSetAuto: (enabled) => invoke("cloud_set_auto", { enabled }),
+    cloudDeleteAccount: () => invoke("cloud_delete_account"),
     localUsage: () => invoke("local_usage"),
     resetLocalUsage: () => invoke("reset_local_usage"),
     refreshConnectors: () => invoke("refresh_connectors"),
@@ -216,6 +265,19 @@ function mockBackend(): Backend {
     return { ...researchStatus, state: researchStatus.state === "running" && settings.tool_permissions?.web === false ? "paused" : researchStatus.state };
   };
   let memory: MemoryEntry[] = [{ id: 1, fact: "Wohnt in Wien.", created: "2026-11-10 09:00" }];
+  // Modelle der Demo: klar erkennbare Beispiele; die echte Suche fragt Hugging Face.
+  const DEMO_MODELS: HubModel[] = [
+    { id: "Beispiel/Chat-4B-Instruct-GGUF", downloads: 1_850_000, likes: 2100, updated: "2026-11-28", gated: false, task: "text-generation" },
+    { id: "Beispiel/Chat-9B-Instruct-GGUF", downloads: 920_000, likes: 1400, updated: "2026-12-02", gated: false, task: "text-generation" },
+    { id: "Beispiel/Coder-14B-GGUF", downloads: 310_000, likes: 620, updated: "2026-11-15", gated: false, task: "text-generation" },
+    { id: "Beispiel/Vision-12B-GGUF", downloads: 145_000, likes: 380, updated: "2026-12-05", gated: true, task: "image-text-to-text" },
+    { id: "Beispiel/Riesig-70B-GGUF", downloads: 88_000, likes: 240, updated: "2026-10-30", gated: false, task: "text-generation" },
+  ];
+  let demoInstalled: InstalledModel[] = [{ name: "qwen3.5:4b", size: 3.4 * 1024 ** 3, modified: "2026-11-20", family: "qwen3", params: "4B", quant: "Q4_K_M", chat: true }];
+  let demoPull: { model: string; progress: number } | null = null;
+  let demoPullCancelled = false;
+  let demoCloud: CloudStatus = { configured: false, builtin: false, url: "", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
+  const cloudView = (): CloudStatus => ({ ...demoCloud, stored: { conversation: conversations.length, memory: memory.length, note: 0, task: 0, skill: 0 } });
   let memoryId = 1;
   // Gespeicherte Gespräche der Demo; nur im Speicher dieses Fensters.
   const stamp = () => {
@@ -781,6 +843,77 @@ function mockBackend(): Backend {
     setSecret: async (key, value) => { secrets[key.replace("_api_key", "")] = !!value; return !!value; },
     localModels: async () => { throw new Error("Lokale Modellserver lassen sich in der Desktop-App prüfen."); },
     localDownload: async () => { throw new Error("Modelle lassen sich in der Desktop-App laden."); },
+    modelsSearch: async (query, sort) => {
+      await new Promise(r => setTimeout(r, 250));
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      const list = DEMO_MODELS.filter(m => words.every(w => m.id.toLowerCase().includes(w)));
+      const key = sort === "likes" ? "likes" : sort === "updated" ? "updated" : "downloads";
+      return [...list].sort((a, b) => key === "updated" ? b.updated.localeCompare(a.updated) : b[key] - a[key]);
+    },
+    modelsDetails: async (repo) => {
+      const model = DEMO_MODELS.find(m => m.id === repo);
+      if (!model) throw new Error("Dieses Modell gibt es nicht (mehr) oder es ist privat.");
+      await new Promise(r => setTimeout(r, 300));
+      const billions = Number(/(\d+)B/.exec(repo)?.[1] ?? 7);
+      const variants = [["Q3_K_M", 0.49], ["Q4_K_M", 0.6], ["Q5_K_M", 0.71], ["Q8_0", 1.07]].map(([quant, factor]) =>
+        ({ quant: quant as string, size: Math.round(billions * (factor as number) * 1024 ** 3), parts: 1, model: `hf.co/${repo}:${quant}` }));
+      return { id: repo, gated: model.gated, license: "apache-2.0", task: model.task, variants };
+    },
+    modelsInstalled: async () => ({ installed: true, running: true, models: [...demoInstalled], pulling: demoPull, system: { vram: 8 * 1024 ** 3, ram: 32 * 1024 ** 3, disk_free: 120 * 1024 ** 3 } }),
+    modelsPull: async (model) => {
+      if (demoPull) throw new Error("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.");
+      demoPull = { model, progress: 0 };
+      demoPullCancelled = false;
+      try {
+        for (let step = 1; step <= 20; step++) {
+          await new Promise(r => setTimeout(r, 200));
+          if (demoPullCancelled) throw new Error("Download abgebrochen.");
+          demoPull = { model, progress: step / 20 };
+          emit({ type: "download", name: "model", progress: step / 20, done: false, error: null });
+        }
+        const quant = model.split(":")[1] ?? "";
+        demoInstalled = [...demoInstalled.filter(m => m.name !== model), { name: model, size: 4.7 * 1024 ** 3, modified: new Date().toISOString().slice(0, 10), family: "demo", params: "7B", quant, chat: true }];
+        emit({ type: "download", name: "model", progress: 1, done: true, error: null });
+      } catch (e) {
+        emit({ type: "download", name: "model", progress: 0, done: true, error: String((e as Error).message) });
+        throw e;
+      } finally { demoPull = null; }
+    },
+    modelsCancel: async () => { demoPullCancelled = !!demoPull; return demoPullCancelled; },
+    modelsDelete: async (model) => { demoInstalled = demoInstalled.filter(m => m.name !== model); },
+    cloudStatus: async () => cloudView(),
+    cloudSchema: async () => "-- Das SQL steht in der Desktop-App und in supabase/schema.sql.",
+    cloudConfigure: async (url, key) => {
+      if (!/^https:\/\/[^/\s]+\/?$/.test(url.trim())) throw new Error("Bitte die Projekt-Adresse wie https://abcdefgh.supabase.co eingeben.");
+      if (key.trim().startsWith("sb_secret_")) throw new Error("Das ist ein geheimer Schlüssel. Er gehört nie in eine App. Bitte den öffentlichen Schlüssel (anon oder publishable) nehmen.");
+      if (!key.trim()) throw new Error("Bitte den öffentlichen Schlüssel (anon oder publishable) einfügen.");
+      demoCloud = { ...demoCloud, configured: true, url: url.trim().replace(/\/$/, "") };
+      return cloudView();
+    },
+    cloudReset: async () => { demoCloud = { ...demoCloud, configured: false, url: "", signed_in: false, email: "" }; return cloudView(); },
+    cloudSignUp: async (email, password) => {
+      if (password.length < 8) throw new Error("Bitte ein Passwort mit mindestens 8 Zeichen wählen.");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) throw new Error("Bitte eine gültige E-Mail-Adresse eingeben.");
+      return { signed_in: false, confirm: true };
+    },
+    cloudSignIn: async (email, password) => {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) throw new Error("Bitte eine gültige E-Mail-Adresse eingeben.");
+      if (!password) throw new Error("Bitte das Passwort eingeben.");
+      demoCloud = { ...demoCloud, signed_in: true, email: email.trim().toLowerCase() };
+      return cloudView();
+    },
+    cloudSignOut: async () => { demoCloud = { ...demoCloud, signed_in: false, email: "" }; return cloudView(); },
+    cloudSync: async () => {
+      if (!demoCloud.signed_in) throw new Error("Nicht angemeldet.");
+      demoCloud = { ...demoCloud, syncing: true };
+      emit({ type: "cloud", status: cloudView() });
+      await new Promise(r => setTimeout(r, 700));
+      demoCloud = { ...demoCloud, syncing: false, last_sync: Math.floor(Date.now() / 1000), summary: "Alles auf dem neuesten Stand.", error: "" };
+      emit({ type: "cloud", status: cloudView() });
+      return cloudView();
+    },
+    cloudSetAuto: async (enabled) => { demoCloud = { ...demoCloud, auto: enabled }; return cloudView(); },
+    cloudDeleteAccount: async () => { demoCloud = { ...demoCloud, signed_in: false, email: "" }; return cloudView(); },
     localUsage: async () => usage,
     resetLocalUsage: async () => {
       usage = { today: emptyTotals(), month: emptyTotals(), total: emptyTotals(), last: null };

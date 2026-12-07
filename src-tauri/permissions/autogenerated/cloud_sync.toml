@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-sync"
+description = "Enables the cloud_sync command without any pre-configured scope."
+commands.allow = ["cloud_sync"]
+
+[[permission]]
+identifier = "deny-cloud-sync"
+description = "Denies the cloud_sync command without any pre-configured scope."
+commands.deny = ["cloud_sync"]

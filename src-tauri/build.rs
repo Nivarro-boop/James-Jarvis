@@ -22,6 +22,16 @@ fn main() {
     };
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(out.join("google-client.json"), client).expect("Google-Client einbetten");
+
+    // Eigenes Supabase-Projekt für Konten (Adresse und öffentlicher Schlüssel), nicht im Repository.
+    let source = "supabase.local.json";
+    println!("cargo:rerun-if-changed={source}");
+    let project = match std::fs::read(source) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
+        Err(error) => panic!("Supabase-Konfiguration nicht lesbar: {error}"),
+    };
+    std::fs::write(out.join("supabase.json"), project).expect("Supabase-Projekt einbetten");
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "get_bootstrap",
@@ -32,6 +42,22 @@ fn main() {
             "check_api_key",
             "local_models",
             "local_download",
+            "models_search",
+            "models_details",
+            "models_installed",
+            "models_pull",
+            "models_cancel",
+            "models_delete",
+            "cloud_status",
+            "cloud_schema",
+            "cloud_configure",
+            "cloud_reset",
+            "cloud_sign_up",
+            "cloud_sign_in",
+            "cloud_sign_out",
+            "cloud_sync",
+            "cloud_set_auto",
+            "cloud_delete_account",
             "refresh_connectors",
             "check_connector",
             "screenshot_text",

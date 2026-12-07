@@ -27,7 +27,8 @@ export type UiEvent =
   | { type: "routine"; id: number; prompt: string; text: string }
   | { type: "money_engine"; status: unknown }
   | { type: "jobs_changed" }
-  | { type: "settings_changed" };
+  | { type: "settings_changed" }
+  | { type: "cloud"; status: import("./backend").CloudStatus };
 
 export type { ChatMessage } from "./chatLogic";
 

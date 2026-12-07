@@ -83,8 +83,12 @@ impl Db {
     }
 
     pub fn delete_skill(&self, id: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("DELETE FROM skills WHERE id = ?1", [id])? > 0)
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        super::sync::mark_deleted(&tx, "skills", id)?;
+        let deleted = tx.execute("DELETE FROM skills WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// Nachrichten früherer Gespräche, die alle Wörter enthalten, neueste zuerst.

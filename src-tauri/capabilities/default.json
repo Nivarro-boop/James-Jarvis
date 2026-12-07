@@ -67,6 +67,22 @@
     "allow-check-job-actions",
     "allow-resolve-job-action",
     "allow-retry-job",
+    "allow-models-search",
+    "allow-models-details",
+    "allow-models-installed",
+    "allow-models-pull",
+    "allow-models-cancel",
+    "allow-models-delete",
+    "allow-cloud-status",
+    "allow-cloud-schema",
+    "allow-cloud-configure",
+    "allow-cloud-reset",
+    "allow-cloud-sign-up",
+    "allow-cloud-sign-in",
+    "allow-cloud-sign-out",
+    "allow-cloud-sync",
+    "allow-cloud-set-auto",
+    "allow-cloud-delete-account",
     "allow-window-toggle-maximize"
   ]
 }

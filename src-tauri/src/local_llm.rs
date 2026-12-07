@@ -99,11 +99,18 @@ pub fn is_context_variant(model: &str) -> bool {
     model.len() > 6 && model.ends_with("-james")
 }
 
+/// Varianten mit großem Kontext, die in diesem Programmlauf schon angelegt wurden.
+static READY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Nach dem Löschen eines Modells: Die Variante wird beim nächsten Gebrauch neu angelegt.
+pub fn forget_context_model(variant: &str) {
+    READY.lock().unwrap().remove(variant);
+}
+
 /// Legt einmal je Modell die Variante mit großem Kontext an (`/api/create`) und liefert ihren Namen.
 /// Klappt das nicht, bleibt es beim Originalmodell.
 pub async fn ollama_context_model(model: &str) -> String {
-    static READY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::LazyLock::new(Default::default);
     if !valid_model_id(model) || is_context_variant(model) {
         return model.to_string();
     }
@@ -382,11 +389,16 @@ pub async fn discover(provider: &str, saved_port: u16) -> Result<LocalModels, St
 /// Model names as LM Studio and Ollama write them; nothing that could act as a command option.
 pub fn valid_model_id(model: &str) -> bool {
     !model.is_empty()
-        && model.len() <= 120
+        && model.len() <= 200
         && !model.starts_with('-')
         && model
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._:@-".contains(c))
+}
+
+/// Ollama ist auf diesem PC installiert (Programm gefunden).
+pub fn ollama_installed() -> bool {
+    ollama_binary().is_some()
 }
 
 fn ollama_binary() -> Option<PathBuf> {
@@ -497,6 +509,10 @@ mod tests {
         assert!(!valid_model_id("a b"));
         assert!(!valid_model_id("x;calc"));
         assert!(!valid_model_id(""));
+        assert!(valid_model_id(
+            "hf.co/bartowski/Llama-3.3-Nemotron-Super-49B-v1.5-GGUF:Q4_K_M"
+        ));
+        assert!(!valid_model_id(&"a".repeat(201)));
     }
 
     #[test]

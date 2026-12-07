@@ -15,6 +15,8 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "history", description: "Gespeicherte Gespräche öffnen", action: "history" },
   { name: "status", description: "Verbrauch und Kosten öffnen", action: "usage" },
   { name: "model", description: "KI-Anbieter und Modell öffnen", action: "settings" },
+  { name: "models", description: "Modelle von Hugging Face laden", action: "models" },
+  { name: "account", description: "Konto und Abgleich öffnen", action: "account" },
   { name: "repeat", description: "Letzte Antwort vorlesen", action: "repeat" },
 ];
 

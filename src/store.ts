@@ -1,7 +1,7 @@
 // Zentraler UI-Zustand. Events vom Rust-Kern landen hier.
 
 import { create } from "zustand";
-import { getBackend } from "./backend";
+import { getBackend, type CloudStatus } from "./backend";
 import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
@@ -55,6 +55,8 @@ interface Store {
   autopilot: AutopilotStatus;
   /** Fortschritt des Modell-Downloads (0 bis 1); null, wenn keiner läuft oder der Anbieter keinen meldet. */
   modelDownload: number | null;
+  /** Letzter Stand des Konto-Abgleichs aus dem Kern; null, bis einer gemeldet wird. */
+  cloudStatus: CloudStatus | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
   send: (text: string, attachments?: SendAttachment[]) => Promise<void>;
@@ -127,6 +129,14 @@ export function runAppCommand(command: AppCommand): void {
     default:
       useStore.setState({ appRequest: { command, n: (store.appRequest?.n ?? 0) + 1 } });
   }
+}
+
+/** Gleiche Einstellungen, unabhängig von der Reihenfolge der Felder. */
+function sameSettings(a: unknown, b: unknown): boolean {
+  const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted)
+    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sorted((value as Record<string, unknown>)[k])]))
+    : value;
+  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 }
 
 /** James stellt eine Freigabe auch laut, damit man sie ohne Blick auf den Bildschirm beantworten kann. */
@@ -285,6 +295,7 @@ export const useStore = create<Store>((set, get) => ({
   localUsage: null,
   autopilot: AUTOPILOT_IDLE,
   modelDownload: null,
+  cloudStatus: null,
 
   updateSettings: (settings) => {
     if (settings.speak === false) stopReading();
@@ -511,6 +522,16 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     }
     case "download":
       if (ev.name === "model") set({ modelDownload: ev.done ? null : Math.min(1, Math.max(0, Number(ev.progress) || 0)) });
+      break;
+    case "cloud":
+      set({ cloudStatus: ev.status });
+      break;
+    case "settings_changed":
+      // Auch Änderungen aus dem Konto-Abgleich (Name, Stadt, Stimme) sofort übernehmen.
+      // Nach eigenem Speichern ist der Stand schon da; dann nichts doppelt laden.
+      void getBackend().then(b => b.bootstrap()).then(boot => {
+        if (boot?.settings && !sameSettings(boot.settings, get().settings)) get().updateSettings(boot.settings);
+      }).catch(() => {});
       break;
     default:
       break;

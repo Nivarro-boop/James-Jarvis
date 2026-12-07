@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod research;
 pub mod schedule;
 pub mod skills;
+pub mod sync;
 
 pub struct Db {
     pub(crate) conn: Mutex<Connection>,
@@ -37,9 +38,10 @@ CREATE TABLE IF NOT EXISTS routines (id INTEGER PRIMARY KEY, prompt TEXT NOT NUL
 
 /// So viele Gespräche bleiben gespeichert; ältere entfallen beim Anlegen eines neuen.
 pub const MAX_CONVERSATIONS: i64 = 200;
-// Nachrichten-IDs ordnen auch Gespräche innerhalb derselben angezeigten Minute.
+// Zuletzt geändert zuerst; Nachrichten-IDs ordnen Gespräche innerhalb derselben Minute.
+// Aus dem Konto übernommene Gespräche sortieren so nach ihrem Stand, nicht nach dem Einfügen.
 const CONVERSATION_ORDER: &str =
-    "(SELECT MAX(id) FROM messages WHERE conversation_id = conversations.id) DESC, id DESC";
+    "updated DESC, (SELECT MAX(id) FROM messages WHERE conversation_id = conversations.id) DESC, id DESC";
 
 /// Titel eines Gesprächs: der Anfang der ersten Frage, einzeilig und kurz.
 pub fn conversation_title(text: &str) -> String {
@@ -74,6 +76,7 @@ impl Db {
         conn.execute_batch(engine::SCHEMA)?;
         conn.execute_batch(jobs::SCHEMA)?;
         conn.execute_batch(crate::usage::SCHEMA)?;
+        sync::migrate(&conn)?;
         let has_generation: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('earning_run') WHERE name='generation')",
             [],
@@ -103,12 +106,16 @@ impl Db {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Löscht einen Eintrag; im Konto verschwindet er beim nächsten Abgleich ebenfalls.
     pub fn delete(&self, table: Table, id: i64) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        let n = conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        sync::mark_deleted(&tx, table.name(), id)?;
+        let n = tx.execute(
             &format!("DELETE FROM {} WHERE id = ?1", table.name()),
             params![id],
         )?;
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -239,9 +246,11 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Löscht ein Gespräch auf Wunsch des Nutzers, auch im Konto.
     pub fn delete_conversation(&self, conversation: i64) -> Result<bool> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        sync::mark_deleted(&tx, "conversations", conversation)?;
         let deleted = Self::delete_conversation_rows(&tx, conversation)?;
         tx.commit()?;
         Ok(deleted)

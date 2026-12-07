@@ -7,6 +7,9 @@ test("standalone slash commands map to the existing app actions", () => {
   assert.equal(findComposerCommand("/new").action, "new_chat");
   assert.equal(findComposerCommand("/jobs").action, "jobs");
   assert.equal(findComposerCommand("/status").action, "usage");
+  assert.equal(findComposerCommand("/models").action, "models");
+  assert.equal(findComposerCommand("/account").action, "account");
+  assert.deepEqual(matchingComposerCommands("mo", false).map(command => command.name), ["model", "models"]);
 });
 
 test("paths, multiline prompts, unknown commands and arguments stay regular messages", () => {

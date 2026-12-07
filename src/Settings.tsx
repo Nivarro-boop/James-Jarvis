@@ -12,13 +12,14 @@ import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { useWorkspaceDialog } from "./workspaceDialog";
+import { Account } from "./Account";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
-export type SettingsSection = "general" | "voice" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
-type Tab = "general" | "voice" | "advanced";
-/** Ältere Bereiche liegen jetzt in drei Reitern: Fenster und Start unter Allgemein, der Rest unter Erweitert. */
-const tabOf = (section: SettingsSection): Tab => section === "voice" ? "voice" : section === "general" || section === "desktop" ? "general" : "advanced";
-type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void };
+export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
+type Tab = "general" | "voice" | "account" | "advanced";
+/** Ältere Bereiche liegen in vier Reitern: Fenster und Start unter Allgemein, der Rest unter Erweitert. */
+const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
+type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
 /** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
@@ -38,7 +39,7 @@ const keyPages: Record<string, string> = {
 };
 /** Diese Stimmen stehen oben in der Auswahl, alle anderen unter „Weitere Stimmen“. */
 const MAIN_VOICES = new Set<string>(["james", "google_male", "google_female", "openai", "system"]);
-const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["advanced", "Erweitert"]];
+const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["account", "Konto"], ["advanced", "Erweitert"]];
 /** Offizielle Download-Seiten der Programme für lokale KI. */
 const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
 /** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
@@ -186,7 +187,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
   </>;
 }
 
-export function Settings({ initialSection = "general", settings, onSaved, onClose }: Props) {
+export function Settings({ initialSection = "general", settings, onSaved, onClose, onModels }: Props) {
   const dialog = useWorkspaceDialog();
   const onboarding = !settings.setup_done;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -253,23 +254,23 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   };
   const problems = setupProblems(draft, connected, keys);
   /** Bei der Einrichtung lädt die Stimme nach dem Start im Hintergrund (`updateSettings`). */
-  const save = async () => {
-    if (startBlocked) return;
+  const save = async (): Promise<boolean> => {
+    if (startBlocked) return false;
     const accountProblems = setupProblems(draft, connected, keys, false);
     if (accountProblems.length) {
       setError(accountProblems.join(" "));
       setSection("general");
-      return;
+      return false;
     }
     if (onboarding && draft.provider === "chatgpt" && !models.some(m => m.slug === draft.models.chatgpt)) {
       setError("Bitte lade zuerst die verfügbaren ChatGPT-Modelle erneut.");
       setSection("general");
-      return;
+      return false;
     }
     if (problems.length) {
       setError(problems.join(" "));
       setSection("voice");
-      return;
+      return false;
     }
     setWorking(true); setError(""); setNotice("");
     try {
@@ -292,10 +293,12 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       const boot = await backend.bootstrap();
       useStore.setState({ secrets: boot.secrets ?? {} });
       onSaved(boot.settings ?? next);
+      return true;
     } catch (e) {
       // Keys may already be stored although the settings were rejected.
       await refresh().catch(() => {});
       setError(messageOf(e));
+      return false;
     } finally { setWorking(false); }
   };
 
@@ -586,6 +589,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         {!localBusy && <div className="setting-actions">
           {scan?.status === "ready" && !scan.models.includes(DEFAULT_LOCAL_MODEL[selected as LocalProvider]) && <button type="button" className={localReady.length ? "" : "primary"} disabled={working} onClick={() => void scanLocal(true)}>{DEFAULT_LOCAL_LABEL} mit {LOCAL_NAMES[selected as LocalProvider]} herunterladen</button>}
           <button type="button" className={localReady.length ? "link-btn" : localMissing ? "" : "primary"} disabled={working} onClick={() => void scanLocal()}>{localReady.length ? "Liste aktualisieren" : "Erneut suchen"}</button>
+          {onModels && <button type="button" disabled={working} onClick={() => void save().then(ok => { if (ok) onModels(); })}>Weitere Modelle (Hugging Face) …</button>}
         </div>}
       </div>}
       {isLocal && !onboarding && <div className="setting-card auto-route">
@@ -689,6 +693,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         </>}
       </div>
     </>}
+    {section === "account" && <Account />}
     {section === "advanced" && <>
     <details className="settings-group" open={focus === "privacy"}><summary>Datenschutz und Gedächtnis</summary>
       <p>Was James darf. Gesperrte Bereiche blockiert der Rust-Kern.</p>
@@ -696,7 +701,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche und Aufträge lokal speichern</label>
       <label className="check"><input type="checkbox" checked={draft.self_learning !== false} onChange={e => update("self_learning", e.target.checked)} /> Selbst dazulernen: Nach Aufgaben merkt sich James Fakten und gelungene Abläufe (Fähigkeiten). Ansehen mit „Was hast du gelernt?“</label>
       <div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß James dauerhaft über dich. Sag „Merk dir, dass …“, um etwas hinzuzufügen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div>
-      <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
+      <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Mit einem Konto (Reiter „Konto“) gehen Gespräche, Gedächtnis, Notizen, Aufgaben, Fähigkeiten und Profil zusätzlich in dein Supabase-Projekt. Jede Person sieht dort nur ihre eigenen Daten. Einnahmen, Schlüssel und Freigaben bleiben auf diesem PC.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
     </details>
     <details className="settings-group" open={focus === "connections"}><summary>Verbindungen zu anderen Apps</summary><Connections connected={connected} act={act} working={working} /></details>
     <details className="settings-group" open={focus === "usage"}><summary>Verbrauch und Kosten</summary><UsageDetails draft={draft} update={update} /></details>

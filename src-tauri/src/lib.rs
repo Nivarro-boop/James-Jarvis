@@ -6,6 +6,7 @@ mod agent;
 mod attachments;
 mod autopilot;
 mod chatgpt;
+mod cloud;
 mod config;
 mod confirmations;
 mod connectors;
@@ -21,6 +22,7 @@ mod jobs;
 mod learning;
 mod local_llm;
 mod memory;
+mod models_hub;
 mod money_engine;
 mod network;
 mod oauth;
@@ -161,6 +163,8 @@ struct AppState {
     services: Arc<AppServices>,
     /// Verbrauch lokaler Modelle.
     usage: Arc<usage::UsageMeter>,
+    /// Konto bei Supabase und Abgleich.
+    cloud: Arc<cloud::Cloud>,
 }
 
 /// Dienste des Hauptprogramms für Werkzeuge und Befehle der Oberfläche.
@@ -771,6 +775,17 @@ impl AppState {
             http: http.clone(),
             chatgpt_lock: chatgpt_lock.clone(),
         });
+        let conversation = Arc::new(Mutex::new(None));
+        let cloud = Arc::new(cloud::Cloud::new(
+            dir.join("cloud.json"),
+            secrets.clone(),
+            db.clone(),
+            http.clone(),
+            settings.clone(),
+            settings_path.clone(),
+            conversation.clone(),
+            emitter(app),
+        ));
         Ok(Self {
             settings,
             settings_path,
@@ -782,7 +797,7 @@ impl AppState {
             registry: Arc::new(tools::Registry::standard().with_connectors(connectors.clone())),
             connectors,
             history: Arc::new(Mutex::new(Vec::new())),
-            conversation: Arc::new(Mutex::new(None)),
+            conversation,
             turn: Arc::new(AtomicU64::new(0)),
             busy: Arc::new(AtomicBool::new(false)),
             learner: Arc::new(learning::Learner::default()),
@@ -799,6 +814,7 @@ impl AppState {
                 usage::install(meter.clone());
                 meter
             },
+            cloud,
         })
     }
 }
@@ -861,9 +877,137 @@ async fn local_models(
 }
 
 /// Lädt ein Chatmodell mit LM Studio oder Ollama herunter (mehrere GB).
+/// Ollama meldet dabei den Fortschritt (Ereignis `download`, Name `model`).
 #[tauri::command]
-async fn local_download(provider: String, model: String) -> Result<(), String> {
+async fn local_download(app: AppHandle, provider: String, model: String) -> Result<(), String> {
+    if provider == "ollama" {
+        return pull_model(&app, &model).await;
+    }
     local_llm::download(&provider, &model).await
+}
+
+async fn pull_model(app: &AppHandle, model: &str) -> Result<(), String> {
+    let emit = emitter(app);
+    let result = models_hub::pull(model, |progress| {
+        emit(UiEvent::Download {
+            name: "model".into(),
+            progress,
+            done: false,
+            error: None,
+        })
+    })
+    .await;
+    emit(UiEvent::Download {
+        name: "model".into(),
+        progress: if result.is_ok() { 1.0 } else { 0.0 },
+        done: true,
+        error: result.as_ref().err().cloned(),
+    });
+    result
+}
+
+/// Sucht Sprachmodelle (GGUF) auf Hugging Face, die Ollama laden kann.
+#[tauri::command]
+async fn models_search(
+    state: State<'_, AppState>,
+    query: String,
+    sort: String,
+) -> Result<Vec<models_hub::HubModel>, String> {
+    models_hub::search(&state.http, &query, &sort).await
+}
+
+/// Varianten (Quantisierungen), Lizenz und Zugang eines Modells auf Hugging Face.
+#[tauri::command]
+async fn models_details(
+    state: State<'_, AppState>,
+    repo: String,
+) -> Result<models_hub::HubDetails, String> {
+    models_hub::details(&state.http, &repo).await
+}
+
+/// Ollama auf diesem PC: installiert, Modelle, laufender Download und Leistung des PCs.
+#[tauri::command]
+async fn models_installed() -> Result<models_hub::OllamaState, String> {
+    Ok(models_hub::ollama_state().await)
+}
+
+#[tauri::command]
+async fn models_pull(app: AppHandle, model: String) -> Result<(), String> {
+    pull_model(&app, &model).await
+}
+
+#[tauri::command]
+fn models_cancel() -> bool {
+    models_hub::cancel_pull()
+}
+
+#[tauri::command]
+async fn models_delete(model: String) -> Result<(), String> {
+    models_hub::delete(&model).await
+}
+
+#[tauri::command]
+fn cloud_status(state: State<'_, AppState>) -> cloud::CloudStatus {
+    state.cloud.status()
+}
+
+/// SQL für das eigene Supabase-Projekt (zum Kopieren in den SQL-Editor).
+#[tauri::command]
+fn cloud_schema() -> String {
+    cloud::SCHEMA_SQL.to_string()
+}
+
+#[tauri::command]
+async fn cloud_configure(
+    state: State<'_, AppState>,
+    url: String,
+    key: String,
+) -> Result<cloud::CloudStatus, String> {
+    state.cloud.configure(&url, &key).await
+}
+
+#[tauri::command]
+async fn cloud_reset(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
+    state.cloud.reset_config().await
+}
+
+#[tauri::command]
+async fn cloud_sign_up(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<cloud::SignUp, String> {
+    state.cloud.sign_up(&email, &password).await
+}
+
+#[tauri::command]
+async fn cloud_sign_in(
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<cloud::CloudStatus, String> {
+    state.cloud.sign_in(&email, &password).await
+}
+
+#[tauri::command]
+async fn cloud_sign_out(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
+    state.cloud.sign_out().await;
+    Ok(state.cloud.status())
+}
+
+#[tauri::command]
+async fn cloud_sync(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
+    state.cloud.sync().await
+}
+
+#[tauri::command]
+fn cloud_set_auto(state: State<'_, AppState>, enabled: bool) -> Result<cloud::CloudStatus, String> {
+    state.cloud.set_auto(enabled)
+}
+
+#[tauri::command]
+async fn cloud_delete_account(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
+    state.cloud.delete_account().await
 }
 
 fn pick_provider(
@@ -1043,6 +1187,7 @@ fn save_settings(
     if current.connectors != settings.connectors {
         spawn_connector_refresh(&state, settings.connectors.clone());
     }
+    state.cloud.note_settings(&current, &settings);
     *current = settings;
     if research_permissions_changed {
         state.db.research_changed.notify_one();
@@ -2140,7 +2285,10 @@ fn start_chat_turn(
         if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
             let mut current = conversation.lock().unwrap();
             match ctx.db.save_exchange(*current, &question, &answer) {
-                Ok(id) => *current = Some(id),
+                Ok(id) => {
+                    *current = Some(id);
+                    cloud::nudge();
+                }
                 Err(error) => emit(UiEvent::Error {
                     message: format!("Das Gespräch konnte nicht gespeichert werden: {error}"),
                 }),
@@ -2834,12 +2982,29 @@ pub fn run() {
             if !connectors.is_empty() {
                 spawn_connector_refresh(&state, connectors);
             }
+            tauri::async_runtime::spawn(state.cloud.clone().run());
             app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             local_models,
             local_download,
+            models_search,
+            models_details,
+            models_installed,
+            models_pull,
+            models_cancel,
+            models_delete,
+            cloud_status,
+            cloud_schema,
+            cloud_configure,
+            cloud_reset,
+            cloud_sign_up,
+            cloud_sign_in,
+            cloud_sign_out,
+            cloud_sync,
+            cloud_set_auto,
+            cloud_delete_account,
             refresh_connectors,
             check_connector,
             manage_earning_research,
