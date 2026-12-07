@@ -69,11 +69,15 @@ export function LiveVoice({ available, suspended, onActive }: {
   useEffect(() => {
     const onVisibility = () => { if (document.hidden) end(); };
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && current.current) end(); };
+    // Die Eingabeleiste beendet Live über dieses Ereignis („Tippen“ und „Beenden“).
+    const onEndRequest = () => { if (current.current) end(); };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("james:live-end", onEndRequest);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("james:live-end", onEndRequest);
       if (current.current) release(current.current);
     };
   }, []);

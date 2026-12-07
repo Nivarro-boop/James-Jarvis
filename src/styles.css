@@ -721,7 +721,11 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .send-button:hover:not(:disabled) { background: var(--accent-hover) !important; }
 .more-button { background: transparent; border-color: transparent; color: var(--muted); }
 .more-button[aria-expanded=true] { color: var(--accent); background: var(--glass-strong); }
-.composer-bar .live-indicator { flex: 1; padding-left: 10px; }
+.composer-bar .live-indicator { flex: 1; align-self: center; min-height: 42px; padding-left: 10px; font-weight: 550; }
+.live-type { flex: none; min-height: 42px; padding-inline: 16px; border-radius: 999px; background: #ffffff0a; border-color: var(--line-strong); }
+.live-type:hover:not(:disabled) { background: #6f5cff1a; border-color: #8b7bff80; }
+.live-end { flex: none; display: grid !important; place-items: center; width: 42px; min-height: 42px; padding: 0; border-radius: 50%; background: #ff5f7e; border-color: transparent; color: #ffffff; box-shadow: 0 6px 18px -6px #ff5f7eb3; }
+.live-end:hover:not(:disabled) { background: #ff7590; border-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

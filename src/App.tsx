@@ -16,7 +16,7 @@ import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
 
-import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Keyboard, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
@@ -326,6 +326,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   const [commandMenu, setCommandMenu] = useState<"auto" | "open" | "dismissed">("auto");
   const [selectedCommand, setSelectedCommand] = useState(-1);
   const menuButton = useRef<HTMLButtonElement>(null);
+  // „Tippen“ beendet James Live; sobald das Textfeld wieder da ist, bekommt es den Fokus.
+  const typeAfterLive = useRef(false);
+  useEffect(() => {
+    if (live || !typeAfterLive.current) return;
+    typeAfterLive.current = false;
+    field.current?.focus();
+  }, [live]);
   const optionsOpen = menu || live;
   const action = useStore(voiceAction);
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
@@ -443,7 +450,15 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       </li>)}
     </ul>}
     <form className="composer-bar" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      {live ? <span className="live-indicator"><AudioLines />James Live</span>
+      {live ? <>
+        <span className="live-indicator"><AudioLines />James Live</span>
+        <button type="button" className="live-type" title="James Live beenden und schreiben" onClick={() => {
+          typeAfterLive.current = true;
+          window.dispatchEvent(new Event("james:live-end"));
+        }}><Keyboard />Tippen</button>
+        <button type="button" className="live-end" aria-label="James Live beenden" title="James Live beenden (Esc)"
+          onClick={() => window.dispatchEvent(new Event("james:live-end"))}><X /></button>
+      </>
         : <button type="button" className={`mic-button${recording ? " recording" : ""}${stop ? " stop" : ""}`} id="speak-button"
           disabled={waiting || suspended || confirming} onClick={() => activateVoice(onSetup)}
           aria-label={VOICE_ACTION[action]} title={`${VOICE_ACTION[action]} (Leertaste)`}>
