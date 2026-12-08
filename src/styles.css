@@ -97,8 +97,6 @@ button.chip:hover:not(:disabled) { border-color: #7d8bff80; background: #5b6cff1
 .navigation button:hover:not(:disabled), .recent-chats button:hover:not(:disabled) { background: var(--glass-strong); border-color: transparent; color: var(--text); }
 .navigation button[aria-current=page] { background: #5b6cff24; color: #ededf5; }
 .navigation button[aria-current=page] svg { color: var(--accent); }
-.navigation .new-chat { border: 1px solid var(--line-strong); background: #ffffff0a; color: var(--text); margin: 5px 0 18px; }
-.new-chat svg { color: var(--accent); }
 .recent-chats { min-height: 0; margin-top: 30px; padding: 0 3px; }
 .recent-chats h2 { padding: 0 9px 6px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .045em; }
 .recent-chats button { min-height: 31px; padding: 5px 9px; }
@@ -900,6 +898,11 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .account-steps strong { color: var(--text); font-weight: 560; }
 .account-state { display: flex; align-items: center; gap: 8px; min-height: 24px; color: var(--text) !important; }
 .account-form { margin: 0; }
+.google-btn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin: 4px 0 2px; padding: 10px 14px; border-radius: 10px; background: #fff; color: #1f1f1f; border: 1px solid #dadce0; font-weight: 600; }
+.google-btn:hover:not(:disabled) { background: #f2f3f5; }
+.google-btn:disabled { opacity: .7; }
+.or-line { display: flex; align-items: center; gap: 10px; margin: 12px 0 6px; color: var(--muted); font-size: 12px; }
+.or-line::before, .or-line::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .account-danger summary { color: var(--muted); cursor: pointer; }
 .segmented { display: inline-flex; gap: 2px; margin: 4px 0 2px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: #ffffff05; }
 .segmented button { min-height: 30px; padding: 4px 14px; border-color: transparent; background: transparent; color: var(--muted); }
@@ -1030,3 +1033,32 @@ dialog.settings.models { width: min(880px, calc(100% - 32px)); max-height: min(9
 .memory-a { color: var(--muted); }
 .memory-clear { margin-left: auto; font-size: 12.5px; font-weight: 500; }
 .memory-privacy { font-size: 12px; margin-top: 4px; }
+
+.settings .memory-search { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 14px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--glass); }
+.memory-search svg { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.settings .memory-search input { flex: 1; min-width: 0; margin: 0; border: 0; background: transparent; padding: 10px 0; box-shadow: none; }
+.memory-search input:focus { outline: none; }
+.memory-search:focus-within { border-color: var(--accent); }
+
+/* Start: Nach dem Startbild gleiten Leiste, Kopf, Inhalt und Eingabe gestaffelt herein. */
+html.booting .app > .sidebar, html.booting .workspace > * { opacity: 0; }
+html.entering .app > .sidebar { animation: enter-side 620ms cubic-bezier(.2,.8,.2,1) 340ms both; }
+html.entering .workspace > .titlebar { animation: enter-down 560ms cubic-bezier(.2,.8,.2,1) 420ms both; }
+html.entering .workspace > .stage { animation: enter-stage 760ms cubic-bezier(.2,.8,.2,1) 480ms both; }
+html.entering .workspace > :last-child { animation: enter-up 620ms cubic-bezier(.2,.8,.2,1) 600ms both; }
+html.entering .app > .sidebar .navigation > * { animation: enter-side 520ms cubic-bezier(.2,.8,.2,1) both; }
+html.entering .app > .sidebar .navigation > :nth-child(1) { animation-delay: 460ms; }
+html.entering .app > .sidebar .navigation > :nth-child(2) { animation-delay: 510ms; }
+html.entering .app > .sidebar .navigation > :nth-child(3) { animation-delay: 560ms; }
+html.entering .app > .sidebar .navigation > :nth-child(4) { animation-delay: 610ms; }
+html.entering .app > .sidebar .navigation > :nth-child(n+5) { animation-delay: 660ms; }
+@keyframes enter-side { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
+@keyframes enter-down { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: none; } }
+@keyframes enter-up { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+@keyframes enter-stage { from { opacity: 0; transform: scale(.965); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+@media (prefers-reduced-motion: reduce) {
+  html.entering .app *, html.entering .app > .sidebar, html.entering .workspace > * { animation: none !important; }
+}
+html.booting dialog { visibility: hidden; }
+html.booting dialog::backdrop { opacity: 0; }
+html.entering dialog[open] { animation: enter-up 560ms cubic-bezier(.2,.8,.2,1) 420ms both; }

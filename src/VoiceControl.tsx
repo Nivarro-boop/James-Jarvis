@@ -372,7 +372,10 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     else { wakeStoppedByUser.current = false; void begin("wake"); }
   };
   const showMenu = menuOpen && !suspended;
-  if (!showMenu && mode === "off" && !error && !status) return null;
+  // Beim Hintergrund-Zuhören keine Zeile unter der Eingabe: Das Eingabefeld sagt schon „Sag ‚Hey James‘ …“.
+  const quietStatus = status.startsWith("Sag „Hey James“") ? "" : status;
+  const showMeter = phase === "recording" && mode === "once";
+  if (!showMenu && mode !== "once" && !error && !quietStatus) return null;
   return <div className="voice-area">
     {showMenu && <div className="voice-buttons">
       {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={toggleWake}
@@ -381,7 +384,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}
     </div>}
     {mode === "once" && <button type="button" className="chip" onClick={stop}>Aufnahme verwerfen</button>}
-    {phase === "recording" && <meter className="mic-meter" min={0} max={1} value={level} aria-label="Mikrofonpegel" />}
-    {(status || error) && <small role={error ? "alert" : "status"}>{error || status}</small>}
+    {showMeter && <meter className="mic-meter" min={0} max={1} value={level} aria-label="Mikrofonpegel" />}
+    {(quietStatus || error) && <small role={error ? "alert" : "status"}>{error || quietStatus}</small>}
   </div>;
 }

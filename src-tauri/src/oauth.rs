@@ -32,7 +32,8 @@ fn parse_callback(line: &str, expected_path: &str, state: &str) -> Option<HashMa
             return None;
         }
     }
-    if params.get("state").map(String::as_str) != Some(state) {
+    // Leerer `state`: Der Schutz steckt dann in einem zufälligen Pfad (Supabase gibt keinen zurück).
+    if !state.is_empty() && params.get("state").map(String::as_str) != Some(state) {
         return None;
     }
     if params.contains_key("code") && params.contains_key("error") {

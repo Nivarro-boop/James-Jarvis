@@ -1,4 +1,4 @@
-import { Boxes, Brain, CircleUserRound, Plus, Settings2 } from "lucide-react";
+import { Boxes, Brain, CircleUserRound, Settings2 } from "lucide-react";
 import { getBackend } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
@@ -22,21 +22,17 @@ type Props = {
   onMemory: () => void;
 };
 
-/** Schmale Leiste: neues Gespräch, Modelle, Konto und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
+/** Schmale Leiste: Modelle, Gedächtnis, Konto und Einstellungen. Neues Gespräch: Knopf im Gespräch oder Strg+N. Verlauf und Money Engine liegen im Menü „Mehr“. */
 export function Navigation({ live, onSettings, onModels, onMemory }: Props) {
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
-  const blocked = !ready || live;
   return <aside className="sidebar rail">
     <div className="wordmark" data-tauri-drag-region title="James"><BrandMark /></div>
-    <nav className="navigation" aria-label="Hauptnavigation">
-      <button className="new-chat" type="button" title="Neues Gespräch (Strg+N)" aria-label="Neues Gespräch" disabled={blocked}
-        onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus /></button>
-    </nav>
-    <div className="navigation sidebar-bottom">
+    <div className="navigation" />
+    <nav className="navigation sidebar-bottom" aria-label="Hauptnavigation">
       <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle: lokale KI laden und wechseln" aria-label="Modelle"><Boxes /></button>
       <button type="button" onClick={onMemory} disabled={!ready || live} title="Gedächtnis: was James über dich weiß" aria-label="Gedächtnis"><Brain /></button>
       <button type="button" onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></button>
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>
-    </div>
+    </nav>
   </aside>;
 }

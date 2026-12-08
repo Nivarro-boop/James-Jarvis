@@ -1,7 +1,7 @@
 [package]
 name = "jarvis"
 version = "0.1.0"
-description = "Jarvis – persönlicher Desktop-Assistent"
+description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
 
 [lib]

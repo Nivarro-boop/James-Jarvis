@@ -39,6 +39,48 @@ fn template_messages(turn: &Turn<'_>) -> Value {
     Value::Array(messages)
 }
 
+fn tool_list(tools: &[super::ToolSpec]) -> Value {
+    Value::Array(
+        tools
+            .iter()
+            .map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}}))
+            .collect(),
+    )
+}
+
+/// Liest beim Tippen schon den Werkzeug-Teil des Prompts, damit die Frage gleich losgeht.
+/// Liegt er schon auf der Festplatte, lädt die Engine ihn nur. Fehler sind egal.
+pub fn warm(file: &str, tools: &[super::ToolSpec]) {
+    let Some(path) = engine::model_path(file).filter(|p| p.is_file()) else {
+        return;
+    };
+    let Ok(template) = engine::template_for(&path) else {
+        return;
+    };
+    let tools = tool_list(tools);
+    let messages = json!([
+        {"role": "system", "content": "\u{1}"},
+        {"role": "user", "content": "\u{2}"}
+    ]);
+    let Ok(rendered) = engine::template::render(&template, &messages, &tools) else {
+        return;
+    };
+    let Some(end) = rendered.find('\u{1}').filter(|end| *end > 0) else {
+        return;
+    };
+    let prompt = rendered[..end].to_string();
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let _ = engine::submit(Job {
+        path,
+        mode: crate::local_llm::memory_mode(),
+        stable: vec![prompt.len()],
+        prompt,
+        prefill_only: true,
+        stop: Arc::new(AtomicBool::new(false)),
+        events,
+    });
+}
+
 #[async_trait]
 impl Provider for LocalProvider {
     fn id(&self) -> &'static str {
@@ -56,14 +98,10 @@ impl Provider for LocalProvider {
             );
         }
         let template = engine::template_for(&path).map_err(anyhow::Error::msg)?;
-        let tools: Vec<Value> = turn
-            .tools
-            .iter()
-            .map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}}))
-            .collect();
-        let prompt =
-            engine::template::render(&template, &template_messages(&turn), &Value::Array(tools))
-                .map_err(anyhow::Error::msg)?;
+        let tools = tool_list(turn.tools);
+        let prompt = engine::template::render(&template, &template_messages(&turn), &tools)
+            .map_err(anyhow::Error::msg)?;
+        let stable = engine::template::stable_prefixes(&template, turn.system, &tools, &prompt);
         let stop = Arc::new(AtomicBool::new(false));
         let _guard = StopOnDrop(stop.clone());
         let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -71,6 +109,8 @@ impl Provider for LocalProvider {
             path,
             mode: crate::local_llm::memory_mode(),
             prompt,
+            stable,
+            prefill_only: false,
             stop,
             events,
         })

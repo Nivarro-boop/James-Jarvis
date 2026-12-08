@@ -118,6 +118,7 @@ interface Backend {
   cloudReset(): Promise<CloudStatus>;
   cloudSignUp(email: string, password: string): Promise<{ signed_in: boolean; confirm: boolean }>;
   cloudSignIn(email: string, password: string): Promise<CloudStatus>;
+  cloudSignInGoogle(): Promise<CloudStatus>;
   cloudSignOut(): Promise<CloudStatus>;
   cloudSync(): Promise<CloudStatus>;
   cloudSetAuto(enabled: boolean): Promise<CloudStatus>;
@@ -223,6 +224,7 @@ async function realBackend(): Promise<Backend> {
     cloudReset: () => invoke("cloud_reset"),
     cloudSignUp: (email, password) => invoke("cloud_sign_up", { email, password }),
     cloudSignIn: (email, password) => invoke("cloud_sign_in", { email, password }),
+    cloudSignInGoogle: () => invoke("cloud_sign_in_google"),
     cloudSignOut: () => invoke("cloud_sign_out"),
     cloudSync: () => invoke("cloud_sync"),
     cloudSetAuto: (enabled) => invoke("cloud_set_auto", { enabled }),
@@ -295,7 +297,7 @@ function mockBackend(): Backend {
     emit({ type: "confirm_resolved", id: confirm });
     return approved;
   };
-  let settings: any = { user_name: "", city: "", provider: "lmstudio", models: { lmstudio: "qwen/qwen3.5-4b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "james", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: true, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
+  let settings: any = { user_name: "", city: "", provider: "local", models: { local: "Qwen3.5-2B-Q4_K_M.gguf", lmstudio: "qwen/qwen3.5-2b", openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash" }, setup_done: false, speak: true, tts_engine: "james", speech_rate: 1, mic_enabled: false, transcription_model: "local", wake_word: true, clap_activation: true, hotkey: "Alt+J", autostart: false, connectors: [] };
   let secrets: Record<string, boolean> = {};
   const DEMO_HITS = [
     { title: "Beispiel: Tippfehler in einer Anleitung korrigieren", url: "https://github.com/search?q=label%3Abounty+is%3Aopen&type=issues", reward: "$50" },
@@ -340,7 +342,7 @@ function mockBackend(): Backend {
     { file: "Chat-9B-Instruct-F16.gguf", size: 17.9 * 1024 ** 3, quant: "F16", incomplete: false },
   ];
   let demoEngineLoaded: EngineLoaded | null = { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, context: 12288 };
-  let demoCloud: CloudStatus = { configured: false, builtin: false, url: "", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
+  let demoCloud: CloudStatus = { configured: true, builtin: true, url: "https://demo.supabase.co", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
   const cloudView = (): CloudStatus => ({ ...demoCloud, stored: { conversation: conversations.length, memory: memory.length, note: 0, task: 0, skill: 0 } });
   let memoryId = 1;
   // Gespeicherte Gespräche der Demo; nur im Speicher dieses Fensters.
@@ -1016,6 +1018,7 @@ function mockBackend(): Backend {
       demoCloud = { ...demoCloud, signed_in: true, email: email.trim().toLowerCase() };
       return cloudView();
     },
+    cloudSignInGoogle: async () => { demoCloud = { ...demoCloud, signed_in: true, email: "demo@gmail.com" }; return cloudView(); },
     cloudSignOut: async () => { demoCloud = { ...demoCloud, signed_in: false, email: "" }; return cloudView(); },
     cloudSync: async () => {
       if (!demoCloud.signed_in) throw new Error("Nicht angemeldet.");

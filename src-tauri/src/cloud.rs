@@ -696,6 +696,67 @@ impl Cloud {
         Ok(self.status())
     }
 
+    /// Anmelden mit Google über Supabase (PKCE). Öffnet den Browser; Supabase leitet danach
+    /// auf einen kurzlebigen Port auf diesem PC zurück. Im Supabase-Projekt muss Google als
+    /// Anbieter aktiv sein und `http://127.0.0.1:*/**` als Redirect-URL erlaubt sein.
+    pub async fn sign_in_google(&self) -> Result<CloudStatus, String> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use rand::distributions::{Alphanumeric, DistString};
+        use sha2::{Digest, Sha256};
+        let config = self.ready_config()?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Kein freier Port für die Anmeldung: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let (path, verifier) = {
+            let mut rng = rand::thread_rng();
+            (
+                format!("/auth/{}", Alphanumeric.sample_string(&mut rng, 32)),
+                Alphanumeric.sample_string(&mut rng, 64),
+            )
+        };
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let mut url = reqwest::Url::parse(&format!("{}/auth/v1/authorize", config.url))
+            .map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("provider", "google")
+            .append_pair("redirect_to", &format!("http://127.0.0.1:{port}{path}"))
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "s256");
+        open::that(url.as_str()).map_err(|e| format!("Browser ließ sich nicht öffnen: {e}"))?;
+        let params = crate::oauth::wait_for_callback(listener, &path, "")
+            .await
+            .map_err(|_| {
+                "Die Google-Anmeldung kam nicht zurück. Bitte erneut versuchen oder mit E-Mail anmelden."
+                    .to_string()
+            })?;
+        if let Some(error) = params
+            .get("error_description")
+            .or_else(|| params.get("error"))
+        {
+            return Err(format!("Google-Anmeldung abgebrochen: {error}"));
+        }
+        let code = params
+            .get("code")
+            .filter(|c| !c.is_empty())
+            .ok_or("Google lieferte keinen Anmeldecode.")?;
+        let body = self
+            .auth_post(
+                &config,
+                "token?grant_type=pkce",
+                json!({ "auth_code": code, "code_verifier": verifier }),
+            )
+            .await?;
+        let session = session_from(&config.url, &body, "")
+            .ok_or("Supabase lieferte keine gültige Anmeldung.")?;
+        self.store_session(&session)?;
+        self.link(&config, &session)?;
+        self.state.lock().unwrap().error.clear();
+        nudge();
+        self.announce();
+        Ok(self.status())
+    }
+
     /// Meldet ab; die Daten auf diesem PC bleiben.
     pub async fn sign_out(&self) {
         if let Some(session) = self.stored_session() {

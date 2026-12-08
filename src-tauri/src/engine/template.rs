@@ -115,6 +115,33 @@ pub fn render(template: &str, messages: &Value, tools: &Value) -> Result<String,
         .map_err(|e| format!("Die Chatvorlage des Modells ließ sich nicht anwenden: {e}"))
 }
 
+/// Wo im Prompt die Teile enden, die sich selten ändern (in Bytes): zuerst der Teil bis zum
+/// System-Text (bei Qwen: alle Werkzeuge), dann der Teil bis zur ersten Frage (mit System-Text).
+/// Die Engine liest diese Anfänge einmal und hebt sie auf, statt sie jedes Mal neu zu lesen.
+pub fn stable_prefixes(template: &str, system: &str, tools: &Value, prompt: &str) -> Vec<usize> {
+    // Mit Platzhaltern rendern: Wo der Platzhalter steht, endet der gleichbleibende Anfang.
+    // Gilt nur, wenn der echte Prompt genau so beginnt.
+    let end_at = |system: &str, user: &str, mark: char| {
+        let messages = serde_json::json!([
+            {"role": "system", "content": system},
+            {"role": "user", "content": user}
+        ]);
+        let out = render(template, &messages, tools).ok()?;
+        let end = out.find(mark)?;
+        (end > 0 && prompt.starts_with(&out[..end])).then_some(end)
+    };
+    let mut ends: Vec<usize> = [
+        end_at("\u{1}", "\u{2}", '\u{1}'),
+        end_at(system, "\u{2}", '\u{2}'),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    ends.sort_unstable();
+    ends.dedup();
+    ends
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +175,24 @@ mod tests {
         assert!(prompt.contains(r#"{"name": "get_weather", "arguments": {"city": "Wien"}}"#));
         assert!(prompt.contains("<tool_response>\nSonnig\n</tool_response>"));
         assert!(prompt.ends_with("<|im_start|>assistant\n"));
+    }
+
+    #[test]
+    fn stable_prefixes_end_before_system_text_and_before_the_question() {
+        let tools = json!([{"type": "function", "function": {"name": "t", "description": "d", "parameters": {}}}]);
+        let messages = json!([
+            {"role": "system", "content": "Du bist James."},
+            {"role": "user", "content": "Hallo"}
+        ]);
+        let prompt = render(CHATML, &messages, &tools).unwrap();
+        let ends = stable_prefixes(CHATML, "Du bist James.", &tools, &prompt);
+        // ChatML setzt den System-Text vor die Werkzeuge: Der erste Anfang ist dann sehr kurz.
+        assert_eq!(&prompt[..ends[0]], "<|im_start|>system\n");
+        assert!(prompt[..ends[1]].ends_with("<|im_start|>user\n"));
+        assert!(prompt[..ends[1]].contains("</tools>"));
+        // Anderer System-Text: Nur der Anfang davor gilt noch.
+        let other = stable_prefixes(CHATML, "Anders.", &tools, &prompt);
+        assert_eq!(other, vec![ends[0]]);
     }
 
     #[test]

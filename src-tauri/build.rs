@@ -63,6 +63,7 @@ fn main() {
             "cloud_reset",
             "cloud_sign_up",
             "cloud_sign_in",
+            "cloud_sign_in_google",
             "cloud_sign_out",
             "cloud_sync",
             "cloud_set_auto",

@@ -93,6 +93,7 @@
     "allow-cloud-reset",
     "allow-cloud-sign-up",
     "allow-cloud-sign-in",
+    "allow-cloud-sign-in-google",
     "allow-cloud-sign-out",
     "allow-cloud-sync",
     "allow-cloud-set-auto",

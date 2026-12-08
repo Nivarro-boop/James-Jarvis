@@ -1074,6 +1074,11 @@ async fn cloud_sign_in(
 }
 
 #[tauri::command]
+async fn cloud_sign_in_google(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
+    state.cloud.sign_in_google().await
+}
+
+#[tauri::command]
 async fn cloud_sign_out(state: State<'_, AppState>) -> Result<cloud::CloudStatus, String> {
     state.cloud.sign_out().await;
     Ok(state.cloud.status())
@@ -1960,7 +1965,24 @@ fn local_usage(state: State<'_, AppState>) -> serde_json::Value {
 #[tauri::command]
 fn warm_local_model(state: State<'_, AppState>) {
     let settings = state.settings.lock().unwrap().clone();
-    if settings.provider != "ollama" || !settings.setup_done {
+    if !settings.setup_done {
+        return;
+    }
+    if settings.provider == "local" {
+        // Eingebaute Engine: Werkzeug-Teil des Prompts vorlesen (oder von der Festplatte laden).
+        let google_connected = state.secrets.has("google_session");
+        let mut permissions = settings.tool_permissions.clone();
+        permissions.google_read &= google_connected;
+        permissions.google_write &= google_connected;
+        let specs = state.registry.specs_for(&permissions);
+        let mut file = settings.model_for("local");
+        if file.is_empty() {
+            file = engine::STANDARD_FILE.to_string();
+        }
+        std::thread::spawn(move || agent::providers::local::warm(&file, &specs));
+        return;
+    }
+    if settings.provider != "ollama" {
         return;
     }
     let model = settings.model_for("ollama");
@@ -3231,6 +3253,7 @@ pub fn run() {
             cloud_reset,
             cloud_sign_up,
             cloud_sign_in,
+            cloud_sign_in_google,
             cloud_sign_out,
             cloud_sync,
             cloud_set_auto,
