@@ -12,6 +12,7 @@ pub mod flashcards;
 pub mod google_more;
 pub mod google_tools;
 pub mod memory;
+pub mod own;
 pub mod paid_work;
 pub mod schedule;
 pub mod skills;
@@ -78,6 +79,21 @@ pub trait Services: Send + Sync {
     async fn autopilot(&self, action: &str, seconds: Option<i64>) -> anyhow::Result<Value>;
     /// Money Engine: "status" oder "run". Liefert ihren Zustand.
     async fn money_engine(&self, action: &str) -> anyhow::Result<Value>;
+    /// Aktuelle Einstellungen.
+    fn settings(&self) -> crate::config::Settings;
+    /// Ändert die Einstellungen: `change` bearbeitet eine Kopie, danach wird sie geprüft,
+    /// gespeichert und übernommen. Schlägt `change` oder die Prüfung fehl, bleibt alles, wie es war.
+    fn update_settings(
+        &self,
+        change: &mut dyn FnMut(&mut crate::config::Settings) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()>;
+    /// Prüft eine Verbindung, ohne sie zu speichern. Liefert die Namen ihrer Werkzeuge.
+    async fn check_connector(
+        &self,
+        connector: &crate::connectors::Connector,
+    ) -> anyhow::Result<Vec<String>>;
+    /// Verbindet die eingerichteten Apps neu und liefert ihren Zustand.
+    async fn refresh_connectors(&self) -> Vec<crate::connectors::Status>;
 }
 
 #[async_trait]
@@ -174,6 +190,10 @@ impl Registry {
             Arc::new(autopilot::MoneyStatus),
             Arc::new(autopilot::AutopilotStatus),
             Arc::new(autopilot::MoneyEngineTool),
+            Arc::new(own::ChangeSetting),
+            Arc::new(own::ListConnectors),
+            Arc::new(own::AddConnector),
+            Arc::new(own::RemoveConnector),
         ]);
         Self {
             tools,
@@ -225,9 +245,167 @@ impl Registry {
     }
 }
 
+/// Werkzeug, mit dem die eingebaute KI weitere Werkzeuge findet. Der Agent beantwortet es selbst.
+pub const FIND_TOOLS: &str = "find_tools";
+
+/// Werkzeuge, die die eingebaute KI immer sieht. Alle anderen findet sie mit [`FIND_TOOLS`]:
+/// So bleibt der Prompt klein, passt auch im Sparmodus in den Kontext und ist schneller gelesen.
+pub const CORE_TOOLS: &[&str] = &[
+    "clock",
+    "calc",
+    "get_weather",
+    "web_search",
+    "read_webpage",
+    "open_app",
+    "open_link",
+    "set_timer",
+    "set_reminder",
+    "add_note",
+    "add_task",
+    "list_tasks",
+    "remember",
+    "music_search",
+    "media_control",
+    "set_volume",
+    "find_files",
+    "use_skill",
+    "save_skill",
+    "change_setting",
+];
+
+/// Höchstens so viele Treffer liefert [`find_tools`].
+const FOUND_TOOLS_MAX: usize = 5;
+
+pub fn find_tools_spec() -> ToolSpec {
+    ToolSpec {
+        name: FIND_TOOLS.into(),
+        description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Dateien, \
+                      Fenster, Lautstärke, Lernkarten, Routinen, Erinnerungen, Notizen, Verbindungen zu Apps oder \
+                      Fähigkeiten. Liefert passende Werkzeuge mit Parametern; rufe sie danach direkt auf."
+            .into(),
+        parameters: json!({"type":"object","properties":{
+            "query":{"type":"string","description":"Stichwort, etwa „Mail“, „Lautstärke“ oder „Lernkarten“."}
+        },"required":["query"]}),
+    }
+}
+
+/// Was die eingebaute KI im Prompt sieht: die Kernwerkzeuge und, falls es mehr gibt, `find_tools`.
+/// Die Reihenfolge folgt `specs`, damit der Werkzeugteil des Prompts gleich bleibt.
+pub fn offered_tools(specs: &[ToolSpec]) -> Vec<ToolSpec> {
+    let mut offered: Vec<ToolSpec> = specs
+        .iter()
+        .filter(|spec| CORE_TOOLS.contains(&spec.name.as_str()))
+        .cloned()
+        .collect();
+    if offered.len() < specs.len() {
+        offered.push(find_tools_spec());
+    }
+    offered
+}
+
+/// Wortanfang zum Vergleichen, damit „Erinnerung“ auch „erinnere“ findet.
+fn stem(word: &str) -> String {
+    word.chars().take(5).collect()
+}
+
+/// Antwort auf `find_tools`: die passendsten Werkzeuge aus `specs` mit Beschreibung und Parametern.
+pub fn find_tools(specs: &[ToolSpec], args: &Value) -> String {
+    let query = args["query"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    let words: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .map(stem)
+        .collect();
+    let candidates = specs.iter().filter(|spec| spec.name != FIND_TOOLS);
+    let mut scored: Vec<(usize, &ToolSpec)> = candidates
+        .clone()
+        .map(|spec| {
+            // Werkzeuge verbundener Apps heißen oft gemischt, etwa „readFile“.
+            let name = spec.name.replace('_', " ").to_lowercase();
+            let text = spec.description.to_lowercase();
+            let score = words
+                .iter()
+                .map(|word| {
+                    if name.contains(word.as_str()) {
+                        3
+                    } else if text.contains(word.as_str()) {
+                        1
+                    } else {
+                        0
+                    }
+                })
+                .sum();
+            (score, spec)
+        })
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    // Stabil: Bei gleicher Punktzahl bleibt die Reihenfolge der Registry.
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    if scored.is_empty() {
+        let names: Vec<&str> = candidates.map(|spec| spec.name.as_str()).collect();
+        return format!(
+            "Kein Werkzeug passt zu „{query}“. Vorhanden sind: {}. Suche mit einem dieser Namen erneut.",
+            names.join(", ")
+        );
+    }
+    let found: Vec<Value> = scored
+        .iter()
+        .take(FOUND_TOOLS_MAX)
+        .map(|(_, spec)| {
+            json!({"name": spec.name, "description": spec.description, "parameters": spec.parameters})
+        })
+        .collect();
+    format!(
+        "Passende Werkzeuge. Rufe das richtige jetzt direkt mit seinem Namen auf:\n{}",
+        serde_json::to_string(&found).unwrap_or_default()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_tools_exist_and_stay_small() {
+        let specs = Registry::standard().specs();
+        for name in CORE_TOOLS {
+            assert!(specs.iter().any(|s| s.name == *name), "{name} fehlt");
+        }
+        let offered = offered_tools(&specs);
+        assert_eq!(offered.len(), CORE_TOOLS.len() + 1);
+        assert_eq!(offered.last().unwrap().name, FIND_TOOLS);
+        // Etwa 4 Zeichen je Token: der Werkzeugteil bleibt unter rund 3000 Tokens.
+        let size = serde_json::to_string(
+            &offered
+                .iter()
+                .map(|s| json!([s.name, s.description, s.parameters]))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .len();
+        assert!(size < 12_000, "Kernwerkzeuge sind {size} Zeichen groß");
+        // Nur Kernwerkzeuge: kein Suchwerkzeug nötig.
+        let core: Vec<ToolSpec> = offered[..CORE_TOOLS.len()].to_vec();
+        assert_eq!(offered_tools(&core).len(), CORE_TOOLS.len());
+    }
+
+    #[test]
+    fn find_tools_matches_names_and_descriptions() {
+        let specs = Registry::standard().specs();
+        let found = find_tools(&specs, &json!({"query": "Lautstärke"}));
+        assert!(found.contains("set_volume"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "search_gmail"}));
+        assert!(found.contains("\"search_gmail\""), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Lernkarten"}));
+        assert!(found.contains("flashcards_add"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "xyzzy"}));
+        assert!(found.starts_with("Kein Werkzeug"), "{found}");
+        assert!(found.contains("set_volume"));
+    }
 
     #[test]
     fn registry_exposes_specs_and_lookup() {

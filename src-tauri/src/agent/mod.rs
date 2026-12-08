@@ -44,6 +44,25 @@ fn is_transient(error: &anyhow::Error) -> bool {
         .any(|code| text.contains(code))
 }
 
+/// Antwort auf ungültige Argumente. Mit falschen Feldern hat das Modell das Werkzeug meist nur
+/// beim Namen gekannt (die eingebaute KI sieht nicht alle Schemas): Es bekommt das Schema für
+/// den nächsten Versuch. Gesperrte Werkzeuge und verbundene Apps bekommen nur den Fehler.
+pub(crate) fn retry_hint(
+    error: &str,
+    call: &providers::ToolCall,
+    tool: &dyn crate::tools::Tool,
+    permissions: &crate::security::ToolPermissions,
+) -> String {
+    if !permissions.allows(&call.name) || call.name.starts_with("mcp_") {
+        return error.to_string();
+    }
+    format!(
+        "{error} Rufe {} erneut auf, mit genau diesen Parametern und den Angaben aus der Frage des Nutzers: {}",
+        call.name,
+        tool.parameters()
+    )
+}
+
 /// Error text of a turn that the user stopped.
 pub const CANCELLED: &str = "Antwort abgebrochen.";
 
@@ -582,6 +601,16 @@ async fn run_turn_at(
             anyhow::bail!("Das Modell lieferte keine Antwort. Bitte erneut versuchen.");
         }
 
+        // Fremde Felder weg, bevor der Aufruf in den Verlauf kommt; verbundene Apps prüfen selbst.
+        for call in &mut calls {
+            if call.name.starts_with("mcp_") {
+                continue;
+            }
+            if let Some(tool) = registry.get(&call.name) {
+                crate::security::drop_unknown_fields(&mut call.arguments, &tool.parameters());
+            }
+        }
+
         // Antwort des Modells in den Verlauf.
         let mut assistant = Msg::assistant(buffer.clone());
         assistant.provider_data = provider_data;
@@ -604,6 +633,21 @@ async fn run_turn_at(
         let mut results: Vec<Option<Msg>> = vec![None; calls.len()];
         let mut ready: Vec<(usize, std::sync::Arc<dyn crate::tools::Tool>, String)> = Vec::new();
         for (index, call) in calls.iter().enumerate() {
+            // Die eingebaute KI sieht nur die Kernwerkzeuge und sucht den Rest hier.
+            if call.name == crate::tools::FIND_TOOLS {
+                emit(UiEvent::Activity {
+                    id: call.id.clone(),
+                    tool: call.name.clone(),
+                    label: "Passendes Werkzeug suchen".into(),
+                    status: "done".into(),
+                    detail: None,
+                });
+                results[index] = Some(Msg::tool_result(
+                    &call.id,
+                    crate::tools::find_tools(&specs, &call.arguments),
+                ));
+                continue;
+            }
             let tool = match registry.get(&call.name) {
                 Some(t) if !(depth > 0 && call.name == DELEGATE_TOOL) => t,
                 _ => {
@@ -631,7 +675,10 @@ async fn run_turn_at(
                     status: "denied".into(),
                     detail: Some(error.to_string()),
                 });
-                results[index] = Some(Msg::tool_result(&call.id, error.to_string()));
+                results[index] = Some(Msg::tool_result(
+                    &call.id,
+                    retry_hint(&error.to_string(), call, &*tool, &ctx.permissions),
+                ));
                 continue;
             }
             let label: String = tool.label(&call.arguments).chars().take(180).collect();
@@ -1157,7 +1204,7 @@ mod tests {
         vec![
             Msg::user(question),
             call,
-            Msg::tool_result(id, &"Suchergebnis ".repeat(200)),
+            Msg::tool_result(id, "Suchergebnis ".repeat(200)),
             Msg::assistant(answer),
         ]
     }

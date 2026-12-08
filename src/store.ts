@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { getBackend, type CloudStatus } from "./backend";
-import { canListen } from "./localStt";
+import { canListen, setVoiceGpu } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
@@ -305,6 +305,7 @@ export const useStore = create<Store>((set, get) => ({
       set({ messages: [], activities: [], panels: [], focusedPanel: null, confirms: [], conversationVersion: get().conversationVersion + 1 });
     }
     set({ settings });
+    setVoiceGpu(settings.memory_mode === "normal");
     void prepareLocalVoice(settings);
   },
 
@@ -317,6 +318,7 @@ export const useStore = create<Store>((set, get) => ({
         unsubscribe = backend.onEvent((ev) => apply(ev, set, get));
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
+        setVoiceGpu(boot.settings?.memory_mode === "normal");
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
         // Die Stimme lädt erst beim ersten Vorlesen: Der Start bleibt schnell und braucht wenig Arbeitsspeicher.
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }

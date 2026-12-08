@@ -88,6 +88,8 @@ pub const CLICK_ONLY_TOOLS: &[&str] = &[
     "forget_skill",
     "delete_routine",
     "start_autopilot",
+    // Eine neue Verbindung startet ein beliebiges Programm auf diesem PC.
+    "add_connector",
 ];
 
 /// Darf ein gesprochenes „Ja“ diese Freigabe erteilen? Nicht bei folgenreichen Aktionen und
@@ -107,6 +109,9 @@ impl ToolPermissions {
             // Rechnen und Anzeigen ohne Daten des Nutzers.
             "clock" | "calc" | "quiz" | "study_timer" | "unit_convert" | "date_calc"
             | "random_pick" | "set_timer" | "delegate_tasks" => true,
+            // Eigene Einstellungen: nur eine feste Auswahl ohne Rechte, Anbieter oder Schlüssel.
+            "change_setting" => true,
+            "list_connectors" | "add_connector" | "remove_connector" => self.connectors,
             "currency_convert" | "news_headlines" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" => self.web,
@@ -167,6 +172,17 @@ pub fn validate_connector_arguments(args: &Value) -> Result<()> {
         bail!("Werkzeugargumente müssen ein Objekt sein.");
     }
     Ok(())
+}
+
+/// Entfernt Felder, die das Schema nicht kennt. Kleine Modelle mischen gern Felder anderer
+/// Werkzeuge hinein; die Werkzeuge lesen sie ohnehin nicht. Alles Übrige prüft danach
+/// [`validate_arguments`] streng.
+pub fn drop_unknown_fields(args: &mut Value, schema: &Value) {
+    if let (Some(object), Some(properties)) =
+        (args.as_object_mut(), schema["properties"].as_object())
+    {
+        object.retain(|key, _| properties.contains_key(key));
+    }
 }
 
 /// Reject unsupported schemas, unknown fields, oversized values and bad enums.
@@ -270,6 +286,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn unknown_fields_are_dropped_before_the_strict_check() {
+        let schema =
+            json!({"type":"object","properties":{"deck":{"type":"string"}},"required":["deck"]});
+        let mut args = json!({"deck": "Englisch", "use_when": "immer"});
+        assert!(validate_arguments(&args, &schema).is_err());
+        drop_unknown_fields(&mut args, &schema);
+        assert_eq!(args, json!({"deck": "Englisch"}));
+        assert!(validate_arguments(&args, &schema).is_ok());
+        // Kein Objekt: bleibt, wie es ist, und die Prüfung lehnt es ab.
+        let mut text = json!("x");
+        drop_unknown_fields(&mut text, &schema);
+        assert!(validate_arguments(&text, &schema).is_err());
+    }
+
+    #[test]
     fn quick_actions_skip_confirmation_only_when_enabled_and_never_for_risky_tools() {
         let mut p = ToolPermissions::default();
         assert!(p.quick);
@@ -291,6 +322,8 @@ mod tests {
         assert!(voice_confirmable("read_webpage") && voice_confirmable("window_action"));
         assert!(!voice_confirmable("run_powershell") && !voice_confirmable("send_gmail"));
         assert!(!voice_confirmable("mcp_github_create_issue"));
+        // Eine neue Verbindung startet ein Programm: nur per Klick.
+        assert!(!voice_confirmable("add_connector") && voice_confirmable("remove_connector"));
         // Ältere Einstellungen ohne das Feld: ungefährliche Aktionen laufen sofort.
         let old: ToolPermissions = serde_json::from_value(json!({ "web": true })).unwrap();
         assert!(old.quick);

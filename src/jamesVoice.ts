@@ -5,7 +5,7 @@
 // - die Satzpausen, die gleichmäßige Lautheit und der saubere Ein- und Ausklang (polishedWav).
 // Kein Text verlässt den PC; die Modelldateien werden einmal von Hugging Face geladen.
 
-import { hasGpu } from "./localStt";
+import { hasGpu, releaseWhenIdle } from "./localStt";
 import { pauseAfter, polishedWav } from "./kokoroText";
 import { deutscheAussprache } from "./deutschText";
 import { mixProfile, modelText, seededNoise, speechChunks, textIds, type Profile, type StyleJson } from "./jamesModel";
@@ -138,6 +138,7 @@ function profile(voice: EigeneStimme, report?: (file: string) => (loaded: number
 
 export async function jamesDownload(voice: EigeneStimme, onProgress?: (part: number) => void): Promise<void> {
   await Promise.all([load(onProgress, voice), profile(voice)]);
+  jamesIdle();
 }
 
 async function speakChunk(m: Loaded, voice: Profile, text: string, speed: number): Promise<Float32Array> {
@@ -170,6 +171,14 @@ async function speakChunk(m: Loaded, voice: Profile, text: string, speed: number
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+/** Nach drei Minuten ohne Vorlesen kommen die vier Stimmmodelle aus dem Speicher. */
+const jamesIdle = releaseWhenIdle(3 * 60_000, () => {
+  queue = queue.then(async () => {
+    const current = loading;
+    loading = null;
+    await current?.then(m => Promise.all([m.dp, m.encoder, m.estimator, m.vocoder].map(s => s.release()))).catch(() => {});
+  });
+});
 
 /** Spricht einen deutschen Text und liefert die Abschnitte samt Pause nach jedem Abschnitt. */
 export function jamesSamples(text: string, voice: EigeneStimme, speed = JAMES_SPEED): Promise<{ parts: Float32Array[]; pauses: number[]; sampleRate: number }> {
@@ -183,6 +192,7 @@ export function jamesSamples(text: string, voice: EigeneStimme, speed = JAMES_SP
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});
+  void result.finally(jamesIdle).catch(() => {});
   return result;
 }
 

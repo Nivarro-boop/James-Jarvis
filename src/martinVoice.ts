@@ -4,7 +4,7 @@
 
 import { espeakIpa } from "./piperVoice";
 import { kokoroVocab } from "./canoraVoice";
-import { hasGpu } from "./localStt";
+import { hasGpu, releaseWhenIdle } from "./localStt";
 import { kokoroPhonemes, pauseAfter, phonemeChunks, polishedWav } from "./kokoroText";
 
 const REPO = "Godelaune/Kokoro-82M-ONNX-German-Martin";
@@ -85,6 +85,14 @@ export async function readNpz(buffer: ArrayBuffer): Promise<Float32Array> {
 type Ort = typeof import("onnxruntime-web/webgpu");
 type Loaded = { ort: Ort; session: import("onnxruntime-web/webgpu").InferenceSession; style: Float32Array; vocab: Record<string, number> };
 let loading: Promise<Loaded> | null = null;
+/** Nach drei Minuten ohne Vorlesen kommt das Stimmmodell aus dem Speicher; es lädt beim nächsten Mal neu. */
+const martinIdle = releaseWhenIdle(3 * 60_000, () => {
+  queue = queue.then(async () => {
+    const current = loading;
+    loading = null;
+    await current?.then(l => l.session.release()).catch(() => {});
+  });
+});
 
 function load(onProgress?: (part: number) => void): Promise<Loaded> {
   if (!loading) loading = (async () => {
@@ -116,6 +124,7 @@ function load(onProgress?: (part: number) => void): Promise<Loaded> {
 
 export async function martinDownload(onProgress?: (part: number) => void): Promise<void> {
   await load(onProgress);
+  martinIdle();
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -143,6 +152,7 @@ export function martinSamples(text: string, speed = MARTIN_SPEED): Promise<{ par
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});
+  void result.finally(martinIdle).catch(() => {});
   return result;
 }
 

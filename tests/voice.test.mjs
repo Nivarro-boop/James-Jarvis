@@ -153,6 +153,24 @@ test("local speech recognition needs no OpenAI key and drops Whisper silence phr
   assert.equal(cleanTranscript("Was läuft heute im ZDF?"), "Was läuft heute im ZDF?");
 });
 
+test("voice models are released only after a quiet pause and use the GPU only in normal memory mode", async (t) => {
+  const { releaseWhenIdle, setVoiceGpu, hasGpu } = await import("../src/localStt.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let released = 0;
+  const idle = releaseWhenIdle(1000, () => { released++; });
+  idle();
+  t.mock.timers.tick(900);
+  idle(); // Erneute Nutzung schiebt die Freigabe hinaus.
+  t.mock.timers.tick(900);
+  assert.equal(released, 0);
+  t.mock.timers.tick(100);
+  assert.equal(released, 1);
+  t.mock.timers.tick(5000);
+  assert.equal(released, 1);
+  setVoiceGpu(false);
+  assert.equal(await hasGpu(), false);
+});
+
 test("Kokoro voices get clean phonemes in short chunks and James is the default", async () => {
   const { kokoroPhonemes, phonemeChunks } = await import("../src/kokoroText.ts");
   const { localVoice, voiceChoice } = await import("../src/voiceChoice.ts");

@@ -1160,13 +1160,11 @@ mod tests {
     #[test]
     fn cli_migration_matches_schema() {
         // `supabase db push` nutzt die Migration, der Knopf „SQL kopieren“ schema.sql: beide gleich halten.
-        let migration =
-            include_str!("../../supabase/migrations/20261207000000_james_records.sql");
-        assert_eq!(migration.replace("
-", "
-"), SCHEMA_SQL.replace("
-", "
-"));
+        let migration = include_str!("../../supabase/migrations/20261207000000_james_records.sql");
+        assert_eq!(
+            migration.replace("\r\n", "\n"),
+            SCHEMA_SQL.replace("\r\n", "\n")
+        );
     }
 
     #[test]

@@ -234,9 +234,24 @@ pub fn reflection_prompt(transcript: &str, skills: &[Value], memory: &[(i64, Str
         .iter()
         .map(|(_, fact)| format!("\n- {fact}"))
         .collect();
+    // Im Gespräch genutzte Fähigkeiten mit ihren Schritten, damit die Selbstprüfung sie gezielt verbessern kann.
+    let lower = transcript.to_lowercase();
     let abilities: String = skills
         .iter()
-        .map(|s| format!("\n- {}: {}", field(s, "name"), field(s, "use_when")))
+        .map(|s| {
+            let name = field(s, "name");
+            let mut line = format!("\n- {name}: {}", field(s, "use_when"));
+            // Genutzt heißt: Ein Werkzeug wie use_skill bekam ihren Namen. Nur erwähnt („Wetter?“) zählt nicht.
+            let argument = format!(
+                "\"name\":{}",
+                serde_json::to_string(&name.to_lowercase()).unwrap_or_default()
+            );
+            if !name.is_empty() && lower.contains(&argument) {
+                line.push_str("\n  Im Gespräch genutzt. Bisherige Schritte:\n  ");
+                line.push_str(&field(s, "steps").replace('\n', "\n  "));
+            }
+            line
+        })
         .collect();
     format!(
         "Du bist James und prüfst rückblickend dein letztes Gespräch, um dazuzulernen.\n\
@@ -248,7 +263,10 @@ pub fn reflection_prompt(transcript: &str, skills: &[Value], memory: &[(i64, Str
          2. skills: Hast du eine Aufgabe mit mehreren Schritten erfolgreich gelöst, die wiederkommen kann, beschreibe den Ablauf \
          als Fähigkeit: name (kurz), use_when (wann sie passt), steps (nummerierte Schritte mit Werkzeugnamen und dem, was gut \
          funktioniert hat oder zu vermeiden ist). Hast du eine vorhandene Fähigkeit genutzt und einen besseren Weg gefunden oder \
-         wurdest korrigiert, gib sie unter GLEICHEM Namen verbessert zurück. Höchstens 2. Keine Fähigkeit für einfache Einzelfragen \
+         wurdest korrigiert, gib sie unter GLEICHEM Namen verbessert zurück (vollständige Schritte, nicht nur die Änderung). \
+         Ging ein Schritt schief (Fehler, falsches Werkzeug, Rückfrage des Nutzers), schreibe hinein, was stattdessen funktioniert hat. \
+         Hast du ein Werkzeug erst mit find_tools gesucht, nenne in den Schritten seinen genauen Namen, damit du es nächstes Mal \
+         direkt aufrufst. Höchstens 2. Keine Fähigkeit für einfache Einzelfragen \
          und nichts, was nur eine Webseite oder Mail verlangt hat.\n\
          3. Gibt es nichts zu lernen, liefere leere Listen. Lieber nichts als Unsinn.\n\
          Antworte nur mit JSON: {{\"facts\": [\"...\"], \"skills\": [{{\"name\": \"...\", \"use_when\": \"...\", \"steps\": \"...\"}}]}}\n\n\
@@ -522,6 +540,17 @@ mod tests {
         assert_eq!(applied["skills"][0]["created"], true);
         assert!(extract_json("kein json").is_err());
         assert!(reflection_prompt("x", &[], &[]).contains("Gedächtnis:\n(leer)"));
+        // Genutzte Fähigkeiten kommen mit ihren Schritten, andere nur mit Name und Zweck.
+        let skills = [
+            json!({"name": "Wetter", "use_when": "Morgens", "steps": "1. get_weather\n2. sagen"}),
+            json!({"name": "Mails", "use_when": "Post", "steps": "1. search_gmail"}),
+        ];
+        let prompt = reflection_prompt("James nutzt use_skill {\"name\":\"Wetter\"}", &skills, &[]);
+        assert!(prompt.contains("Bisherige Schritte:\n  1. get_weather\n  2. sagen"));
+        assert!(!prompt.contains("search_gmail"));
+        // Nur erwähnt, nicht aufgerufen: keine Schritte.
+        let prompt = reflection_prompt("Nutzer: Mails und Wetter?", &skills, &[]);
+        assert!(!prompt.contains("Bisherige Schritte"));
         // Suche in gespeicherten Gesprächen.
         db.save_exchange(
             None,

@@ -57,7 +57,7 @@ pub fn warm(file: &str, tools: &[super::ToolSpec]) {
     let Ok(template) = engine::template_for(&path) else {
         return;
     };
-    let tools = tool_list(tools);
+    let tools = tool_list(&crate::tools::offered_tools(tools));
     let messages = json!([
         {"role": "system", "content": "\u{1}"},
         {"role": "user", "content": "\u{2}"}
@@ -98,7 +98,9 @@ impl Provider for LocalProvider {
             );
         }
         let template = engine::template_for(&path).map_err(anyhow::Error::msg)?;
-        let tools = tool_list(turn.tools);
+        // Nur die Kernwerkzeuge in den Prompt; den Rest findet das Modell mit find_tools.
+        let offered = crate::tools::offered_tools(turn.tools);
+        let tools = tool_list(&offered);
         let prompt = engine::template::render(&template, &template_messages(&turn), &tools)
             .map_err(anyhow::Error::msg)?;
         let stable = engine::template::stable_prefixes(&template, turn.system, &tools, &prompt);
@@ -139,9 +141,11 @@ impl Provider for LocalProvider {
                 None => anyhow::bail!("Die eingebaute KI-Engine hat die Antwort abgebrochen."),
             }
         }
+        // Auch gefundene Werkzeuge haben ein Schema, obwohl sie nicht im Prompt standen.
         let schema_of = |name: &str| {
             turn.tools
                 .iter()
+                .chain(&offered)
                 .find(|t| t.name == name)
                 .map(|t| t.parameters.clone())
         };
@@ -198,5 +202,133 @@ mod tests {
             json!({"city": "Wien"})
         );
         assert_eq!(rendered[3]["role"], "tool");
+    }
+
+    /// Eine Runde mit dem echten Standardmodell über denselben Weg wie in James.
+    fn run_real(
+        system: &str,
+        messages: &[Msg],
+        specs: &[super::super::ToolSpec],
+    ) -> (String, Vec<ToolCall>) {
+        let provider = LocalProvider {
+            file: engine::STANDARD_FILE.into(),
+        };
+        let mut text = String::new();
+        let mut calls = Vec::new();
+        let started = Instant::now();
+        tauri::async_runtime::block_on(async {
+            let mut sink = |chunk: Chunk| match chunk {
+                Chunk::Text(piece) => text.push_str(&piece),
+                Chunk::ToolCall(call) => calls.push(call),
+                _ => {}
+            };
+            provider
+                .run(
+                    Turn {
+                        system,
+                        messages,
+                        tools: specs,
+                    },
+                    &mut sink,
+                )
+                .await
+                .unwrap();
+        });
+        eprintln!(
+            "Nach {:?}: {text:?} {:?}",
+            started.elapsed(),
+            calls
+                .iter()
+                .map(|c| format!("{} {}", c.name, c.arguments))
+                .collect::<Vec<_>>()
+        );
+        (text, calls)
+    }
+
+    /// Fragt weiter, bis das Modell ein Werkzeug außer find_tools mit gültigen Argumenten aufruft.
+    /// find_tools und ungültige Argumente beantwortet der Test wie der Agent.
+    fn call_after_search(
+        system: &str,
+        question: &str,
+        specs: &[super::super::ToolSpec],
+    ) -> ToolCall {
+        let registry = crate::tools::Registry::standard();
+        let permissions = crate::security::ToolPermissions::default();
+        let mut messages = vec![Msg::user(question)];
+        for _ in 0..4 {
+            let (_, calls) = run_real(system, &messages, specs);
+            let mut call = calls
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("Kein Werkzeug für „{question}“"));
+            let answer = if call.name == crate::tools::FIND_TOOLS {
+                crate::tools::find_tools(specs, &call.arguments)
+            } else {
+                let tool = registry
+                    .get(&call.name)
+                    .unwrap_or_else(|| panic!("Unbekanntes Werkzeug: {call:?}"));
+                crate::security::drop_unknown_fields(&mut call.arguments, &tool.parameters());
+                let checked =
+                    crate::security::validate_arguments(&call.arguments, &tool.parameters());
+                // Wie ein Fehler beim Ausführen: Die Verbindung ohne Befehl lehnt das Werkzeug selbst ab.
+                let built = (call.name == "add_connector")
+                    .then(|| crate::tools::own::connector_from(&call.arguments, &[]).err())
+                    .flatten();
+                match (checked, built) {
+                    (Ok(()), None) => return call,
+                    (Ok(()), Some(error)) => format!("Fehler: {error}"),
+                    (Err(error), _) => {
+                        crate::agent::retry_hint(&error.to_string(), &call, &*tool, &permissions)
+                    }
+                }
+            };
+            let mut assistant = Msg::assistant("");
+            assistant.tool_calls = Some(vec![call.clone()]);
+            messages.push(assistant);
+            messages.push(Msg::tool_result(&call.id, answer));
+        }
+        panic!("Nach vier Versuchen kein gültiger Aufruf für „{question}“");
+    }
+
+    #[test]
+    #[ignore = "lädt das echte Modell (rund 2 GB Arbeitsspeicher)"]
+    fn real_model_finds_tools_outside_the_core_in_extra_mode() {
+        let path = engine::model_path(engine::STANDARD_FILE).unwrap();
+        assert!(path.is_file(), "Modell fehlt: {}", path.display());
+        // Wenigster Arbeitsspeicher: Der Prompt mit allen Werkzeugen passte hier nicht hinein.
+        crate::local_llm::set_memory_mode("extra");
+        let settings = crate::config::Settings::default();
+        let system = crate::agent_system_prompt(&settings);
+        let specs = crate::tools::Registry::standard().specs_for(&settings.tool_permissions);
+
+        // Kernwerkzeug: direkt.
+        let call = call_after_search(&system, "Sprich bitte ein bisschen langsamer.", &specs);
+        assert_eq!(call.name, "change_setting", "{call:?}");
+        assert_eq!(call.arguments["name"], "speech_rate", "{call:?}");
+        let mut slower = settings.clone();
+        crate::tools::own::apply_setting(&mut slower, "speech_rate", &call.arguments["value"])
+            .unwrap();
+        assert!(slower.speech_rate < settings.speech_rate, "{call:?}");
+
+        // Nicht im Prompt: erst suchen, dann aufrufen.
+        let call = call_after_search(&system, "Stell die Lautstärke auf 30 Prozent.", &specs);
+        assert_eq!(call.name, "set_volume", "{call:?}");
+
+        let call = call_after_search(
+            &system,
+            "Erstelle mir eine Lernkarte: Vorderseite Hund, Rückseite dog.",
+            &specs,
+        );
+        assert_eq!(call.name, "flashcards_add", "{call:?}");
+
+        let call = call_after_search(
+            &system,
+            "Richte die MCP-Verbindung „Dateien“ ein: npx -y @modelcontextprotocol/server-filesystem C:\\Temp",
+            &specs,
+        );
+        assert_eq!(call.name, "add_connector", "{call:?}");
+        assert_eq!(call.arguments["command"], "npx", "{call:?}");
+
+        engine::unload();
     }
 }

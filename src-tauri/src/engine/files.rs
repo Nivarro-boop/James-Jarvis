@@ -311,6 +311,8 @@ pub async fn download(
 }
 
 /// Ziele beim Komprimieren: Name im Dateinamen und llama.cpp-Dateityp.
+/// Der Cast bleibt: Unter Linux und macOS sind C-Enums `u32`, unter Windows `i32`.
+#[allow(clippy::unnecessary_cast)]
 const TARGETS: [(&str, i32); 2] = [
     ("Q8_0", llama_cpp_sys_2::LLAMA_FTYPE_MOSTLY_Q8_0 as i32),
     ("Q4_K_M", llama_cpp_sys_2::LLAMA_FTYPE_MOSTLY_Q4_K_M as i32),

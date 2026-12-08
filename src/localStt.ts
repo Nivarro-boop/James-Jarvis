@@ -9,7 +9,28 @@ type Transcriber = (audio: Float32Array, options: Record<string, unknown>) => Pr
 
 let loading: Promise<Transcriber> | null = null;
 
+/** Grafikkarte für Stimme und Spracherkennung nur im Speichermodus „Normal“. Über WebGPU liegen die
+ *  Modelle ungepackt im Grafikprozess von WebView2 (mehrere GB); auf der CPU reicht ein Bruchteil. */
+let gpuAllowed = false;
+export function setVoiceGpu(allowed: boolean): void { gpuAllowed = allowed; }
+
+/** Gibt ein Modell nach einer Pause frei; jede Nutzung schiebt die Freigabe hinaus. */
+export function releaseWhenIdle(ms: number, release: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return () => { clearTimeout(timer); timer = setTimeout(release, ms); };
+}
+const STT_IDLE_MS = 3 * 60_000;
+/** Laufende Erkennungen: Während einer Erkennung bleibt das Modell geladen; ihr Ende stellt die Uhr neu. */
+let sttBusy = 0;
+const sttIdle = releaseWhenIdle(STT_IDLE_MS, () => {
+  if (sttBusy > 0) return;
+  const current = loading;
+  loading = null;
+  void current?.then(run => (run as unknown as { dispose?: () => Promise<unknown> }).dispose?.()).catch(() => {});
+});
+
 export async function hasGpu(): Promise<boolean> {
+  if (!gpuAllowed) return false;
   try { return !!(await (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu?.requestAdapter()); }
   catch { return false; }
 }
@@ -52,6 +73,8 @@ export function loadLocalStt(onProgress?: (part: number) => void): Promise<Trans
     });
     return run as unknown as Transcriber;
   })().catch(error => { loading = null; throw error; });
+  // Auch nach einem Download aus den Einstellungen ohne Erkennung bleibt das Modell nicht dauerhaft im Speicher.
+  if (!sttBusy) void loading.then(sttIdle, () => {});
   return loading;
 }
 
@@ -80,10 +103,16 @@ export function cleanTranscript(text: string): string {
 }
 
 export async function transcribeLocally(blob: Blob): Promise<string> {
-  const [run, audio] = await Promise.all([loadLocalStt(), decode(blob)]);
-  // The recorder allows 45 seconds. Whisper processes 30-second windows.
-  const result = await run(audio, { language: "german", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 });
-  return cleanTranscript((Array.isArray(result) ? result[0]?.text : result.text) ?? "");
+  sttBusy++;
+  try {
+    const [run, audio] = await Promise.all([loadLocalStt(), decode(blob)]);
+    // The recorder allows 45 seconds. Whisper processes 30-second windows.
+    const result = await run(audio, { language: "german", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 });
+    return cleanTranscript((Array.isArray(result) ? result[0]?.text : result.text) ?? "");
+  } finally {
+    sttBusy--;
+    sttIdle();
+  }
 }
 
 /** Kann James zuhören? Lokal braucht es keinen Schlüssel, OpenAI schon. */
