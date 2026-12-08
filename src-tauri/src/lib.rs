@@ -1765,6 +1765,71 @@ fn list_memory(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>, Str
     state.db.memory_entries().map_err(|e| e.to_string())
 }
 
+/// Alles, was James sich merkt, für das Gedächtnis-Fenster: Fakten, frühere Gespräche und Fähigkeiten.
+#[tauri::command]
+fn memory_overview(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let settings = state.settings.lock().unwrap().clone();
+    let facts = state.db.memory_entries().map_err(|e| e.to_string())?;
+    let episodes = state.db.episode_entries().map_err(|e| e.to_string())?;
+    let skills = state.db.list_skills().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "enabled": settings.tool_permissions.memory,
+        "episodes_enabled": settings.tool_permissions.memory && settings.save_history,
+        "facts": facts,
+        "episodes": episodes,
+        "skills": skills,
+        "max_facts": memory::MAX_FACTS,
+    }))
+}
+
+/// Der Nutzer trägt selbst etwas ins Gedächtnis ein.
+#[tauri::command]
+fn add_memory(state: State<'_, AppState>, fact: String) -> Result<i64, String> {
+    let fact = memory::clean_fact(&fact)?;
+    let facts = state.db.list_memory().map_err(|e| e.to_string())?;
+    if facts.iter().any(|(_, f)| f.eq_ignore_ascii_case(&fact)) {
+        return Err("Das weiß James schon.".into());
+    }
+    if facts.len() >= memory::MAX_FACTS {
+        return Err(format!(
+            "Das Gedächtnis ist voll ({} Einträge). Lösche zuerst etwas.",
+            memory::MAX_FACTS
+        ));
+    }
+    let id = state
+        .db
+        .add_text(db::Table::Memory, &fact)
+        .map_err(|e| e.to_string())?;
+    cloud::nudge();
+    Ok(id)
+}
+
+/// Der Nutzer berichtigt einen Gedächtnis-Eintrag.
+#[tauri::command]
+fn update_memory(state: State<'_, AppState>, id: i64, fact: String) -> Result<bool, String> {
+    let fact = memory::clean_fact(&fact)?;
+    let changed = state
+        .db
+        .update_memory(id, &fact)
+        .map_err(|e| e.to_string())?;
+    if changed {
+        cloud::nudge();
+    }
+    Ok(changed)
+}
+
+/// Vergisst ein früheres Gespräch im Gesprächsgedächtnis. Der Verlauf selbst bleibt.
+#[tauri::command]
+fn delete_episode(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    state.db.delete_episode(id).map_err(|e| e.to_string())
+}
+
+/// Vergisst alle früheren Gespräche im Gesprächsgedächtnis.
+#[tauri::command]
+fn clear_episodes(state: State<'_, AppState>) -> Result<usize, String> {
+    state.db.clear_episodes().map_err(|e| e.to_string())
+}
+
 /// Löscht einen Gedächtnis-Eintrag; der Nutzer löst das selbst in den Einstellungen aus.
 #[tauri::command]
 fn delete_memory(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
@@ -2253,6 +2318,26 @@ fn start_chat_turn(
         }
         if settings.tool_permissions.memory {
             system.push_str(&memory::prompt_block(&facts));
+            if settings.save_history {
+                // Gesprächsgedächtnis: Worüber zuletzt gesprochen wurde, ohne das laufende Gespräch.
+                let current = conversation
+                    .lock()
+                    .unwrap()
+                    .map(db::episodes::episode_key)
+                    .unwrap_or_default();
+                let budget = match settings.provider.as_str() {
+                    "ollama" => local_llm::memory_mode().episode_budget(),
+                    "lmstudio" => local_llm::MemoryMode::Normal.episode_budget(),
+                    _ => 3_000,
+                };
+                let episodes: Vec<(String, String)> = db
+                    .recent_episodes(&current, 6)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| (e.updated, e.summary))
+                    .collect();
+                system.push_str(&memory::episodes_block(&episodes, budget));
+            }
             system.push_str(&learning::skills_prompt(
                 &ctx.db.list_skills().unwrap_or_default(),
             ));
@@ -2325,12 +2410,19 @@ fn start_chat_turn(
         {
             learner.after_turn(raw_provider, &local, initial_len, &question);
         }
+        // Gesprächsgedächtnis: Kurzfassung des ganzen Gesprächs, bevor der Verlauf weitergeht.
+        let episode = (result.is_ok() && settings.save_history && settings.tool_permissions.memory)
+            .then(|| agent::episode_summary(&local))
+            .flatten();
         *history.lock().unwrap() = local;
         if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
             let mut current = conversation.lock().unwrap();
             match ctx.db.save_exchange(*current, &question, &answer) {
                 Ok(id) => {
                     *current = Some(id);
+                    if let Some(summary) = &episode {
+                        let _ = ctx.db.save_episode(&db::episodes::episode_key(id), summary);
+                    }
                     cloud::nudge();
                 }
                 Err(error) => emit(UiEvent::Error {
@@ -3119,6 +3211,11 @@ pub fn run() {
             flashcards_session,
             flashcards_grade,
             delete_skill,
+            memory_overview,
+            add_memory,
+            update_memory,
+            delete_episode,
+            clear_episodes,
             delete_routine,
             list_jobs,
             cancel_job,

@@ -110,6 +110,15 @@ impl MemoryMode {
         (self.context() as usize).saturating_sub(7000).max(2000) * 3
     }
 
+    /// Platz für frühere Gespräche im Systemprompt, in Bytes.
+    pub fn episode_budget(self) -> usize {
+        match self {
+            Self::Normal => 2_400,
+            Self::Spar => 1_200,
+            Self::Extra => 600,
+        }
+    }
+
     /// Tokens, die Ollama auf einmal einliest. Kleinere Stapel brauchen weniger Grafikspeicher.
     pub fn batch(self) -> Option<u32> {
         match self {

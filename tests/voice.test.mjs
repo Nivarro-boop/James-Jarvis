@@ -284,6 +284,7 @@ test("short app commands are handled locally, everything else goes to James", as
   assert.equal(appCommand("Zeig den Verlauf"), "history");
   assert.equal(appCommand("Money Engine"), "money");
   assert.equal(appCommand("Öffne die Modelle"), "models");
+  assert.equal(appCommand("Zeig das Gedächtnis"), "memory");
   assert.equal(appCommand("Mein Konto"), "account");
   assert.equal(appCommand("Welches Modell bist du?"), null);
   assert.equal(appCommand("Schließen"), "close");

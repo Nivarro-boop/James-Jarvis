@@ -13,6 +13,18 @@ type Listener = (ev: UiEvent) => void;
 export type VoiceServerStatus = { installed: boolean; running: boolean; ready: boolean; device: string; error: string };
 
 export interface MemoryEntry { id: number; fact: string; created: string }
+/** Kurzfassung eines früheren Gesprächs im Gesprächsgedächtnis. */
+export interface EpisodeEntry { id: number; updated: string; summary: string }
+export interface SkillEntry { id: number; name: string; use_when: string; steps: string; uses: number; source: string; updated: string }
+/** Alles, was James sich merkt. */
+export interface MemoryOverview {
+  enabled: boolean;
+  episodes_enabled: boolean;
+  facts: MemoryEntry[];
+  episodes: EpisodeEntry[];
+  skills: SkillEntry[];
+  max_facts: number;
+}
 export interface ConversationInfo { id: number; title: string; updated: string }
 export interface StoredLine { role: string; text: string }
 export interface Connector { id: string; name: string; kind: "stdio" | "http"; command: string; args: string[]; url: string; enabled: boolean }
@@ -120,6 +132,11 @@ interface Backend {
   deleteRoutine(id: number): Promise<boolean>;
   listMemory(): Promise<MemoryEntry[]>;
   deleteMemory(id: number): Promise<boolean>;
+  memoryOverview(): Promise<MemoryOverview>;
+  addMemory(fact: string): Promise<number>;
+  updateMemory(id: number, fact: string): Promise<boolean>;
+  deleteEpisode(id: number): Promise<boolean>;
+  clearEpisodes(): Promise<number>;
   listConversations(): Promise<ConversationInfo[]>;
   openConversation(id: number): Promise<StoredLine[]>;
   deleteConversation(id: number): Promise<boolean>;
@@ -213,6 +230,11 @@ async function realBackend(): Promise<Backend> {
     deleteRoutine: (id) => invoke("delete_routine", { id }),
     listMemory: () => invoke("list_memory"),
     deleteMemory: (id) => invoke("delete_memory", { id }),
+    memoryOverview: () => invoke("memory_overview"),
+    addMemory: (fact) => invoke("add_memory", { fact }),
+    updateMemory: (id, fact) => invoke("update_memory", { id, fact }),
+    deleteEpisode: (id) => invoke("delete_episode", { id }),
+    clearEpisodes: () => invoke("clear_episodes"),
     listConversations: () => invoke("list_conversations"),
     openConversation: (id) => invoke("open_conversation", { id }),
     deleteConversation: (id) => invoke("delete_conversation", { id }),
@@ -668,6 +690,10 @@ function mockBackend(): Backend {
   let demoSkills = [{ id: 1, name: "Beispiel: Wetter mit Kleidungstipp", use_when: "Wenn du morgens nach dem Wetter fragst",
     steps: "1. get_weather für die Heimatstadt\n2. Temperatur und Regen nennen\n3. Kurz sagen, ob Jacke oder Schirm nötig ist", uses: 3, source: "gelernt", updated: "2026-11-23 08:00" }];
   let demoRoutines: any[] = [];
+  let demoEpisodes: EpisodeEntry[] = [
+    { id: 2, updated: "2026-12-07 19:40", summary: "- Du: Was koche ich heute? — James: Gemüsecurry mit Reis, in 25 Minuten fertig.\n- Du: Ohne Kokosmilch? — James: Ja, mit Joghurt statt Kokosmilch." },
+    { id: 1, updated: "2026-12-06 09:12", summary: "- Du: Erinnere mich morgen an den Zahnarzt — James: Erledigt, morgen um 8 Uhr." },
+  ];
   // Autopilot der Vorschau: zeigt den Ablauf mit einem klar markierten Beispiel, reicht nichts ein.
   let pilot: any = { state: "idle", started: null, deadline: null, step: "", submitted: 0, limit: 3, results: [], demo: true,
     ledger: { income: {}, costs_usd: 0, pool_usd: 0, self_funded: false, percent: 50, price_per_million: 5, entries: [] } };
@@ -1001,6 +1027,23 @@ function mockBackend(): Backend {
     },
     listMemory: async () => memory,
     deleteMemory: async (id) => { const before = memory.length; memory = memory.filter((m) => m.id !== id); return memory.length < before; },
+    memoryOverview: async () => ({ enabled: true, episodes_enabled: true, facts: memory, episodes: demoEpisodes, skills: demoSkills, max_facts: 150 }),
+    addMemory: async (fact) => {
+      const clean = fact.trim().replace(/\s+/g, " ");
+      if (!clean) throw new Error("Der Eintrag ist leer.");
+      if (memory.some(m => m.fact.toLowerCase() === clean.toLowerCase())) throw new Error("Das weiß James schon.");
+      memory = [...memory, { id: ++memoryId, fact: clean, created: new Date().toISOString().slice(0, 16).replace("T", " ") }];
+      return memoryId;
+    },
+    updateMemory: async (id, fact) => {
+      const clean = fact.trim().replace(/\s+/g, " ");
+      if (!clean) throw new Error("Der Eintrag ist leer.");
+      const found = memory.some(m => m.id === id);
+      memory = memory.map(m => m.id === id ? { ...m, fact: clean } : m);
+      return found;
+    },
+    deleteEpisode: async (id) => { const before = demoEpisodes.length; demoEpisodes = demoEpisodes.filter(e => e.id !== id); return demoEpisodes.length < before; },
+    clearEpisodes: async () => { const count = demoEpisodes.length; demoEpisodes = []; return count; },
     previewVoice: async () => { throw new Error("Die Vorschau der Online-Stimmen benötigt die Desktop-App."); },
     synthesizeSpeech: async () => { throw new Error("Online-Stimmen sind nur in der Desktop-App verfügbar."); },
     voiceServerStatus: async () => ({ installed: false, running: false, ready: false, device: "", error: "" }),

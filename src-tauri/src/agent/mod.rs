@@ -144,6 +144,10 @@ fn split_summary(content: &str) -> (Vec<String>, &str) {
 
 /// Eine Zeile der Zusammenfassung für eine ältere Frage samt Antwort.
 fn summary_line(exchange: &[Msg]) -> Option<String> {
+    exchange_line(exchange, 180, 260)
+}
+
+fn exchange_line(exchange: &[Msg], question_chars: usize, answer_chars: usize) -> Option<String> {
     let question = exchange.iter().find(|m| m.role == "user")?;
     let (_, question) = split_summary(&question.content);
     let answer = exchange
@@ -153,11 +157,51 @@ fn summary_line(exchange: &[Msg]) -> Option<String> {
     Some(match answer {
         Some(answer) => format!(
             "- Du: {} — James: {}",
-            one_line(question, 180),
-            one_line(&answer.content, 260)
+            one_line(question, question_chars),
+            one_line(&answer.content, answer_chars)
         ),
-        None => format!("- Du: {} — (keine Antwort)", one_line(question, 180)),
+        None => format!(
+            "- Du: {} — (keine Antwort)",
+            one_line(question, question_chars)
+        ),
     })
+}
+
+/// Höchstgröße einer gemerkten Gesprächszusammenfassung.
+pub const EPISODE_MAX_BYTES: usize = 1_200;
+
+/// Kurzfassung eines ganzen Gesprächs für das Gesprächsgedächtnis: je Frage eine Zeile.
+/// Wird es zu lang, bleiben die erste Zeile (das Thema) und die neuesten.
+/// None, wenn das Gespräch noch keine fertige Antwort hat.
+pub fn episode_summary(history: &[Msg]) -> Option<String> {
+    let rounds = exchanges(history.to_vec());
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(first) = rounds
+        .first()
+        .and_then(|round| round.first())
+        .filter(|m| m.role == "user")
+    {
+        let (old, _) = split_summary(&first.content);
+        lines.extend(old.iter().map(|line| one_line(line, 300)));
+    }
+    let mut answered = false;
+    for round in &rounds {
+        let done = round.iter().any(|m| {
+            m.role == "assistant" && m.tool_calls.is_none() && !m.content.trim().is_empty()
+        });
+        if done {
+            answered = true;
+            lines.extend(exchange_line(round, 120, 160));
+        }
+    }
+    if !answered {
+        return None;
+    }
+    let size = |lines: &[String]| lines.iter().map(|line| line.len() + 1).sum::<usize>();
+    while lines.len() > 2 && size(&lines) > EPISODE_MAX_BYTES {
+        lines.remove(1);
+    }
+    Some(lines.join("\n"))
 }
 
 /// Teilt den Verlauf in Runden, die jeweils mit einer Nutzerfrage beginnen.
@@ -1183,6 +1227,32 @@ mod tests {
         for pair in history.windows(2) {
             assert_ne!(pair[0].role, pair[1].role);
         }
+    }
+
+    #[test]
+    fn episode_keeps_topic_and_newest_lines() {
+        assert!(episode_summary(&[Msg::user("Nur gefragt")]).is_none());
+        let mut history: Vec<Msg> = Vec::new();
+        for i in 0..30 {
+            history.push(Msg::user(format!("Frage {i}: {}", "Wort ".repeat(30))));
+            history.push(Msg::assistant(format!(
+                "Antwort {i}: {}",
+                "Satz ".repeat(40)
+            )));
+        }
+        let text = episode_summary(&history).unwrap();
+        assert!(text.len() <= EPISODE_MAX_BYTES);
+        assert!(text.starts_with("- Du: Frage 0:"));
+        assert!(text.contains("- Du: Frage 29:"));
+        assert!(!text.contains("Frage 5:"));
+        // Werkzeugschritte tauchen nicht auf.
+        let mut with_tools = tool_round("Wetter?", "Sonnig.", "w");
+        with_tools.extend(tool_round("Und morgen?", "Regen.", "x"));
+        let text = episode_summary(&with_tools).unwrap();
+        assert_eq!(
+            text,
+            "- Du: Wetter? — James: Sonnig.\n- Du: Und morgen? — James: Regen."
+        );
     }
 
     #[test]

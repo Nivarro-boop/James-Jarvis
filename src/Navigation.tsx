@@ -1,4 +1,4 @@
-import { Boxes, CircleUserRound, Plus, Settings2 } from "lucide-react";
+import { Boxes, Brain, CircleUserRound, Plus, Settings2 } from "lucide-react";
 import { getBackend } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
@@ -19,10 +19,11 @@ type Props = {
   live: boolean;
   onSettings: (section: SettingsSection) => void;
   onModels: () => void;
+  onMemory: () => void;
 };
 
 /** Schmale Leiste: neues Gespräch, Modelle, Konto und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
-export function Navigation({ live, onSettings, onModels }: Props) {
+export function Navigation({ live, onSettings, onModels, onMemory }: Props) {
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
   const blocked = !ready || live;
   return <aside className="sidebar rail">
@@ -33,6 +34,7 @@ export function Navigation({ live, onSettings, onModels }: Props) {
     </nav>
     <div className="navigation sidebar-bottom">
       <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle: lokale KI laden und wechseln" aria-label="Modelle"><Boxes /></button>
+      <button type="button" onClick={onMemory} disabled={!ready || live} title="Gedächtnis: was James über dich weiß" aria-label="Gedächtnis"><Brain /></button>
       <button type="button" onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></button>
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>
     </div>

@@ -7,6 +7,7 @@ use std::{path::Path, sync::Mutex};
 
 pub mod cards;
 pub mod engine;
+pub mod episodes;
 pub mod jobs;
 pub mod research;
 pub mod schedule;
@@ -75,6 +76,7 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(engine::SCHEMA)?;
         conn.execute_batch(jobs::SCHEMA)?;
+        conn.execute_batch(episodes::SCHEMA)?;
         conn.execute_batch(crate::usage::SCHEMA)?;
         sync::migrate(&conn)?;
         let has_generation: bool = conn.query_row(
@@ -258,12 +260,25 @@ impl Db {
 
     fn delete_conversation_rows(tx: &Transaction<'_>, conversation: i64) -> Result<bool> {
         tx.execute(
+            "DELETE FROM episodes WHERE session = ?1",
+            params![episodes::episode_key(conversation)],
+        )?;
+        tx.execute(
             "DELETE FROM messages WHERE conversation_id = ?1",
             params![conversation],
         )?;
         Ok(tx.execute(
             "DELETE FROM conversations WHERE id = ?1",
             params![conversation],
+        )? > 0)
+    }
+
+    /// Ändert einen Gedächtnis-Eintrag. Der Abgleich übernimmt die Änderung über den Trigger.
+    pub fn update_memory(&self, id: i64, fact: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute(
+            "UPDATE memory SET fact = ?1 WHERE id = ?2",
+            params![fact, id],
         )? > 0)
     }
 

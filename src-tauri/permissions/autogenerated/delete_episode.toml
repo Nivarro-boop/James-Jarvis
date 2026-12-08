@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-episode"
+description = "Enables the delete_episode command without any pre-configured scope."
+commands.allow = ["delete_episode"]
+
+[[permission]]
+identifier = "deny-delete-episode"
+description = "Denies the delete_episode command without any pre-configured scope."
+commands.deny = ["delete_episode"]

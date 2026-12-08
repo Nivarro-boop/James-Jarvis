@@ -8,6 +8,7 @@ test("standalone slash commands map to the existing app actions", () => {
   assert.equal(findComposerCommand("/jobs").action, "jobs");
   assert.equal(findComposerCommand("/status").action, "usage");
   assert.equal(findComposerCommand("/models").action, "models");
+  assert.equal(findComposerCommand("/memory").action, "memory");
   assert.equal(findComposerCommand("/account").action, "account");
   assert.deepEqual(matchingComposerCommands("mo", false).map(command => command.name), ["model", "models"]);
 });
