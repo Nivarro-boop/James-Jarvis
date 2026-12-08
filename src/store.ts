@@ -18,6 +18,7 @@ import { chime } from "./chime";
 import { learnedText } from "./learnedText";
 
 let initPromise: Promise<void> | null = null;
+let clearing = false;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
 const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
@@ -344,14 +345,18 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   clearHistory: async () => {
-    if (get().submitting || get().state === "thinking") return;
-    set({ submitting: true });
+    // Geht immer: Eine laufende Antwort bricht das Backend dafür ab.
+    if (clearing) return;
+    clearing = true;
+    stopReading();
     try {
       const backend = await getBackend(); await backend.clearHistory();
       stopReading();
-      set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
+      if (get().messages.length || get().activities.length || get().panels.length) {
+        set({ messages: [], activities: [], panels: [], focusedPanel: null, error: null, conversationVersion: get().conversationVersion + 1 });
+      } else set({ error: null, focusedPanel: null });
     } catch (e) { set({ error: String(e) }); }
-    finally { set({ submitting: false }); }
+    finally { clearing = false; }
   },
 
   openConversation: async (id) => {

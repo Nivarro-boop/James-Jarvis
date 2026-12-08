@@ -102,6 +102,8 @@ pub struct Installed {
 pub struct Pulling {
     pub model: String,
     pub progress: f32,
+    /// pull = Download, compress = Komprimieren.
+    pub kind: &'static str,
 }
 
 /// Was der PC für lokale Modelle hergibt (Bytes; 0 = unbekannt).
@@ -534,6 +536,9 @@ pub fn pull_error(text: &str) -> String {
         || lower.contains("403")
     {
         "Zugang beschränkt: Dieses Modell verlangt eine Freigabe auf Hugging Face.".into()
+    } else if lower.contains("quantiz") {
+        "Dieses Modell ist schon komprimiert. Komprimieren geht nur bei F16-, BF16- oder F32-Modellen."
+            .into()
     } else if lower.contains("no space") || lower.contains("disk full") {
         "Nicht genug Speicherplatz für dieses Modell.".into()
     } else if lower.contains("shard") || lower.contains("split") {
@@ -550,20 +555,33 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
     if !local_llm::valid_model_id(model) || local_llm::is_context_variant(model) {
         return Err("Ungültiger Modellname.".into());
     }
-    {
-        let mut slot = PULL.lock().unwrap();
-        if slot.is_some() {
-            return Err(
-                "Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.".into(),
-            );
-        }
-        *slot = Some(Pulling {
-            model: model.to_string(),
-            progress: 0.0,
-        });
-        CANCEL.store(false, Ordering::SeqCst);
+    let _slot = claim(model, "pull")?;
+    ensure_running().await?;
+    stream_ollama(
+        "/api/pull",
+        json!({ "model": model, "stream": true }),
+        PULL_SILENCE,
+        progress,
+    )
+    .await
+}
+
+/// Belegt den einzigen Platz für Downloads und Komprimieren.
+fn claim(model: &str, kind: &'static str) -> Result<PullSlot, String> {
+    let mut slot = PULL.lock().unwrap();
+    if slot.is_some() {
+        return Err("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.".into());
     }
-    let _slot = PullSlot;
+    *slot = Some(Pulling {
+        model: model.to_string(),
+        progress: 0.0,
+        kind,
+    });
+    CANCEL.store(false, Ordering::SeqCst);
+    Ok(PullSlot)
+}
+
+async fn ensure_running() -> Result<(), String> {
     if !local_llm::wake_ollama().await {
         return Err(if local_llm::ollama_installed() {
             "Ollama antwortet nicht. Bitte Ollama starten und erneut versuchen."
@@ -575,6 +593,16 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
     if CANCEL.load(Ordering::SeqCst) {
         return Err(CANCELLED.into());
     }
+    Ok(())
+}
+
+/// Schickt eine Anfrage mit Datenstrom an Ollama (`/api/pull`, `/api/create`) und liest ihn bis zum Ende.
+async fn stream_ollama(
+    path: &str,
+    body: Value,
+    silence_limit: Duration,
+    progress: impl Fn(f32),
+) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -582,8 +610,8 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let response = client
-        .post(ollama_url("/api/pull"))
-        .json(&json!({ "model": model, "stream": true }))
+        .post(ollama_url(path))
+        .json(&body)
         .send()
         .await
         .map_err(|_| "Ollama ist nicht erreichbar.".to_string())?;
@@ -609,7 +637,7 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
         let chunk = match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
             Err(_) => {
                 silent += Duration::from_secs(1);
-                if silent > PULL_SILENCE {
+                if silent > silence_limit {
                     return Err("Ollama meldet sich nicht mehr. Bitte erneut versuchen.".into());
                 }
                 continue;
@@ -648,6 +676,85 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
         return Ok(());
     }
     Err("Der Download endete unerwartet. Bitte erneut versuchen.".into())
+}
+
+/// Ziele beim Komprimieren und wie groß das Ergebnis im Verhältnis zu F16 etwa wird.
+pub const COMPRESS_TARGETS: [(&str, f64); 2] = [("q8_0", 0.53), ("q4_K_M", 0.30)];
+/// Komprimieren dauert bei großen Modellen; Ollama meldet sich dabei selten.
+const COMPRESS_SILENCE: Duration = Duration::from_secs(60 * 60);
+
+/// Name des komprimierten Modells: `hf.co/autor/Chat-4B-GGUF:F16` wird `chat-4b:q4_k_m`,
+/// `llama3.2:3b-instruct-fp16` wird `llama3.2:3b-instruct-q4_k_m`.
+pub fn compressed_name(source: &str, quant: &str) -> Option<String> {
+    let (repo, tag) = source.rsplit_once(':').unwrap_or((source, ""));
+    let base = repo.rsplit('/').next()?.to_ascii_lowercase();
+    let base = base
+        .strip_suffix("-gguf")
+        .or_else(|| base.strip_suffix("_gguf"))
+        .unwrap_or(&base)
+        .to_string();
+    let mut tag = tag.to_ascii_lowercase();
+    for precision in ["fp16", "bf16", "f16", "fp32", "f32"] {
+        if tag == precision {
+            tag.clear();
+        } else if let Some(rest) = tag
+            .strip_suffix(precision)
+            .and_then(|t| t.strip_suffix(['-', '_']))
+        {
+            tag = rest.to_string();
+        }
+    }
+    if tag == "latest" {
+        tag.clear();
+    }
+    let quant = quant.to_ascii_lowercase();
+    let tag = if tag.is_empty() {
+        quant
+    } else {
+        format!("{tag}-{quant}")
+    };
+    let clean = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches(['-', '.', '_'])
+            .to_string()
+    };
+    let name = format!("{}:{}", clean(&base), clean(&tag));
+    (local_llm::valid_model_id(&name)
+        && !local_llm::is_context_variant(&name)
+        && !name.starts_with(':'))
+    .then_some(name)
+}
+
+/// Komprimiert (quantisiert) ein F16-, BF16- oder F32-Modell mit Ollama zu einem neuen Modell.
+/// Das Original bleibt; liefert den Namen des neuen Modells.
+pub async fn compress(model: &str, quant: &str) -> Result<String, String> {
+    if !local_llm::valid_model_id(model) || local_llm::is_context_variant(model) {
+        return Err("Ungültiger Modellname.".into());
+    }
+    let quant = COMPRESS_TARGETS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(quant))
+        .map(|(name, _)| *name)
+        .ok_or("Unbekannte Stufe zum Komprimieren.")?;
+    let target = compressed_name(model, quant).ok_or("Für dieses Modell passt kein neuer Name.")?;
+    let _slot = claim(model, "compress")?;
+    ensure_running().await?;
+    stream_ollama(
+        "/api/create",
+        json!({ "model": target, "from": model, "quantize": quant, "stream": true }),
+        COMPRESS_SILENCE,
+        |_| {},
+    )
+    .await?;
+    Ok(target)
 }
 
 /// Löscht ein Modell aus Ollama, samt der Variante mit großem Kontext, die James angelegt hat.
@@ -849,6 +956,34 @@ mod tests {
         assert_eq!(list[1].params, "4.0B");
         assert_eq!(list[1].modified, "2026-11-20");
         assert!(list[1].chat);
+    }
+
+    #[test]
+    fn compressed_models_get_readable_names() {
+        assert_eq!(
+            compressed_name("hf.co/Beispiel/Chat-4B-Instruct-GGUF:F16", "q4_K_M").as_deref(),
+            Some("chat-4b-instruct:q4_k_m")
+        );
+        assert_eq!(
+            compressed_name("llama3.2:3b-instruct-fp16", "q8_0").as_deref(),
+            Some("llama3.2:3b-instruct-q8_0")
+        );
+        assert_eq!(
+            compressed_name("meinmodell", "q8_0").as_deref(),
+            Some("meinmodell:q8_0")
+        );
+        assert_eq!(
+            compressed_name("meinmodell:latest", "q4_K_M").as_deref(),
+            Some("meinmodell:q4_k_m")
+        );
+        assert_eq!(
+            compressed_name("hf.co/a/Modell_BF16-GGUF:BF16", "q8_0").as_deref(),
+            Some("modell_bf16:q8_0")
+        );
+        assert!(
+            pull_error("quantization is only supported for F16 and F32 models")
+                .contains("schon komprimiert")
+        );
     }
 
     #[test]

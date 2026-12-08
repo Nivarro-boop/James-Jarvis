@@ -228,11 +228,15 @@ impl Provider for OpenAiProvider {
             Some(("ollama", _)) => crate::local_llm::ollama_context_model(&self.model).await,
             _ => self.model.clone(),
         };
+        // Im Sparmodus gibt James das Modell nach einer Pause frei.
+        if matches!(self.local, Some(("ollama", _))) {
+            crate::local_llm::schedule_unload(model.clone());
+        }
         let mut request = json!({"model":model,"messages":messages,"stream":true});
         // GPT-6 Luna/Sol und lokale Qwen-Modelle sollen nicht minutenlang „nachdenken“:
         // qwen3.5:4b in Ollama brauchte dafür 24 s statt 2 s für dieselbe Antwort.
         if self.model == "gpt-6-luna" || self.model == "gpt-6-sol" || local {
-            request["reasoning_effort"] = json!("none");
+            request["reasoning_effort"] = json!(local_reasoning_effort(&self.model));
         }
         if local {
             // Lokale Server nennen damit am Ende des Datenstroms die verbrauchten Tokens.
@@ -467,6 +471,21 @@ fn deliver_message(
     Ok(())
 }
 
+/// Wie lange ein lokales Modell nachdenken darf. GPT-OSS kann das Nachdenken nicht abschalten
+/// („none“ lehnt es ab oder ignoriert es); „low“ ist seine kürzeste Stufe.
+fn local_reasoning_effort(model: &str) -> &'static str {
+    let name = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if name.starts_with("gpt-oss") {
+        "low"
+    } else {
+        "none"
+    }
+}
+
 /// Removes the `<think>` part some local models put before their answer.
 fn strip_thinking(text: &str) -> &str {
     let answer = match (text.rfind("</think>"), text.find("<think>")) {
@@ -545,6 +564,19 @@ mod tests {
             "page not found"
         )
         .is_none());
+    }
+
+    #[test]
+    fn gpt_oss_thinks_briefly_instead_of_not_at_all() {
+        assert_eq!(local_reasoning_effort("gpt-oss:20b"), "low");
+        assert_eq!(local_reasoning_effort("gpt-oss:120b"), "low");
+        assert_eq!(local_reasoning_effort("openai/gpt-oss-20b"), "low");
+        assert_eq!(
+            local_reasoning_effort("hf.co/unsloth/gpt-oss-20b-GGUF:Q4_K_M"),
+            "low"
+        );
+        assert_eq!(local_reasoning_effort("qwen3.5:4b"), "none");
+        assert_eq!(local_reasoning_effort("gpt-6-luna"), "none");
     }
 
     #[test]

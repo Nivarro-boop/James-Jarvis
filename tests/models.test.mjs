@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatBytes, formatCount, hasSpace, modelFit, recommendedVariant, shortName, taskLabel, authorOf } from "../src/modelsLogic.ts";
+import { FEATURED, asMemoryMode, compressOptions, compressible, featuredPick, fitLabel, memoryNeed, memorySaving, standardModel, formatBytes, formatCount, hasSpace, isTight, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, authorOf } from "../src/modelsLogic.ts";
 
 const GB = 1024 ** 3;
 const gamingPc = { vram: 8 * GB, ram: 32 * GB, disk_free: 200 * GB };
@@ -15,6 +15,66 @@ test("fit depends on graphics memory first, then working memory", () => {
   assert.equal(modelFit(4 * GB, null), "unknown");
   assert.equal(modelFit(4 * GB, { vram: 0, ram: 0, disk_free: 0 }), "unknown");
   assert.equal(modelFit(0, gamingPc), "unknown");
+});
+
+// RTX 3050 mit 6 GB und 16 GB Arbeitsspeicher, wie der PC, auf dem James entsteht.
+const midPc = { vram: 6 * GB, ram: 15.9 * GB, disk_free: 33 * GB };
+const byModel = Object.fromEntries(FEATURED.map(m => [m.model, m]));
+
+test("GPT-OSS 20B runs on 6 GB graphics plus 16 GB memory, 120B does not", () => {
+  const small = byModel["gpt-oss:20b"], large = byModel["gpt-oss:120b"];
+  assert.equal(modelFit(small.size, midPc), "mixed");
+  assert.equal(isTight(small.size, midPc), true);
+  assert.equal(fitLabel("mixed", !!small.active), "Läuft flüssig");
+  assert.equal(modelFit(large.size, midPc), "too_big");
+  assert.equal(ramNeeded(large.size, midPc), 96);
+  assert.equal(ramNeeded(small.size, midPc), null);
+  assert.equal(featuredPick(FEATURED, midPc)?.model, "gpt-oss:20b");
+});
+
+test("Qwen 3.5 4B is the standard, 2B where 4B does not fit", () => {
+  assert.equal(standardModel(midPc), "qwen3.5:4b");
+  assert.equal(standardModel(null), "qwen3.5:4b");
+  assert.equal(standardModel({ vram: 0, ram: 8 * GB, disk_free: 50 * GB }), "qwen3.5:2b");
+  assert.ok(byModel["qwen3.5:2b"].size < byModel["qwen3.5:4b"].size);
+});
+
+test("featured pick prefers the strongest model that runs smoothly", () => {
+  const workstation = { vram: 24 * GB, ram: 128 * GB, disk_free: 1000 * GB };
+  assert.equal(modelFit(byModel["gpt-oss:120b"].size, workstation), "mixed");
+  assert.equal(featuredPick(FEATURED, workstation)?.strength, 10);
+  assert.equal(featuredPick(FEATURED, { vram: 0, ram: 12 * GB, disk_free: 50 * GB })?.model, "qwen3.5:4b");
+  assert.equal(featuredPick(FEATURED, { vram: 0, ram: 4 * GB, disk_free: 50 * GB }), null);
+  assert.equal(featuredPick(FEATURED, null), null);
+  assert.equal(fitLabel("mixed"), "Läuft, etwas langsamer");
+  assert.equal(fitLabel("cpu", true), "Läuft ordentlich");
+  for (const m of FEATURED) assert.match(m.model, /^[a-z0-9.-]+:[a-z0-9.-]+$/);
+});
+
+test("saving modes lower the memory a model needs", () => {
+  assert.equal(asMemoryMode("extra"), "extra");
+  assert.equal(asMemoryMode(undefined), "normal");
+  assert.equal(asMemoryMode("riesig"), "normal");
+  assert.equal(memorySaving("normal"), 0);
+  assert.ok(memorySaving("extra") > memorySaving("spar"));
+  assert.ok(memoryNeed(10 * GB, "extra") < memoryNeed(10 * GB, "spar"));
+  assert.ok(memoryNeed(10 * GB, "spar") < memoryNeed(10 * GB));
+  // Ein Modell knapp über der Grenze passt im Sparmodus doch.
+  const edge = { vram: 0, ram: 16 * GB, disk_free: 100 * GB };
+  assert.equal(modelFit(8.3 * GB, edge), "too_big");
+  assert.equal(modelFit(8.3 * GB, edge, "extra"), "cpu");
+});
+
+test("only unpacked models can be compressed", () => {
+  assert.equal(compressible("F16"), true);
+  assert.equal(compressible("bf16"), true);
+  assert.equal(compressible("Q4_K_M"), false);
+  assert.equal(compressible("MXFP4"), false);
+  const options = compressOptions(16 * GB, "F16");
+  assert.deepEqual(options.map(o => o.quant), ["q8_0", "q4_K_M"]);
+  assert.ok(options[1].size < options[0].size && options[0].size < 16 * GB);
+  assert.equal(Math.round(compressOptions(32 * GB, "F32")[0].size / GB), Math.round(options[0].size / GB));
+  assert.deepEqual(compressOptions(4 * GB, "Q4_K_M"), []);
 });
 
 test("disk space keeps a reserve; unknown counts as enough", () => {

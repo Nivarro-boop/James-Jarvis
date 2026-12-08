@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
 
 type Palette = { light: string; mid: string; shade: string; rim: string };
-const idle = { light: "#e4dcff", mid: "#8b6cff", shade: "#3b2a8a", rim: "#2fd3e0" };
+const idle = { light: "#e2e5ff", mid: "#6b7bff", shade: "#2a3170", rim: "#5ed3c4" };
 const colors: Record<string, Palette> = {
-  idle, hearing: { light: "#d8fffb", mid: "#2fd3e0", shade: "#145e6e", rim: "#a99bff" },
-  thinking: { light: "#ffd9fb", mid: "#d16cff", shade: "#5a2380", rim: "#7cc4ff" },
-  speaking: { light: "#dcecff", mid: "#5b9cff", shade: "#23408a", rim: "#2fd3e0" },
+  idle, hearing: { light: "#dcfaf5", mid: "#5ed3c4", shade: "#16564f", rim: "#9aa5ff" },
+  thinking: { light: "#ece4ff", mid: "#9a7bff", shade: "#3d2c7a", rim: "#7cc4ff" },
+  speaking: { light: "#dcecff", mid: "#5b9cff", shade: "#23408a", rim: "#5ed3c4" },
 };
 const tau = Math.PI * 2;
 // The same longitudes are projected along each contour.
@@ -57,8 +57,8 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
         ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, angle, start, end);
         ctx.strokeStyle = stroke; ctx.lineWidth = 0.006; ctx.stroke();
       };
-      orbit(1.52, 0.51, -0.39, 0, tau, "#a99bff50");
-      orbit(1.33, 0.90, 0.66, 0, tau, "#2fd3e038");
+      orbit(1.52, 0.51, -0.39, 0, tau, "#9aa5ff40");
+      orbit(1.33, 0.90, 0.66, 0, tau, "#5ed3c430");
       const halo = ctx.createRadialGradient(0, 0, 0.92, 0, 0, 1.34);
       const glow = Math.round(0x26 + energy * 0x50).toString(16).padStart(2, "0");
       halo.addColorStop(0, palette.mid + glow); halo.addColorStop(1, palette.mid + "00");

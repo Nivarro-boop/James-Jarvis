@@ -702,6 +702,7 @@ impl AppState {
                 None => return Err(error),
             },
         };
+        local_llm::set_memory_mode(&settings.memory_mode);
         let secrets_path = dir.join("secrets.bin");
         let secrets = match Secrets::load(secrets_path.clone()) {
             Ok(secrets) => secrets,
@@ -946,6 +947,33 @@ async fn models_delete(model: String) -> Result<(), String> {
     models_hub::delete(&model).await
 }
 
+/// Modelle, die Ollama gerade im Grafik- und Arbeitsspeicher hält.
+#[tauri::command]
+async fn models_loaded() -> Vec<local_llm::LoadedModel> {
+    local_llm::loaded_models().await
+}
+
+/// Gibt alle geladenen Modelle frei; liefert, wie viele es waren.
+#[tauri::command]
+async fn models_unload() -> Result<usize, String> {
+    local_llm::unload_all().await
+}
+
+/// Komprimiert ein F16-, BF16- oder F32-Modell auf q8_0 oder q4_K_M; liefert den Namen des neuen Modells.
+#[tauri::command]
+async fn models_compress(model: String, quant: String) -> Result<String, String> {
+    models_hub::compress(&model, &quant).await
+}
+
+/// Startet Ollama neu, damit der Sparmodus auch den Gesprächsspeicher betrifft.
+#[tauri::command]
+async fn ollama_restart() -> Result<(), String> {
+    if models_hub::pulling().is_some() {
+        return Err("Erst den laufenden Download abwarten oder abbrechen.".into());
+    }
+    local_llm::restart_ollama().await
+}
+
 #[tauri::command]
 fn cloud_status(state: State<'_, AppState>) -> cloud::CloudStatus {
     state.cloud.status()
@@ -1188,6 +1216,7 @@ fn save_settings(
         spawn_connector_refresh(&state, settings.connectors.clone());
     }
     state.cloud.note_settings(&current, &settings);
+    local_llm::set_memory_mode(&settings.memory_mode);
     *current = settings;
     if research_permissions_changed {
         state.db.research_changed.notify_one();
@@ -2232,6 +2261,21 @@ fn start_chat_turn(
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
         let mut local = history.lock().unwrap().clone();
         agent::compact_tool_results(&mut local, agent::OLD_TOOL_RESULT_BYTES);
+        // Automatisch verdichten: Lokale Modelle haben wenig Gesprächsspeicher, die Cloud kostet je Token.
+        let budget = match settings.provider.as_str() {
+            "ollama" => local_llm::memory_mode().history_budget(),
+            "lmstudio" => local_llm::MemoryMode::Normal.history_budget(),
+            _ => security::MAX_HISTORY_BYTES / 2,
+        };
+        if agent::compress_history(&mut local, budget) > 0 {
+            emit(UiEvent::Activity {
+                id: format!("compress-{turn}"),
+                tool: "compress_history".into(),
+                label: "Älteren Gesprächsteil zusammengefasst".into(),
+                status: "done".into(),
+                detail: None,
+            });
+        }
         agent::trim_history(&mut local, security::MAX_HISTORY_BYTES);
         let initial_len = local.len();
         let question = history_question;
@@ -2510,14 +2554,33 @@ async fn retry_job(
     current_job_views(&state)
 }
 
+/// Neues Gespräch geht immer: Eine laufende Antwort wird dafür abgebrochen und
+/// ihr Ende abgewartet, damit sie nichts mehr in das neue Gespräch schreibt.
 #[tauri::command]
-fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
-    if state.busy.swap(true, Ordering::SeqCst) {
-        return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
+async fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut cancelled = false;
+    while state.busy.swap(true, Ordering::SeqCst) {
+        if !cancelled {
+            state.active_chat.cancel(None, &state.pending);
+            cancelled = true;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(
+                "Die laufende Antwort endet gerade nicht. Bitte in ein paar Sekunden erneut versuchen."
+                    .into(),
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let _busy_reset = BusyReset(state.busy.clone());
     state.history.lock().unwrap().clear();
     *state.conversation.lock().unwrap() = None;
+    // Nach dem Ende der abgebrochenen Antwort: Die Oberfläche leert sich erst jetzt.
+    let _ = app.emit_to("main", "jarvis", UiEvent::ConversationCleared);
+    if cancelled {
+        let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    }
     Ok(())
 }
 
@@ -2995,6 +3058,10 @@ pub fn run() {
             models_pull,
             models_cancel,
             models_delete,
+            models_loaded,
+            models_unload,
+            models_compress,
+            ollama_restart,
             cloud_status,
             cloud_schema,
             cloud_configure,

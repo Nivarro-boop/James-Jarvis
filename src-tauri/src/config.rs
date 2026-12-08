@@ -15,6 +15,8 @@ pub struct Settings {
     /// Automatik: schwere Fragen an diesen Cloud-Anbieter (chatgpt | openai | anthropic | gemini), "" = aus.
     /// Wirkt nur, wenn `provider` ein lokales Modell ist.
     pub auto_cloud: String,
+    /// Speicher sparen bei Ollama-Modellen: normal | spar | extra.
+    pub memory_mode: String,
     /// Gewähltes Modell je Provider.
     pub lmstudio_port: u16,
     pub models: HashMap<String, String>,
@@ -81,6 +83,7 @@ impl Default for Settings {
             city: String::new(),
             provider: "lmstudio".into(),
             auto_cloud: String::new(),
+            memory_mode: "normal".into(),
             lmstudio_port: 1235,
             models,
             effort: "low".into(),
@@ -145,6 +148,9 @@ impl Settings {
             if value.len() > limit || value.chars().any(char::is_control) {
                 anyhow::bail!("{label} ist ungültig oder zu lang.");
             }
+        }
+        if crate::local_llm::MemoryMode::parse(&self.memory_mode).is_none() {
+            anyhow::bail!("Unbekannter Sparmodus.");
         }
         if self.lmstudio_port == 0 {
             anyhow::bail!("Ungültiger Port für den lokalen Modellserver.");

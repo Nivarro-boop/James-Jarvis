@@ -76,9 +76,101 @@ pub fn chat_models(body: &serde_json::Value) -> Option<Vec<String>> {
     Some(ids)
 }
 
-/// Kontext, mit dem James Ollama-Modelle nutzt; Ollama selbst beginnt mit 4096 Tokens und schneidet
-/// sonst Systemprompt und Werkzeuge ab.
-pub const OLLAMA_CONTEXT: u32 = 16384;
+/// „Speicher sparen“: wie viel Grafik- und Arbeitsspeicher James Ollama-Modellen zugesteht.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MemoryMode {
+    Normal,
+    Spar,
+    Extra,
+}
+
+impl MemoryMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "" | "normal" => Some(Self::Normal),
+            "spar" => Some(Self::Spar),
+            "extra" => Some(Self::Extra),
+            _ => None,
+        }
+    }
+
+    /// Gesprächsspeicher in Tokens. Ollama selbst beginnt mit 4096 und schneidet damit
+    /// Systemprompt und Werkzeuge ab; 8192 ist deshalb die Untergrenze.
+    pub fn context(self) -> u32 {
+        match self {
+            Self::Normal => 16384,
+            Self::Spar => 12288,
+            Self::Extra => 8192,
+        }
+    }
+
+    /// Platz für den Gesprächsverlauf in Bytes. Systemprompt, Werkzeuge und Antwort
+    /// brauchen etwa 7000 Tokens; ein Token sind im Mittel rund drei Bytes Text.
+    pub fn history_budget(self) -> usize {
+        (self.context() as usize).saturating_sub(7000).max(2000) * 3
+    }
+
+    /// Tokens, die Ollama auf einmal einliest. Kleinere Stapel brauchen weniger Grafikspeicher.
+    pub fn batch(self) -> Option<u32> {
+        match self {
+            Self::Normal => None,
+            Self::Spar => Some(256),
+            Self::Extra => Some(128),
+        }
+    }
+
+    /// Format des Gesprächsspeichers (KV-Cache), wenn James Ollama startet: q8_0 halbiert ihn, q4_0 viertelt ihn.
+    pub fn kv_cache(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Spar => Some("q8_0"),
+            Self::Extra => Some("q4_0"),
+        }
+    }
+
+    /// Nach so langer Pause gibt James das Modell frei (Ollama selbst wartet 5 Minuten).
+    pub fn idle_unload(self) -> Option<Duration> {
+        match self {
+            Self::Normal => None,
+            Self::Spar => Some(Duration::from_secs(3 * 60)),
+            Self::Extra => Some(Duration::from_secs(60)),
+        }
+    }
+
+    /// Wie lange ein vorgeladenes Modell im Speicher bleibt.
+    fn warm_keep_alive(self) -> &'static str {
+        match self {
+            Self::Normal => "30m",
+            Self::Spar => "3m",
+            Self::Extra => "1m",
+        }
+    }
+
+    /// Einstellungen der Variante mit großem Kontext (`/api/create`, `parameters`).
+    pub fn parameters(self) -> serde_json::Value {
+        let mut parameters = serde_json::json!({ "num_ctx": self.context() });
+        if let Some(batch) = self.batch() {
+            parameters["num_batch"] = batch.into();
+        }
+        parameters
+    }
+}
+
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Übernimmt den Sparmodus aus den Einstellungen (beim Start und beim Speichern).
+pub fn set_memory_mode(text: &str) {
+    let mode = MemoryMode::parse(text).unwrap_or(MemoryMode::Normal);
+    MODE.store(mode as u8, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn memory_mode() -> MemoryMode {
+    match MODE.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => MemoryMode::Spar,
+        2 => MemoryMode::Extra,
+        _ => MemoryMode::Normal,
+    }
+}
 
 /// Name der James-Variante eines Ollama-Modells mit großem Kontext.
 pub fn ollama_context_name(model: &str) -> String {
@@ -99,8 +191,8 @@ pub fn is_context_variant(model: &str) -> bool {
     model.len() > 6 && model.ends_with("-james")
 }
 
-/// Varianten mit großem Kontext, die in diesem Programmlauf schon angelegt wurden.
-static READY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+/// Varianten mit großem Kontext, die in diesem Programmlauf schon angelegt wurden, mit ihrem Sparmodus.
+static READY: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, MemoryMode>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// Nach dem Löschen eines Modells: Die Variante wird beim nächsten Gebrauch neu angelegt.
@@ -108,14 +200,15 @@ pub fn forget_context_model(variant: &str) {
     READY.lock().unwrap().remove(variant);
 }
 
-/// Legt einmal je Modell die Variante mit großem Kontext an (`/api/create`) und liefert ihren Namen.
-/// Klappt das nicht, bleibt es beim Originalmodell.
+/// Legt einmal je Modell und Sparmodus die Variante mit großem Kontext an (`/api/create`) und liefert
+/// ihren Namen. Klappt das nicht, bleibt es beim Originalmodell.
 pub async fn ollama_context_model(model: &str) -> String {
     if !valid_model_id(model) || is_context_variant(model) {
         return model.to_string();
     }
     let variant = ollama_context_name(model);
-    if READY.lock().unwrap().contains(&variant) {
+    let mode = memory_mode();
+    if READY.lock().unwrap().get(&variant) == Some(&mode) {
         return variant;
     }
     let Ok(client) = reqwest::Client::builder()
@@ -129,14 +222,14 @@ pub async fn ollama_context_model(model: &str) -> String {
     let created = client
         .post(format!("http://127.0.0.1:{OLLAMA_PORT}/api/create"))
         .json(&serde_json::json!({ "model": variant, "from": model,
-                                   "parameters": { "num_ctx": OLLAMA_CONTEXT }, "stream": false }))
+                                   "parameters": mode.parameters(), "stream": false }))
         .send()
         .await
         .is_ok_and(|r| r.status().is_success());
     if !created {
         return model.to_string();
     }
-    READY.lock().unwrap().insert(variant.clone());
+    READY.lock().unwrap().insert(variant.clone(), mode);
     variant
 }
 
@@ -240,11 +333,18 @@ fn ollama_start_options(
     options
 }
 
-/// Starts Ollama without a window and without waiting for it to end.
+/// Starts Ollama without a window and without waiting for it to end. In a saving mode Ollama keeps
+/// its conversation memory (KV cache) compressed; that needs flash attention.
 fn start_ollama() -> bool {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let kv_cache = memory_mode().kv_cache();
     for (program, args) in ollama_start_options(local.as_deref(), ollama_binary()) {
         let mut command = std::process::Command::new(program);
+        if let Some(kv) = kv_cache {
+            command
+                .env("OLLAMA_FLASH_ATTENTION", "1")
+                .env("OLLAMA_KV_CACHE_TYPE", kv);
+        }
         command
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -274,9 +374,6 @@ pub async fn wake_ollama() -> bool {
     }
     start_ollama() && wait_for(&client, &[OLLAMA_PORT]).await.is_some()
 }
-
-/// Wie lange Ollama das vorgeladene Modell im Grafikspeicher hält.
-const WARM_KEEP_ALIVE: &str = "30m";
 
 /// Ist das Modell (mit oder ohne `:latest`) in der Liste von `/api/ps`?
 fn is_loaded(ps: &serde_json::Value, model: &str) -> bool {
@@ -317,10 +414,210 @@ pub async fn warm_ollama(model: &str) -> bool {
     }
     client
         .post(format!("{base}/api/generate"))
-        .json(&serde_json::json!({ "model": variant, "keep_alive": WARM_KEEP_ALIVE }))
+        .json(
+            &serde_json::json!({ "model": variant, "keep_alive": memory_mode().warm_keep_alive() }),
+        )
         .send()
         .await
         .is_ok_and(|r| r.status().is_success())
+}
+
+/// Ein Modell, das Ollama gerade im Speicher hält.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct LoadedModel {
+    /// Name für Ollama, auch James' Variante mit großem Kontext (`…-james`).
+    pub model: String,
+    /// Name des Modells, wie es installiert ist.
+    pub name: String,
+    /// Belegter Speicher insgesamt und davon auf der Grafikkarte (Bytes).
+    pub size: u64,
+    pub vram: u64,
+}
+
+/// Geladene Modelle aus Ollamas `/api/ps`.
+pub fn parse_loaded(ps: &serde_json::Value) -> Vec<LoadedModel> {
+    ps["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let model = m["name"].as_str().or(m["model"].as_str())?;
+            if !valid_model_id(model) {
+                return None;
+            }
+            let name = if is_context_variant(model) {
+                model.trim_end_matches("-james").trim_end_matches(":latest")
+            } else {
+                model
+            };
+            let size = m["size"].as_u64().unwrap_or(0);
+            Some(LoadedModel {
+                model: model.to_string(),
+                name: name.to_string(),
+                size,
+                vram: m["size_vram"].as_u64().unwrap_or(0).min(size),
+            })
+        })
+        .collect()
+}
+
+/// Was Ollama gerade im Speicher hält. Startet Ollama nicht; läuft es nicht, ist die Liste leer.
+pub async fn loaded_models() -> Vec<LoadedModel> {
+    let Ok(client) = client() else {
+        return Vec::new();
+    };
+    let Ok(response) = client
+        .get(format!("http://127.0.0.1:{OLLAMA_PORT}/api/ps"))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    match response.bounded_json().await {
+        Ok(ps) => parse_loaded(&ps),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Gibt ein Modell sofort frei (`keep_alive: 0`). Eine laufende Antwort endet vorher noch.
+async fn unload(model: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+    else {
+        return false;
+    };
+    client
+        .post(format!("http://127.0.0.1:{OLLAMA_PORT}/api/generate"))
+        .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+/// Gibt alle geladenen Modelle frei; liefert, wie viele es waren.
+pub async fn unload_all() -> Result<usize, String> {
+    let loaded = loaded_models().await;
+    let mut freed = 0;
+    for model in &loaded {
+        if unload(&model.model).await {
+            freed += 1;
+        }
+    }
+    if freed < loaded.len() {
+        return Err("Ollama hat nicht alle Modelle freigegeben. Bitte erneut versuchen.".into());
+    }
+    Ok(freed)
+}
+
+static LAST_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Merkt sich eine Antwort mit `model` und gibt es im Sparmodus nach der Pause frei,
+/// wenn bis dahin keine neue Frage kam.
+pub fn schedule_unload(model: String) {
+    let Some(idle) = memory_mode().idle_unload() else {
+        return;
+    };
+    let turn = LAST_USE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    tokio::spawn(async move {
+        tokio::time::sleep(idle).await;
+        if LAST_USE.load(std::sync::atomic::Ordering::SeqCst) == turn {
+            unload(&model).await;
+        }
+    });
+}
+
+/// Beendet Ollama und startet es neu, damit ein geänderter Sparmodus auch den Gesprächsspeicher betrifft.
+pub async fn restart_ollama() -> Result<(), String> {
+    if !ollama_installed() {
+        return Err("Ollama wurde auf diesem PC nicht gefunden.".into());
+    }
+    #[cfg(windows)]
+    for image in ["ollama app.exe", "ollama.exe"] {
+        let mut command = tokio::process::Command::new("taskkill");
+        command
+            .args(["/F", "/IM", image])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000);
+        let _ = tokio::time::timeout(Duration::from_secs(10), command.status()).await;
+    }
+    #[cfg(not(windows))]
+    return Err("Neu starten geht nur unter Windows. Bitte Ollama selbst neu starten.".into());
+    #[cfg(windows)]
+    {
+        let client = client()?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while probe(&client, OLLAMA_PORT).await.is_some() {
+            if tokio::time::Instant::now() > deadline {
+                return Err(
+                    "Ollama ließ sich nicht beenden. Bitte Ollama im Infobereich schließen.".into(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        READY.lock().unwrap().clear();
+        if !start_ollama() || wait_for(&client, &[OLLAMA_PORT]).await.is_none() {
+            return Err("Ollama startet nicht wieder. Bitte Ollama selbst öffnen.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    #[test]
+    fn history_budget_shrinks_with_saving_modes() {
+        use super::MemoryMode;
+        let normal = MemoryMode::Normal.history_budget();
+        let spar = MemoryMode::Spar.history_budget();
+        let extra = MemoryMode::Extra.history_budget();
+        assert!(normal > spar && spar > extra);
+        assert_eq!(extra, 2000 * 3);
+    }
+
+    use super::*;
+
+    #[test]
+    fn saving_modes_shrink_context_cache_and_batch() {
+        assert_eq!(MemoryMode::parse(""), Some(MemoryMode::Normal));
+        assert_eq!(MemoryMode::parse("extra"), Some(MemoryMode::Extra));
+        assert_eq!(MemoryMode::parse("riesig"), None);
+        assert_eq!(
+            MemoryMode::Normal.parameters(),
+            serde_json::json!({"num_ctx": 16384})
+        );
+        assert_eq!(
+            MemoryMode::Extra.parameters(),
+            serde_json::json!({"num_ctx": 8192, "num_batch": 128})
+        );
+        assert_eq!(MemoryMode::Spar.kv_cache(), Some("q8_0"));
+        assert_eq!(MemoryMode::Normal.kv_cache(), None);
+        assert!(MemoryMode::Extra.idle_unload() < MemoryMode::Spar.idle_unload());
+        assert!(MemoryMode::Extra.context() >= 8192);
+    }
+
+    #[test]
+    fn loaded_models_show_their_installed_name() {
+        let ps = serde_json::json!({"models": [
+            {"name": "gpt-oss:20b-james", "size": 15_000, "size_vram": 6_000},
+            {"name": "llama3:latest-james", "size": 5_000, "size_vram": 9_000},
+            {"name": "qwen3.5:4b", "size": 4_000},
+            {"name": "--böse", "size": 1}
+        ]});
+        let loaded = parse_loaded(&ps);
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].name, "gpt-oss:20b");
+        assert_eq!(loaded[0].model, "gpt-oss:20b-james");
+        assert_eq!(loaded[0].vram, 6_000);
+        assert_eq!(loaded[1].name, "llama3");
+        assert_eq!(loaded[1].vram, 5_000);
+        assert_eq!(loaded[2].vram, 0);
+        assert!(parse_loaded(&serde_json::json!({})).is_empty());
+    }
 }
 
 #[cfg(test)]

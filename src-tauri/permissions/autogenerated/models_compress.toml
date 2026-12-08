@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-compress"
+description = "Enables the models_compress command without any pre-configured scope."
+commands.allow = ["models_compress"]
+
+[[permission]]
+identifier = "deny-models-compress"
+description = "Denies the models_compress command without any pre-configured scope."
+commands.deny = ["models_compress"]

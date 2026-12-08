@@ -24,8 +24,7 @@ type Props = {
 /** Schmale Leiste: neues Gespräch, Modelle, Konto und Einstellungen. Verlauf und Money Engine liegen im Menü „Mehr“. */
 export function Navigation({ live, onSettings, onModels }: Props) {
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
-  const busy = useStore(s => s.submitting || s.state === "thinking");
-  const blocked = !ready || busy || live;
+  const blocked = !ready || live;
   return <aside className="sidebar rail">
     <div className="wordmark" data-tauri-drag-region title="James"><BrandMark /></div>
     <nav className="navigation" aria-label="Hauptnavigation">
@@ -33,7 +32,7 @@ export function Navigation({ live, onSettings, onModels }: Props) {
         onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus /></button>
     </nav>
     <div className="navigation sidebar-bottom">
-      <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle von Hugging Face" aria-label="Modelle"><Boxes /></button>
+      <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle: lokale KI laden und wechseln" aria-label="Modelle"><Boxes /></button>
       <button type="button" onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></button>
       <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>
     </div>

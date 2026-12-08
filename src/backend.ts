@@ -24,7 +24,9 @@ export interface HubVariant { quant: string; size: number; parts: number; model:
 export interface HubDetails { id: string; gated: boolean; license: string; task: string; variants: HubVariant[] }
 export interface InstalledModel { name: string; size: number; modified: string; family: string; params: string; quant: string; chat: boolean }
 export interface SystemInfo { vram: number; ram: number; disk_free: number }
-export interface OllamaState { installed: boolean; running: boolean; models: InstalledModel[]; pulling: { model: string; progress: number } | null; system: SystemInfo }
+export interface OllamaState { installed: boolean; running: boolean; models: InstalledModel[]; pulling: { model: string; progress: number; kind?: "pull" | "compress" } | null; system: SystemInfo }
+/** Ein Modell, das Ollama gerade im Speicher hält: `model` ist der Name für Ollama, `name` der installierte. */
+export interface LoadedModel { model: string; name: string; size: number; vram: number }
 /** Konto bei Supabase; enthält nie Tokens. */
 export interface CloudStatus {
   configured: boolean; builtin: boolean; url: string; signed_in: boolean; email: string; auto: boolean;
@@ -75,6 +77,14 @@ interface Backend {
   modelsPull(model: string): Promise<void>;
   modelsCancel(): Promise<boolean>;
   modelsDelete(model: string): Promise<void>;
+  /** Was Ollama gerade im Grafik- und Arbeitsspeicher hält. */
+  modelsLoaded(): Promise<LoadedModel[]>;
+  /** Gibt alle geladenen Modelle frei; liefert, wie viele es waren. */
+  modelsUnload(): Promise<number>;
+  /** Komprimiert ein F16/BF16/F32-Modell auf q8_0 oder q4_K_M; liefert den Namen des neuen Modells. */
+  modelsCompress(model: string, quant: string): Promise<string>;
+  /** Startet Ollama neu, damit der Sparmodus auch den Gesprächsspeicher betrifft. */
+  ollamaRestart(): Promise<void>;
   cloudStatus(): Promise<CloudStatus>;
   /** SQL für das eigene Supabase-Projekt. */
   cloudSchema(): Promise<string>;
@@ -167,6 +177,10 @@ async function realBackend(): Promise<Backend> {
     modelsPull: (model) => invoke("models_pull", { model }),
     modelsCancel: () => invoke("models_cancel"),
     modelsDelete: (model) => invoke("models_delete", { model }),
+    modelsLoaded: () => invoke("models_loaded"),
+    modelsUnload: () => invoke("models_unload"),
+    modelsCompress: (model, quant) => invoke("models_compress", { model, quant }),
+    ollamaRestart: () => invoke("ollama_restart"),
     cloudStatus: () => invoke("cloud_status"),
     cloudSchema: () => invoke("cloud_schema"),
     cloudConfigure: (url, key) => invoke("cloud_configure", { url, key }),
@@ -273,8 +287,12 @@ function mockBackend(): Backend {
     { id: "Beispiel/Vision-12B-GGUF", downloads: 145_000, likes: 380, updated: "2026-12-05", gated: true, task: "image-text-to-text" },
     { id: "Beispiel/Riesig-70B-GGUF", downloads: 88_000, likes: 240, updated: "2026-10-30", gated: false, task: "text-generation" },
   ];
-  let demoInstalled: InstalledModel[] = [{ name: "qwen3.5:4b", size: 3.4 * 1024 ** 3, modified: "2026-11-20", family: "qwen3", params: "4B", quant: "Q4_K_M", chat: true }];
-  let demoPull: { model: string; progress: number } | null = null;
+  let demoInstalled: InstalledModel[] = [
+    { name: "qwen3.5:4b", size: 3.4 * 1024 ** 3, modified: "2026-11-20", family: "qwen3", params: "4B", quant: "Q4_K_M", chat: true },
+    { name: "hf.co/Beispiel/Chat-9B-Instruct-GGUF:F16", size: 17.9 * 1024 ** 3, modified: "2026-12-01", family: "llama", params: "9B", quant: "F16", chat: true },
+  ];
+  let demoPull: { model: string; progress: number; kind?: "pull" | "compress" } | null = null;
+  let demoLoaded: LoadedModel[] = [{ model: "qwen3.5:4b-james", name: "qwen3.5:4b", size: 4.9 * 1024 ** 3, vram: 4.9 * 1024 ** 3 }];
   let demoPullCancelled = false;
   let demoCloud: CloudStatus = { configured: false, builtin: false, url: "", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
   const cloudView = (): CloudStatus => ({ ...demoCloud, stored: { conversation: conversations.length, memory: memory.length, note: 0, task: 0, skill: 0 } });
@@ -881,6 +899,19 @@ function mockBackend(): Backend {
     },
     modelsCancel: async () => { demoPullCancelled = !!demoPull; return demoPullCancelled; },
     modelsDelete: async (model) => { demoInstalled = demoInstalled.filter(m => m.name !== model); },
+    modelsLoaded: async () => [...demoLoaded],
+    modelsUnload: async () => { const count = demoLoaded.length; demoLoaded = []; return count; },
+    modelsCompress: async (model, quant) => {
+      const source = demoInstalled.find(m => m.name === model);
+      if (!source || !/^(F16|BF16|F32)$/i.test(source.quant)) throw new Error("Dieses Modell ist schon komprimiert. Komprimieren geht nur bei F16-, BF16- oder F32-Modellen.");
+      if (demoPull) throw new Error("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.");
+      demoPull = { model, progress: 0, kind: "compress" };
+      try { await new Promise(r => setTimeout(r, 2500)); } finally { demoPull = null; }
+      const name = `${(/([^/:]+?)(?:-gguf)?(?::|$)/i.exec(model.split("/").pop() ?? model)?.[1] ?? "modell").toLowerCase()}:${quant.toLowerCase()}`;
+      demoInstalled = [...demoInstalled.filter(m => m.name !== name), { ...source, name, quant: quant.toUpperCase(), size: source.size * (quant === "q8_0" ? 0.53 : 0.3), modified: new Date().toISOString().slice(0, 10) }];
+      return name;
+    },
+    ollamaRestart: async () => { await new Promise(r => setTimeout(r, 800)); demoLoaded = []; },
     cloudStatus: async () => cloudView(),
     cloudSchema: async () => "-- Das SQL steht in der Desktop-App und in supabase/schema.sql.",
     cloudConfigure: async (url, key) => {

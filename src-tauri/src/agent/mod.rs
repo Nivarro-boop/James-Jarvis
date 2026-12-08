@@ -108,6 +108,138 @@ pub fn trim_history(history: &mut Vec<Msg>, max_bytes: usize) {
     }
 }
 
+/// So viele neueste Fragen behalten beim Verdichten alle Werkzeugschritte.
+pub const KEEP_FULL_EXCHANGES: usize = 2;
+const SUMMARY_HEAD: &str = "[Früher in diesem Gespräch]";
+const SUMMARY_END: &str = "[Ende der Zusammenfassung]";
+/// Höchstgröße der Zusammenfassung; die ältesten Zeilen fallen zuerst weg.
+const SUMMARY_MAX_BYTES: usize = 2400;
+
+/// Text auf eine Zeile bringen und an einer Zeichengrenze kürzen.
+fn one_line(text: &str, max_chars: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max_chars).collect();
+    format!("{} …", cut.trim_end())
+}
+
+/// Trennt eine vorangestellte Zusammenfassung vom eigentlichen Text einer Nutzerfrage.
+fn split_summary(content: &str) -> (Vec<String>, &str) {
+    let Some(rest) = content.strip_prefix(SUMMARY_HEAD) else {
+        return (Vec::new(), content);
+    };
+    let Some((block, question)) = rest.split_once(SUMMARY_END) else {
+        return (Vec::new(), content);
+    };
+    let lines = block
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("- "))
+        .map(String::from)
+        .collect();
+    (lines, question.trim_start())
+}
+
+/// Eine Zeile der Zusammenfassung für eine ältere Frage samt Antwort.
+fn summary_line(exchange: &[Msg]) -> Option<String> {
+    let question = exchange.iter().find(|m| m.role == "user")?;
+    let (_, question) = split_summary(&question.content);
+    let answer = exchange
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.tool_calls.is_none() && !m.content.trim().is_empty());
+    Some(match answer {
+        Some(answer) => format!(
+            "- Du: {} — James: {}",
+            one_line(question, 180),
+            one_line(&answer.content, 260)
+        ),
+        None => format!("- Du: {} — (keine Antwort)", one_line(question, 180)),
+    })
+}
+
+/// Teilt den Verlauf in Runden, die jeweils mit einer Nutzerfrage beginnen.
+fn exchanges(history: Vec<Msg>) -> Vec<Vec<Msg>> {
+    let mut out: Vec<Vec<Msg>> = Vec::new();
+    for message in history {
+        match out.last_mut() {
+            Some(current) if message.role != "user" => current.push(message),
+            _ => out.push(vec![message]),
+        }
+    }
+    out
+}
+
+/// Verdichtet das Gespräch automatisch, bevor es an das Modell geht:
+/// 1. Ältere Fragen (alle außer den neuesten `KEEP_FULL_EXCHANGES`) verlieren ihre Werkzeugschritte;
+///    Frage und fertige Antwort bleiben. Ältere Fragen ohne Antwort (abgebrochen) fallen weg.
+/// 2. Ist das Gespräch dann noch größer als `max_bytes`, werden die ältesten Runden zu je einer Zeile
+///    zusammengefasst. Die Zusammenfassung steht vor der ältesten verbliebenen Frage.
+///
+/// Die neueste Runde bleibt immer vollständig. Liefert die Zahl neu zusammengefasster Runden.
+pub fn compress_history(history: &mut Vec<Msg>, max_bytes: usize) -> usize {
+    let mut rounds = exchanges(std::mem::take(history));
+    let count = rounds.len();
+    // Alte Zusammenfassung herauslösen; sie kommt am Ende wieder vor die erste Frage.
+    let mut summary: Vec<String> = Vec::new();
+    if let Some(first) = rounds
+        .first_mut()
+        .and_then(|round| round.first_mut())
+        .filter(|m| m.role == "user")
+    {
+        let (old, question) = split_summary(&first.content);
+        if !old.is_empty() {
+            first.content = question.to_string();
+            summary = old;
+        }
+    }
+    for (index, round) in rounds.iter_mut().enumerate() {
+        if index + KEEP_FULL_EXCHANGES >= count {
+            continue;
+        }
+        let answered = round.iter().any(|m| {
+            m.role == "assistant" && m.tool_calls.is_none() && !m.content.trim().is_empty()
+        });
+        if answered {
+            round.retain(|m| m.role != "tool" && (m.role != "assistant" || m.tool_calls.is_none()));
+        } else {
+            round.clear();
+        }
+    }
+    rounds.retain(|round| !round.is_empty());
+    let bytes = |rounds: &[Vec<Msg>]| rounds.iter().flatten().map(message_bytes).sum::<usize>();
+    let summary_bytes = |summary: &[String]| summary.iter().map(|l| l.len() + 1).sum::<usize>();
+    // Die Zusammenfassung darf höchstens ein Viertel des Platzes belegen.
+    let summary_cap = (max_bytes / 4).clamp(300, SUMMARY_MAX_BYTES);
+    let cap = |summary: &mut Vec<String>| {
+        while summary.len() > 1 && summary_bytes(summary) > summary_cap {
+            summary.remove(0);
+        }
+    };
+    cap(&mut summary);
+    let mut folded = 0;
+    while rounds.len() > 1 && bytes(&rounds) + summary_bytes(&summary) > max_bytes {
+        let round = rounds.remove(0);
+        summary.extend(summary_line(&round));
+        cap(&mut summary);
+        folded += 1;
+    }
+    if !summary.is_empty() {
+        let first_user = rounds.iter_mut().flatten().find(|m| m.role == "user");
+        if let Some(first) = first_user {
+            first.content = format!(
+                "{SUMMARY_HEAD}\n{}\n{SUMMARY_END}\n\n{}",
+                summary.join("\n"),
+                first.content
+            );
+        }
+    }
+    *history = rounds.into_iter().flatten().collect();
+    folded
+}
+
 /// Werkzeugergebnisse früherer Nutzerfragen: lange Texte kürzen, Bilder entfernen. So gehen große
 /// Webseiten, Dateien und Bildschirmfotos nicht mit jeder weiteren Frage erneut an den Anbieter.
 pub fn compact_tool_results(history: &mut [Msg], max_bytes: usize) {
@@ -969,6 +1101,110 @@ mod tests {
         ];
         assert!(!recover_failed_turn(&mut history, 2));
         assert_eq!(history.len(), 2);
+    }
+
+    fn tool_round(question: &str, answer: &str, id: &str) -> Vec<Msg> {
+        let mut call = Msg::assistant("");
+        call.tool_calls = Some(vec![providers::ToolCall {
+            id: id.into(),
+            name: "web_search".into(),
+            arguments: serde_json::json!({"q": question}),
+        }]);
+        vec![
+            Msg::user(question),
+            call,
+            Msg::tool_result(id, &"Suchergebnis ".repeat(200)),
+            Msg::assistant(answer),
+        ]
+    }
+
+    #[test]
+    fn compression_drops_old_tool_steps_but_keeps_recent_rounds_whole() {
+        let mut history: Vec<Msg> = [
+            tool_round("Wetter Wien?", "Sonnig, 12 Grad.", "a"),
+            tool_round("Und morgen?", "Regen.", "b"),
+            tool_round("Was ist mit Graz?", "Bewölkt.", "c"),
+        ]
+        .concat();
+        assert_eq!(compress_history(&mut history, 1_000_000), 0);
+        // Erste Runde nur noch Frage und Antwort, die zwei neuesten vollständig.
+        assert_eq!(history.len(), 2 + 4 + 4);
+        assert_eq!(history[0].content, "Wetter Wien?");
+        assert_eq!(history[1].content, "Sonnig, 12 Grad.");
+        assert!(history.iter().filter(|m| m.role == "tool").count() == 2);
+        let before = history.clone();
+        compress_history(&mut history, 1_000_000);
+        assert_eq!(history.len(), before.len());
+    }
+
+    #[test]
+    fn compression_folds_oldest_rounds_into_a_summary() {
+        let round = |i: usize| {
+            vec![
+                Msg::user(format!("Frage {i}: {}", "lang ".repeat(40))),
+                Msg::assistant(format!("Antwort {i}: {}", "Text ".repeat(60))),
+            ]
+        };
+        let mut history: Vec<Msg> = (0..20).flat_map(round).collect();
+        let budget = 6_000;
+        assert!(compress_history(&mut history, budget) > 0);
+        let total = |h: &[Msg]| h.iter().map(message_bytes).sum::<usize>();
+        assert!(total(&history) <= budget);
+        assert_eq!(history[0].role, "user");
+        assert!(history[0].content.starts_with(SUMMARY_HEAD));
+        assert!(history[0].content.contains("- Du: Frage"));
+        assert!(history.last().unwrap().content.starts_with("Antwort 19"));
+        let first_kept = |h: &[Msg]| -> usize {
+            let kept = h[0].content.split(SUMMARY_END).nth(1).unwrap().trim_start();
+            kept["Frage ".len()..]
+                .split(':')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let before = first_kept(&history);
+        // Ein zweites Verdichten führt die alte Zusammenfassung weiter.
+        history.extend((20..26).flat_map(round));
+        compress_history(&mut history, budget);
+        assert!(total(&history) <= budget);
+        let head = &history[0].content;
+        assert_eq!(head.matches(SUMMARY_HEAD).count(), 1);
+        let block = head.split(SUMMARY_END).next().unwrap();
+        assert!(block.len() <= budget / 4 + SUMMARY_HEAD.len() + 2);
+        // Die Zeile direkt vor der ältesten verbliebenen Frage fehlt nicht.
+        let number = first_kept(&history);
+        assert!(
+            number > before,
+            "zweites Verdichten hat nichts zusammengefasst"
+        );
+        assert!(block.contains(&format!("- Du: Frage {}:", number - 1)));
+        assert!(history.last().unwrap().content.starts_with("Antwort 25"));
+        for pair in history.windows(2) {
+            assert_ne!(pair[0].role, pair[1].role);
+        }
+    }
+
+    #[test]
+    fn compression_never_touches_the_newest_round() {
+        let mut history = tool_round("Nur eine Frage", "Antwort", "z");
+        let before = history.len();
+        compress_history(&mut history, 10);
+        assert_eq!(history.len(), before);
+    }
+
+    #[test]
+    fn unanswered_old_questions_are_dropped() {
+        let mut history = vec![
+            Msg::user("Abgebrochen?"),
+            Msg::user("Zweite"),
+            Msg::assistant("Antwort zwei"),
+            Msg::user("Dritte"),
+            Msg::assistant("Antwort drei"),
+        ];
+        compress_history(&mut history, 1_000_000);
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[0].content, "Zweite");
     }
 
     #[test]

@@ -16,10 +16,11 @@ import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
 
-import { AudioLines, Check, Copy, Ellipsis, ImagePlus, Keyboard, Mic, Minus, Paperclip, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Cpu, Ellipsis, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
+import { modelTitle } from "./modelsLogic";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
@@ -313,6 +314,21 @@ function ImageText({ disabled }: { disabled: boolean }) {
 }
 
 /** Eine Leiste für alles: Mikro links, Textfeld in der Mitte, Senden und „Mehr“ rechts. */
+const CLOUD_LABEL: Record<string, string> = { chatgpt: "ChatGPT", openai: "OpenAI", anthropic: "Claude", gemini: "Gemini" };
+
+/** Zeigt, womit James gerade denkt; ein Klick öffnet die Modelle. */
+function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void }) {
+  const provider = useStore(s => s.settings.provider);
+  const model = useStore(s => s.settings.models?.[s.settings.provider] ?? "");
+  if (!provider) return null;
+  const local = provider === "ollama" || provider === "lmstudio";
+  const name = provider === "mock" ? "Demo ohne KI" : local ? modelTitle(model) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
+  return <button type="button" className={`model-chip${local ? " local" : ""}`} disabled={disabled} onClick={onOpen}
+    title={local ? `${model} läuft auf diesem PC. Klicken, um das Modell zu wechseln.` : "Modell wechseln"} aria-label={`Modell: ${name}. Modelle öffnen`}>
+    <Cpu aria-hidden="true" /><span>{name}</span>{local && <em>lokal</em>}
+  </button>;
+}
+
 function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onModels }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
   onSetup: () => void; onHistory: () => void; onJobs: () => void; onModels: () => void;
@@ -329,10 +345,14 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
   const menuButton = useRef<HTMLButtonElement>(null);
   // „Tippen“ beendet James Live; sobald das Textfeld wieder da ist, bekommt es den Fokus.
   const typeAfterLive = useRef(false);
+  // Kein Textfeld im Ruhezustand: James ist ein Sprachassistent. „Tippen“ blendet es bei Bedarf ein.
+  const [typing, setTyping] = useState(false);
+  const micOn = useStore(s => !!s.settings.mic_enabled);
+  const startTyping = () => { setTyping(true); requestAnimationFrame(() => field.current?.focus()); };
   useEffect(() => {
     if (live || !typeAfterLive.current) return;
     typeAfterLive.current = false;
-    field.current?.focus();
+    startTyping();
   }, [live]);
   const optionsOpen = menu || live;
   const action = useStore(voiceAction);
@@ -359,7 +379,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
   const recording = action === "finish";
   // Strg+K springt ins Textfeld; Dateien aus dem Hauptfenster landen im Anhangsfeld.
   useEffect(() => {
-    const focus = () => field.current?.focus();
+    const focus = () => startTyping();
     const attachFiles = (event: Event) => {
       const files = (event as CustomEvent<File[]>).detail;
       if (Array.isArray(files) && files.length > 0) attach.add(files);
@@ -398,7 +418,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
     setMenu(false);
     setSelectedCommand(-1);
     setCommandMenu(command.action === "help" ? "open" : "auto");
-    field.current?.focus();
+    if (command.action === "help") field.current?.focus(); else setTyping(false);
     if (command.action !== "help") runAppCommand(command.action);
   };
   const submit = async () => {
@@ -421,6 +441,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
       if (draftRevision.current === submittedDraft) {
         historyCursor.current = { position: -1, draft: "" };
         updateText("");
+        setTyping(false);
         setCommandMenu("auto");
         setSelectedCommand(-1);
       }
@@ -429,6 +450,9 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
   };
   const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
+  const showField = !live && (typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
+  const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
+    : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
   return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       event.preventDefault();
@@ -476,7 +500,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
           <Paperclip />
         </button>
       </>}
-      {!live && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
+      {!live && !showField && <>
+        <button type="button" className="voice-hint" disabled={waiting || suspended || confirming} onClick={() => activateVoice(onSetup)}
+          aria-label={VOICE_ACTION[action]}><span aria-live="polite">{voiceHint}</span></button>
+        <button type="button" className="type-button" disabled={suspended || confirming} onClick={startTyping}
+          aria-label="Stattdessen tippen" title="Stattdessen tippen (Strg+K)"><Keyboard /></button>
+      </>}
+      {showField && <textarea ref={field} rows={1} maxLength={8000} value={text} placeholder={placeholder} aria-label="Nachricht an James"
         aria-controls={commands.length > 0 ? "composer-commands" : undefined}
         onChange={event => {
           historyCursor.current = { position: -1, draft: "" };
@@ -487,6 +517,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={() => { composing.current = false; }}
         onFocus={warmLocalModel}
+        onBlur={() => { if (!text.trim() && attach.files.length === 0 && micOn) setTyping(false); }}
         onPaste={event => {
           const pasted = Array.from(event.clipboardData.files);
           if (pasted.length === 0 || !canAttach) return;
@@ -501,6 +532,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
           else if (event.key === "Escape" && commands.length > 0) {
             event.preventDefault(); event.stopPropagation(); setCommandMenu("dismissed"); setSelectedCommand(-1);
           }
+          else if (event.key === "Escape" && !text && micOn) { event.preventDefault(); event.stopPropagation(); setTyping(false); }
           else if (plainArrow && commands.length > 0) {
             event.preventDefault();
             const direction = event.key === "ArrowDown" ? 1 : -1;
@@ -534,7 +566,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onModels(); }}>Modelle</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); field.current?.focus(); }}>Befehle</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); openMoneyEngine(); }}>Money Engine</button>}
         {!live && <button type="button" className="chip" onClick={onSetup}>Spracheinstellungen</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
@@ -592,7 +624,7 @@ export function App() {
       const store = useStore.getState();
       if (e.key === "Escape" && store.state === "thinking") { e.preventDefault(); void store.cancel(); }
       else if (e.key === "Escape" && isSpeaking()) { e.preventDefault(); stopReading(); }
-      else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready && !store.submitting && store.state !== "thinking") { e.preventDefault(); void store.clearHistory(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready) { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setOverlay("general"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setOverlay("history"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); window.dispatchEvent(new Event("james:type")); }
@@ -671,8 +703,11 @@ export function App() {
       >
         {workspaceDragging && canDropWorkspace && <div className="drop-banner" aria-hidden="true">Dateien hier ablegen … (PDF, DOCX, XLSX, TXT, CSV, PNG, JPEG)</div>}
         <header className="titlebar" data-tauri-drag-region>
-          <span className={`status status-${live ? "hearing" : ready ? status : "loading"}`} role="status" data-tauri-drag-region>
-            {live ? "James Live" : ready ? STATE_LABEL[status] ?? status : "Startet …"}</span>
+          <div className="titlebar-start" data-tauri-drag-region>
+            <span className={`status status-${live ? "hearing" : ready ? status : "loading"}`} role="status" data-tauri-drag-region>
+              {live ? "James Live" : ready ? STATE_LABEL[status] ?? status : "Startet …"}</span>
+            {ready && <ModelChip disabled={live} onOpen={() => setOverlay("models")} />}
+          </div>
           <div className="win-btns">
             {speaking && <button className="icon-btn" onClick={stopReading} aria-label="Vorlesen stoppen" title="Vorlesen stoppen (Esc)"><VolumeX /></button>}
             {hasMessages && <button className="icon-btn" onClick={copyAll} aria-label="Gespräch kopieren" title="Gespräch kopieren">{copiedAll ? <Check /> : <Copy />}</button>}
@@ -687,7 +722,9 @@ export function App() {
         <main className={`stage${hasPanels ? " with-panels" : ""}${focused ? " focused" : ""}${hasMessages ? " reading" : ""}`}>
           <div className="core" hidden={!!focused}>
             {hasMessages ? <>
-              <div className="chat-heading"><LiveOrb size={72} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1></div>
+              <div className="chat-heading"><LiveOrb size={72} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1>
+                <button type="button" className="chip new-chat-chip" disabled={live} title="Neues Gespräch (Strg+N)"
+                  onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus aria-hidden="true" /> Neues Gespräch</button></div>
               <Caption live={live} key={conversationVersion} />
             </> : <Welcome onActivate={activate} live={live} paused={suspended} firstTime={!usedJames} />}
             <Feed key={conversationVersion} />
