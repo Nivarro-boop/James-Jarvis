@@ -42,6 +42,12 @@ open = "5"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 quick-xml = "0.42"
+# Eingebaute KI-Engine: GGUF-Modelle direkt in James, ohne Ollama.
+llama-cpp-2 = "0.1.161"
+# Für das Komprimieren von Modellen (llama_model_quantize); dieselbe Fassung wie llama-cpp-2.
+llama-cpp-sys-2 = "0.1.161"
+minijinja = { version = "2", features = ["json", "loop_controls"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

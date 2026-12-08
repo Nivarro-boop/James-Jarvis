@@ -19,7 +19,7 @@ export const MEMORY_MODES: { id: MemoryMode; title: string; text: string }[] = [
 ];
 
 export function asMemoryMode(value: unknown): MemoryMode {
-  return value === "spar" || value === "extra" ? value : "normal";
+  return value === "normal" || value === "extra" ? value : "spar";
 }
 
 /** So viel GB spart ein Sparmodus gegenüber „Normal“, solange das Modell geladen ist. */
@@ -80,59 +80,71 @@ export function fitLabel(fit: Fit, moe = false): string {
   return FIT_LABEL[fit];
 }
 
-/** Ein Modell aus Ollamas Bibliothek, das James empfiehlt. */
+/** Ein Modell, das James empfiehlt: eine GGUF-Datei von Hugging Face für die eingebaute Engine. */
 export interface FeaturedModel {
-  /** Name für Ollama, z. B. `gpt-oss:20b`. */
+  /** Dateiname auf diesem PC (bei mehrteiligen Modellen der erste Teil), z. B. `Qwen3.5-2B-Q4_K_M.gguf`. */
   model: string;
+  /** Repo auf Hugging Face, z. B. `unsloth/Qwen3.5-2B-GGUF`. */
+  repo: string;
+  /** Variante im Repo, z. B. `Q4_K_M`. */
+  quant: string;
   name: string;
   maker: string;
-  /** Downloadgröße in Bytes, wie Ollama sie nennt. */
+  /** Downloadgröße in Bytes, laut Hugging Face. */
   size: number;
   /** Alle Parameter, z. B. „21 Mrd.“. */
   params: string;
   /** Pro Wort aktive Parameter bei Mixture of Experts. */
   active?: string;
-  vision: boolean;
   /** Kurze Beschreibung für die Karte. */
   about: string;
   /** Höher = stärker. Bestimmt die Empfehlung. */
   strength: number;
 }
 
-const DGB = 1e9;
-
-/** Starke offene Modelle aus Ollamas Bibliothek, von groß nach klein. Größen laut ollama.com (Dezember 2026). */
+/** Starke offene Modelle als GGUF (Q4_K_M von unsloth), von groß nach klein. Größen laut Hugging Face (Dezember 2026). */
 export const FEATURED: FeaturedModel[] = [
-  { model: "gpt-oss:120b", name: "GPT-OSS 120B", maker: "OpenAI", size: 65 * DGB, params: "117 Mrd.", active: "5,1 Mrd.", vision: false, strength: 10,
-    about: "OpenAIs großes offenes Modell. Denkt gründlich, nutzt Werkzeuge sehr zuverlässig." },
-  { model: "qwen3.5:122b-a10b", name: "Qwen 3.5 122B", maker: "Alibaba", size: 81 * DGB, params: "122 Mrd.", active: "10 Mrd.", vision: true, strength: 10,
-    about: "Sehr stark in Deutsch, Code und Bildern. Braucht einen großen Rechner." },
-  { model: "qwen3.5:35b-a3b", name: "Qwen 3.5 35B", maker: "Alibaba", size: 22 * DGB, params: "35 Mrd.", active: "3 Mrd.", vision: true, strength: 8,
-    about: "Fast so klug wie die Großen, aber schnell. Versteht auch Bilder." },
-  { model: "gemma4:31b", name: "Gemma 4 31B", maker: "Google", size: 20 * DGB, params: "31 Mrd.", vision: true, strength: 8,
-    about: "Googles stärkstes offenes Modell. Gut in Sprache und Bildern, braucht eine starke Grafikkarte." },
-  { model: "gemma4:26b", name: "Gemma 4 26B", maker: "Google", size: 18 * DGB, params: "25 Mrd.", active: "3,8 Mrd.", vision: true, strength: 7,
+  { model: "gpt-oss-120b-Q4_K_M-00001-of-00002.gguf", repo: "unsloth/gpt-oss-120b-GGUF", quant: "Q4_K_M", name: "GPT-OSS 120B", maker: "OpenAI", size: 62_768_723_552, params: "117 Mrd.", active: "5,1 Mrd.", strength: 10,
+    about: "OpenAIs großes offenes Modell. Denkt gründlich. Braucht einen großen Rechner." },
+  { model: "Qwen3.5-122B-A10B-Q4_K_M-00001-of-00003.gguf", repo: "unsloth/Qwen3.5-122B-A10B-GGUF", quant: "Q4_K_M", name: "Qwen 3.5 122B", maker: "Alibaba", size: 76_536_964_608, params: "122 Mrd.", active: "10 Mrd.", strength: 10,
+    about: "Sehr stark in Deutsch und Code. Braucht einen großen Rechner." },
+  { model: "Qwen3.5-35B-A3B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-35B-A3B-GGUF", quant: "Q4_K_M", name: "Qwen 3.5 35B", maker: "Alibaba", size: 22_016_023_168, params: "35 Mrd.", active: "3 Mrd.", strength: 8,
+    about: "Fast so klug wie die Großen, aber schnell." },
+  { model: "gemma-4-31B-it-Q4_K_M.gguf", repo: "unsloth/gemma-4-31B-it-GGUF", quant: "Q4_K_M", name: "Gemma 4 31B", maker: "Google", size: 18_323_733_440, params: "31 Mrd.", strength: 8,
+    about: "Googles stärkstes offenes Modell. Gut in Sprache, braucht viel Speicher." },
+  { model: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", repo: "unsloth/gemma-4-26B-A4B-it-GGUF", quant: "UD-Q4_K_M", name: "Gemma 4 26B", maker: "Google", size: 16_947_541_728, params: "25 Mrd.", active: "3,8 Mrd.", strength: 7,
     about: "Mixture of Experts von Google: klug und trotzdem flott." },
-  { model: "gpt-oss:20b", name: "GPT-OSS 20B", maker: "OpenAI", size: 14 * DGB, params: "21 Mrd.", active: "3,6 Mrd.", vision: false, strength: 6,
-    about: "Die kleine Schwester von GPT-OSS 120B. Läuft schon mit 16 GB Speicher." },
-  { model: "gemma4:12b", name: "Gemma 4 12B", maker: "Google", size: 8 * DGB, params: "12 Mrd.", vision: true, strength: 5,
-    about: "Ausgewogen für Grafikkarten mit 8 bis 12 GB." },
-  { model: "qwen3.5:9b", name: "Qwen 3.5 9B", maker: "Alibaba", size: 6.6 * DGB, params: "9 Mrd.", vision: true, strength: 5,
-    about: "Klug und schnell auf Mittelklasse-Grafikkarten." },
-  { model: "qwen3.5:4b", name: "Qwen 3.5 4B", maker: "Alibaba", size: 3.4 * DGB, params: "4 Mrd.", vision: true, strength: 3,
-    about: "James' Standard: klein, schnell und sparsam. Gut für kurze Antworten per Sprache." },
-  { model: "qwen3.5:2b", name: "Qwen 3.5 2B", maker: "Alibaba", size: 2.7 * DGB, params: "2 Mrd.", vision: true, strength: 2,
-    about: "Die leichteste Wahl für PCs mit wenig Speicher. Antwortet blitzschnell, aber einfacher." },
+  { model: "gpt-oss-20b-Q4_K_M.gguf", repo: "unsloth/gpt-oss-20b-GGUF", quant: "Q4_K_M", name: "GPT-OSS 20B", maker: "OpenAI", size: 11_624_759_488, params: "21 Mrd.", active: "3,6 Mrd.", strength: 6,
+    about: "Die kleine Schwester von GPT-OSS 120B." },
+  { model: "gemma-4-12b-it-Q4_K_M.gguf", repo: "unsloth/gemma-4-12b-it-GGUF", quant: "Q4_K_M", name: "Gemma 4 12B", maker: "Google", size: 7_121_861_440, params: "12 Mrd.", strength: 5,
+    about: "Ausgewogen für PCs mit 16 GB und mehr." },
+  { model: "Qwen3.5-9B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-9B-GGUF", quant: "Q4_K_M", name: "Qwen 3.5 9B", maker: "Alibaba", size: 5_680_522_464, params: "9 Mrd.", strength: 5,
+    about: "Klug und noch gut zu Fuß auf Mittelklasse-PCs." },
+  { model: "Qwen3.5-4B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-4B-GGUF", quant: "Q4_K_M", name: "Qwen 3.5 4B", maker: "Alibaba", size: 2_740_937_888, params: "4 Mrd.", strength: 3,
+    about: "Stärker als 2B, braucht aber rund doppelt so viel Speicher." },
+  { model: "Qwen3.5-2B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-2B-GGUF", quant: "Q4_K_M", name: "Qwen 3.5 2B", maker: "Alibaba", size: 1_280_835_840, params: "2 Mrd.", strength: 2,
+    about: "James' Standard: läuft auf fast jedem PC, auch ohne Grafikkarte. Schnell und sparsam." },
 ];
 
-/** James' Standardmodell und die leichte Fassung für PCs, auf denen es nicht läuft. */
-export const STANDARD_MODEL = "qwen3.5:4b";
-export const LIGHT_MODEL = "qwen3.5:2b";
+/** James' Standardmodell: klein genug für jeden PC. Stärkere Modelle wählt der Nutzer selbst. */
+export const STANDARD_MODEL = "Qwen3.5-2B-Q4_K_M.gguf";
 
-/** Standard für diesen PC: Qwen 3.5 4B; passt es nicht, Qwen 3.5 2B. */
-export function standardModel(system: SystemLike | null | undefined, mode: MemoryMode = "normal"): string {
-  const standard = FEATURED.find(m => m.model === STANDARD_MODEL)!;
-  return modelFit(standard.size, system, mode) === "too_big" ? LIGHT_MODEL : STANDARD_MODEL;
+/** Standard für jeden PC: Qwen 3.5 2B. */
+export function standardModel(_system?: SystemLike | null, _mode: MemoryMode = "spar"): string {
+  return STANDARD_MODEL;
+}
+
+/** Rechnet die Engine nur auf dem Prozessor, zählt die Grafikkarte nicht mit. */
+export function engineSystem<T extends SystemLike>(system: T | null | undefined, gpu: boolean): T | null {
+  if (!system) return null;
+  return gpu ? system : { ...system, vram: 0 };
+}
+
+/** Datei einer Hugging-Face-Variante auf diesem PC, z. B. `unsloth/Qwen3.5-2B-GGUF` + `Q4_K_M` → `Qwen3.5-2B-Q4_K_M.gguf`. */
+export function variantFile<T extends { file: string; quant: string; incomplete?: boolean }>(repo: string, quant: string, files: T[]): T | null {
+  if (!quant) return null;
+  const base = (repo.split("/").pop() ?? repo).replace(/[-_.]?gguf$/i, "").toLowerCase();
+  return files.find(f => !f.incomplete && f.quant.toLowerCase() === quant.toLowerCase() && f.file.toLowerCase().startsWith(base)) ?? null;
 }
 
 /** Läuft das Modell so, dass man gern damit spricht? Ganz auf der Grafikkarte oder als Mixture of Experts. */
@@ -161,7 +173,7 @@ export function ramNeeded(size: number, system: SystemLike | null | undefined, m
   return RAM_STEPS.find(step => step * GB >= ram) ?? null;
 }
 
-/** Nur ungepackte Modelle (F16, BF16, F32) lassen sich mit Ollama komprimieren. */
+/** Nur ungepackte Modelle (F16, BF16, F32) lassen sich komprimieren. */
 export function compressible(quant: string): boolean {
   return /^(F16|FP16|BF16|F32|FP32)$/i.test(quant.trim());
 }
@@ -171,8 +183,8 @@ export function compressOptions(size: number, quant: string): { quant: string; l
   if (!compressible(quant) || !(size > 0)) return [];
   const f16 = /32/.test(quant) ? size / 2 : size;
   return [
-    { quant: "q8_0", label: "Q8_0 · fast gleich gut", size: f16 * 0.53 },
-    { quant: "q4_K_M", label: "Q4_K_M · am kleinsten", size: f16 * 0.3 },
+    { quant: "Q8_0", label: "Q8_0 · fast gleich gut", size: f16 * 0.53 },
+    { quant: "Q4_K_M", label: "Q4_K_M · am kleinsten", size: f16 * 0.3 },
   ];
 }
 
@@ -220,8 +232,11 @@ export function taskLabel(task: string): string {
   return "";
 }
 
-/** Lesbarer Name: `hf.co/autor/Modell-GGUF:Q4_K_M` wird „Modell · Q4_K_M“; `qwen3.5:4b` bleibt. */
+/** Lesbarer Name: `hf.co/autor/Modell-GGUF:Q4_K_M` und `Modell-Q4_K_M.gguf` werden „Modell · Q4_K_M“; `qwen3.5:4b` bleibt. */
 export function shortName(name: string): string {
+  const file = /^(.+?)[-_.]((?:UD-)?I?Q\d[A-Z0-9_]*|BF16|F16|F32|MXFP4)(?:-\d{5}-of-\d{5})?\.gguf$/i.exec(name);
+  if (file) return `${file[1]} · ${file[2]}`;
+  if (/\.gguf$/i.test(name)) return name.replace(/\.gguf$/i, "");
   const hub = /^(?:hf\.co|huggingface\.co)\/[^/]+\/([^:]+)(?::(.+))?$/i.exec(name);
   if (hub) return `${hub[1].replace(/[-_.]?gguf$/i, "")}${hub[2] ? ` · ${hub[2]}` : ""}`;
   const repo = /^[^/\s:]+\/([^/\s:]+)$/.exec(name);

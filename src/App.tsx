@@ -20,7 +20,7 @@ import { AudioLines, Check, Copy, Cpu, Ellipsis, ImagePlus, Keyboard, Mic, Minus
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
-import { modelTitle } from "./modelsLogic";
+import { STANDARD_MODEL, modelTitle } from "./modelsLogic";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
@@ -322,8 +322,8 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   const provider = useStore(s => s.settings.provider);
   const model = useStore(s => s.settings.models?.[s.settings.provider] ?? "");
   if (!provider) return null;
-  const local = provider === "ollama" || provider === "lmstudio";
-  const name = provider === "mock" ? "Demo ohne KI" : local ? modelTitle(model) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
+  const local = provider === "local" || provider === "ollama" || provider === "lmstudio";
+  const name = provider === "mock" ? "Demo ohne KI" : local ? modelTitle(model || (provider === "local" ? STANDARD_MODEL : "")) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
   return <button type="button" className={`model-chip${local ? " local" : ""}`} disabled={disabled} onClick={onOpen}
     title={local ? `${model} läuft auf diesem PC. Klicken, um das Modell zu wechseln.` : "Modell wechseln"} aria-label={`Modell: ${name}. Modelle öffnen`}>
     <Cpu aria-hidden="true" /><span>{name}</span>{local && <em>lokal</em>}

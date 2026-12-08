@@ -15,14 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-const HF_API: &str = "https://huggingface.co/api/models";
+pub(crate) const HF_API: &str = "https://huggingface.co/api/models";
 /// Höchstens so viele Treffer je Suche.
 const SEARCH_LIMIT: usize = 60;
 /// Ohne Lebenszeichen von Ollama gilt ein Download als hängen geblieben.
 const PULL_SILENCE: Duration = Duration::from_secs(15 * 60);
 /// So oft meldet ein laufender Download höchstens seinen Fortschritt.
-const PROGRESS_EVERY: Duration = Duration::from_millis(300);
-const CANCELLED: &str = "Download abgebrochen.";
+pub(crate) const PROGRESS_EVERY: Duration = Duration::from_millis(300);
+pub(crate) const CANCELLED: &str = "Download abgebrochen.";
 
 /// Aufgaben, die Ollama nicht als Chatmodell ausführt.
 const NOT_CHAT: &[&str] = &[
@@ -171,7 +171,7 @@ fn is_gated(value: &Value) -> bool {
     }
 }
 
-fn offline(_: reqwest::Error) -> String {
+pub(crate) fn offline(_: reqwest::Error) -> String {
     "Hugging Face ist nicht erreichbar. Bitte Internetverbindung prüfen.".into()
 }
 
@@ -254,12 +254,12 @@ static QUANT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)-\d{5}-of-\d{5}$").unwrap());
 
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Zusatzdateien wie Bild-Projektoren oder Entwurfsmodelle, die keine eigene Variante sind.
-fn is_extra(file: &str) -> bool {
+pub(crate) fn is_extra(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
     lower.contains("mmproj") || lower.starts_with("mtp-") || lower.contains("imatrix")
 }
@@ -464,7 +464,19 @@ pub fn cancel_pull() -> bool {
 }
 
 /// Gibt den Download-Platz frei, auch wenn der Download mit einem Fehler endet.
-struct PullSlot;
+pub(crate) struct PullSlot;
+
+/// Fortschritt des laufenden Downloads (0 bis 1) für ein wieder geöffnetes Fenster.
+pub(crate) fn set_progress(part: f32) {
+    if let Some(slot) = PULL.lock().unwrap().as_mut() {
+        slot.progress = part;
+    }
+}
+
+/// Hat der Nutzer den laufenden Download abgebrochen?
+pub(crate) fn cancel_requested() -> bool {
+    CANCEL.load(Ordering::SeqCst)
+}
 
 impl Drop for PullSlot {
     fn drop(&mut self) {
@@ -567,7 +579,7 @@ pub async fn pull(model: &str, progress: impl Fn(f32)) -> Result<(), String> {
 }
 
 /// Belegt den einzigen Platz für Downloads und Komprimieren.
-fn claim(model: &str, kind: &'static str) -> Result<PullSlot, String> {
+pub(crate) fn claim(model: &str, kind: &'static str) -> Result<PullSlot, String> {
     let mut slot = PULL.lock().unwrap();
     if slot.is_some() {
         return Err("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.".into());
@@ -802,7 +814,7 @@ fn models_dir() -> Option<PathBuf> {
         })
 }
 
-fn free_space(path: &Path) -> u64 {
+pub(crate) fn free_space(path: &Path) -> u64 {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     disks
         .list()

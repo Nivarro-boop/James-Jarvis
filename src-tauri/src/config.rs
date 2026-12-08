@@ -10,7 +10,7 @@ pub struct Settings {
     pub tool_permissions: crate::security::ToolPermissions,
     pub user_name: String,
     pub city: String,
-    /// chatgpt | anthropic | openai | gemini | mock
+    /// local (eingebaute Engine) | ollama | lmstudio | chatgpt | anthropic | openai | gemini | mock
     pub provider: String,
     /// Automatik: schwere Fragen an diesen Cloud-Anbieter (chatgpt | openai | anthropic | gemini), "" = aus.
     /// Wirkt nur, wenn `provider` ein lokales Modell ist.
@@ -74,16 +74,17 @@ impl Default for Settings {
         let mut models = HashMap::new();
         models.insert("anthropic".to_string(), "claude-sonnet-5-5".to_string());
         models.insert("openai".to_string(), "gpt-6-luna".to_string());
-        models.insert("ollama".into(), "qwen3.5:4b".into());
-        models.insert("lmstudio".into(), "qwen/qwen3.5-4b".into());
+        models.insert("local".into(), crate::engine::STANDARD_FILE.into());
+        models.insert("ollama".into(), "qwen3.5:2b".into());
+        models.insert("lmstudio".into(), "qwen/qwen3.5-2b".into());
         models.insert("gemini".to_string(), "gemini-2.5-flash".to_string());
         Self {
             tool_permissions: crate::security::ToolPermissions::default(),
             user_name: String::new(),
             city: String::new(),
-            provider: "lmstudio".into(),
+            provider: "local".into(),
             auto_cloud: String::new(),
-            memory_mode: "normal".into(),
+            memory_mode: "spar".into(),
             lmstudio_port: 1235,
             models,
             effort: "low".into(),
@@ -123,6 +124,7 @@ impl Settings {
     pub fn validate(&self) -> Result<()> {
         if ![
             "mock",
+            "local",
             "ollama",
             "lmstudio",
             "openai",
@@ -155,9 +157,10 @@ impl Settings {
         if self.lmstudio_port == 0 {
             anyhow::bail!("Ungültiger Port für den lokalen Modellserver.");
         }
-        if self.models.len() > 6
+        if self.models.len() > 7
             || self.models.iter().any(|(name, model)| {
                 ![
+                    "local",
                     "ollama",
                     "lmstudio",
                     "openai",
@@ -323,8 +326,9 @@ mod tests {
     fn unknown_or_missing_fields_fall_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"city":"Wien","gibt_es_nicht":1}"#).unwrap();
         assert_eq!(s.city, "Wien");
-        assert_eq!(s.provider, "lmstudio");
-        assert_eq!(s.model_for("lmstudio"), "qwen/qwen3.5-4b");
+        assert_eq!(s.provider, "local");
+        assert_eq!(s.model_for("local"), "Qwen3.5-2B-Q4_K_M.gguf");
+        assert_eq!(s.model_for("lmstudio"), "qwen/qwen3.5-2b");
         assert_eq!(s.speech_pause_ms, 1300);
         assert_eq!(s.model_for("anthropic"), "claude-sonnet-5-5");
         assert_eq!(s.model_for("openai"), "gpt-6-luna");

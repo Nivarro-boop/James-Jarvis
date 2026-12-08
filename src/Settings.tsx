@@ -13,6 +13,8 @@ import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import { Account } from "./Account";
+import { EngineSetup } from "./EngineSetup";
+import { STANDARD_MODEL } from "./modelsLogic";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
 export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
@@ -23,15 +25,15 @@ type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settin
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
 /** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
-const DEFAULT_LOCAL_MODEL = { lmstudio: "qwen/qwen3.5-4b", ollama: "qwen3.5:4b" };
-const DEFAULT_LOCAL_LABEL = "Qwen3.5 4B";
+const DEFAULT_LOCAL_MODEL = { lmstudio: "qwen/qwen3.5-2b", ollama: "qwen3.5:2b" };
+const DEFAULT_LOCAL_LABEL = "Qwen 3.5 2B";
 type LocalProvider = keyof typeof DEFAULT_LOCAL_MODEL;
 const LOCAL_PROVIDERS: LocalProvider[] = ["lmstudio", "ollama"];
 const LOCAL_NAMES: Record<LocalProvider, string> = { lmstudio: "LM Studio", ollama: "Ollama" };
 /** Cloud-Anbieter für die Automatik (schwierige Fragen). */
 const CLOUD_NAMES: Record<string, string> = { chatgpt: "ChatGPT-Konto", anthropic: "Claude (API-Schlüssel)", openai: "OpenAI (API-Schlüssel)", gemini: "Gemini (API-Schlüssel)" };
 type LocalScan = { status: "loading" | "downloading" | "ready" | "error" | "download-error"; models: string[]; port: number; message: string; running?: boolean };
-const defaults = { lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
+const defaults = { local: STANDARD_MODEL, lmstudio: DEFAULT_LOCAL_MODEL.lmstudio, ollama: DEFAULT_LOCAL_MODEL.ollama, openai: "gpt-6-luna", anthropic: "claude-sonnet-5-5", gemini: "gemini-2.5-flash", chatgpt: "" };
 const keyPages: Record<string, string> = {
   openai: "https://platform.openai.com/api-keys",
   anthropic: "https://platform.claude.com/settings/keys",
@@ -48,7 +50,7 @@ const SETUP_CHOICES = [
   { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Mit deinem ChatGPT-Plan.", badge: "" },
 ] as const;
 const SETUP_EXTRAS = [{ id: "api", label: "mit API-Schlüssel" }, { id: "mock", label: "nur ausprobieren" }] as const;
-const choiceOf = (provider: string) => provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
+const choiceOf = (provider: string) => provider === "local" || provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
 const TEST_TEXT = "Hallo, ich bin James. Dein Termin ist um 9:05 Uhr. Soll ich dich 10 Min. vorher erinnern?";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -211,6 +213,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const [connected, setConnected] = useState<Record<string, boolean>>(useStore.getState().secrets);
   // Lokale Modellserver: LM Studio und Ollama werden gemeinsam gesucht, ohne Port-Eingabe.
   const [localScans, setLocalScans] = useState<Partial<Record<LocalProvider, LocalScan>>>({});
+  const [engineReady, setEngineReady] = useState(false);
   const autoDownloaded = useRef(new Set<string>());
   const scanGeneration = useRef(0);
   const skipScan = useRef(false);
@@ -492,15 +495,16 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const localDownloading = LOCAL_PROVIDERS.some(p => localScans[p]?.status === "downloading");
   // Bei der Einrichtung startet James erst, wenn ein lokales Modell da ist; sonst schlüge die erste Frage fehl.
   const selectedModelReady = localModelAvailable(draft.models[selected], scan);
-  const startBlocked = onboarding && isLocal && (localBusy || !selectedModelReady);
+  const engine = selected === "local";
+  const startBlocked = onboarding && ((isLocal && (localBusy || !selectedModelReady)) || (engine && !engineReady));
   const downloadError = LOCAL_PROVIDERS.map(p => localScans[p]).find(s => s?.status === "download-error");
-  const startLabel = working ? "Bitte warten …" : !onboarding ? "Speichern" : !isLocal ? "James starten"
+  const startLabel = working ? "Bitte warten …" : !onboarding ? "Speichern" : engine ? (engineReady ? "James starten" : "Modell fehlt") : !isLocal ? "James starten"
     : localDownloading ? "Modell lädt …" : localBusy ? "Suche Modelle …" : localMissing ? "KI-Programm fehlt" : !selectedModelReady ? "Modell fehlt" : "James starten";
   const usage = useStore(s => s.localUsage);
   const modelDownload = useStore(s => s.modelDownload);
   const chooseSetup = (id: string) => {
     if (id === choiceOf(selected)) return;
-    update("provider", id === "local" ? "lmstudio" : id === "api" ? "openai" : id);
+    update("provider", id === "api" ? "openai" : id);
   };
   const openDownload = (provider: LocalProvider) => void getBackend().then(b => b.openUrl(LOCAL_DOWNLOADS[provider]))
     .catch(() => setError("Die Seite konnte nicht geöffnet werden. Bitte Internetverbindung und Standardbrowser prüfen."));
@@ -528,7 +532,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       {onboarding && <p className="setup-more">Oder {SETUP_EXTRAS.map((c, i) => <span key={c.id}>{i > 0 && " · "}<button type="button" className="link-btn" aria-pressed={choiceOf(selected) === c.id} onClick={() => chooseSetup(c.id)}>{c.label}</button></span>)}</p>}
       {onboarding && choiceOf(selected) === "api" && <label>Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}>
         {Object.entries(names).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
-      {!onboarding && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
+      {!onboarding && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="local">Auf diesem PC (eingebaut, ohne Ollama)</option><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
       {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Ein berechtigter ChatGPT-Plan ist erforderlich.</p><div className="setting-actions">
         {!connected.chatgpt && <button className="primary" disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectChatgpt(); await finishChatgptLogin(); }, "ChatGPT verbunden.")}>{working ? "Warte auf Anmeldung …" : "Mit ChatGPT verbinden"}</button>}
         {connected.chatgpt && <><button disabled={working} onClick={() => void act(finishChatgptLogin, "ChatGPT-Modelle aktualisiert.")}>Verbindung prüfen</button><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectChatgpt(); setModels([]); }, "Abgemeldet.")}>Abmelden</button></>}
@@ -540,6 +544,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage(selected)}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys[selected] ?? "").trim()} onClick={() => void setKey(selected)}>Prüfen und speichern</button>{connected[selected] && <button disabled={working} onClick={() => void setKey(selected, true)}>Entfernen</button>}</div>
         <details><summary>Modell ändern</summary><label>Modellname<input value={draft.models[selected] ?? ""} onChange={e => update("models", { ...draft.models, [selected]: e.target.value })} /></label></details>
       </div>}
+      {engine && <EngineSetup model={draft.models.local ?? ""} onboarding={onboarding} onReady={setEngineReady}
+        onModel={file => setDraft((d: any) => ({ ...d, models: { ...d.models, local: file } }))}
+        onModels={onModels && (() => void save().then(ok => { if (ok) onModels(); }))} />}
       {isLocal && onboarding && <div className="setting-card local-model setup-local" role="status">
         {localDownloading ? <span className="local-scan">{modelDownload !== null
           ? <><progress className="voice-progress" max={1} value={modelDownload} aria-label={`${DEFAULT_LOCAL_LABEL} wird geladen`} />Lade {DEFAULT_LOCAL_LABEL} · {Math.floor(modelDownload * 100)} %</>
@@ -592,7 +599,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           {onModels && <button type="button" disabled={working} onClick={() => void save().then(ok => { if (ok) onModels(); })}>Weitere Modelle (Hugging Face) …</button>}
         </div>}
       </div>}
-      {isLocal && !onboarding && <div className="setting-card auto-route">
+      {(isLocal || engine) && !onboarding && <div className="setting-card auto-route">
         <h4>Automatik{draft.auto_cloud && <span className="connection">An · {CLOUD_NAMES[draft.auto_cloud] ?? draft.auto_cloud}</span>}</h4>
         <p>Leichte Fragen beantwortet das Modell auf diesem PC. Schwierige wie Programmieren, lange Texte, Analysen oder Übersetzungen gibt James an einen starken Cloud-Anbieter. Im Gespräch steht jeweils, wer geantwortet hat. Autopilot und Money Engine arbeiten dann auch mit der Cloud.</p>
         <label>Schwierige Fragen an<select value={draft.auto_cloud ?? ""} onChange={e => update("auto_cloud", e.target.value)}>

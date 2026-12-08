@@ -1,26 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, Cpu, Download, Heart, Image as ImageIcon, Layers, MemoryStick, RotateCcw, Search, Shrink, Sparkles, Trash2, X } from "lucide-react";
-import { getBackend, type HubDetails, type HubModel, type LoadedModel, type OllamaState } from "./backend";
-import { FEATURED, FIT_LABEL, MEMORY_MODES, asMemoryMode, authorOf, compressOptions, compressible, featuredPick, fitLabel, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, type FeaturedModel, type MemoryMode } from "./modelsLogic";
+import { ArrowLeft, Check, Cpu, Download, Heart, Layers, MemoryStick, Search, Shrink, Sparkles, Trash2, X } from "lucide-react";
+import { getBackend, type EngineState, type HubDetails, type HubModel } from "./backend";
+import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
 import { useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import "./history.css";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const SORTS: [string, string][] = [["trending", "Beliebt gerade"], ["downloads", "Meiste Downloads"], ["likes", "Meiste Likes"], ["updated", "Neueste"]];
-const OLLAMA_DOWNLOAD = "https://ollama.com/download/windows";
-/** Downloadgröße wie bei Ollama (Dezimal-GB), damit die Zahlen übereinstimmen. */
+/** Downloadgröße wie bei Hugging Face (Dezimal-GB), damit die Zahlen übereinstimmen. */
 const downloadSize = (bytes: number) => `${(bytes / 1e9).toLocaleString("de-AT", { maximumFractionDigits: bytes >= 10e9 ? 0 : 1 })} GB`;
+/** Name für die Anzeige während eines Downloads (`repo:quant`) oder beim Komprimieren (Dateiname). */
+const pullingTitle = (name: string) => FEATURED.find(m => `${m.repo}:${m.quant}` === name)?.name
+  ?? (name.endsWith(".gguf") ? modelTitle(name) : shortName(`hf.co/${name}`));
 
 /**
- * Sprachmodelle für diesen PC: empfohlene Modelle aus Ollamas Bibliothek (etwa GPT-OSS) und Suche auf Hugging Face.
- * Gezeigt werden nur GGUF-Modelle, die Ollama direkt starten kann.
+ * Sprachmodelle für diesen PC. Sie laufen direkt in James (eingebaute Engine), ohne Ollama und ohne Server.
+ * Geladen wird nur auf Knopfdruck: empfohlene Modelle oder GGUF-Dateien aus der Suche auf Hugging Face.
  */
 export function Models({ onClose }: { onClose: () => void }) {
   const dialog = useWorkspaceDialog();
   const settings = useStore(s => s.settings);
   const progress = useStore(s => s.modelDownload);
-  const [ollama, setOllama] = useState<OllamaState | null>(null);
+  const [engine, setEngine] = useState<EngineState | null>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("trending");
   const [results, setResults] = useState<HubModel[] | null>(null);
@@ -28,7 +30,6 @@ export function Models({ onClose }: { onClose: () => void }) {
   const [details, setDetails] = useState<HubDetails | "loading" | null>(null);
   const [pulling, setPulling] = useState("");
   const [pullKind, setPullKind] = useState<"pull" | "compress">("pull");
-  const [loaded, setLoaded] = useState<LoadedModel[]>([]);
   const [compressFor, setCompressFor] = useState("");
   const [confirmDelete, setConfirmDelete] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,19 +37,17 @@ export function Models({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState("");
   const searchGeneration = useRef(0);
   const detailGeneration = useRef(0);
-  const active = settings.provider === "ollama" ? settings.models?.ollama ?? "" : "";
+  const active = settings.provider === "local" ? settings.models?.local || STANDARD_MODEL : "";
   const mode = asMemoryMode(settings.memory_mode);
 
-  const loadInstalled = async () => {
+  const loadEngine = async () => {
     try {
-      const b = await getBackend();
-      const state = await b.modelsInstalled();
-      setOllama(state);
+      const state = await (await getBackend()).engineModels();
+      setEngine(state);
       if (state.pulling) { setPulling(state.pulling.model); setPullKind(state.pulling.kind ?? "pull"); }
-      setLoaded(state.running ? await b.modelsLoaded() : []);
     } catch (e) { setError(messageOf(e)); }
   };
-  useEffect(() => { void loadInstalled(); }, []);
+  useEffect(() => { void loadEngine(); }, []);
 
   // Suche mit kurzer Pause nach dem Tippen; nur das letzte Ergebnis zählt.
   useEffect(() => {
@@ -70,21 +69,22 @@ export function Models({ onClose }: { onClose: () => void }) {
       .catch(e => { if (generation === detailGeneration.current) { setDetails(null); setError(messageOf(e)); } });
   };
 
-  const pull = async (model: string) => {
-    setPulling(model); setPullKind("pull"); setError(""); setNotice("");
+  const download = async (repo: string, quant: string) => {
+    const label = `${repo}:${quant}`;
+    setPulling(label); setPullKind("pull"); setError(""); setNotice("");
     try {
-      await (await getBackend()).modelsPull(model);
-      setNotice(`${modelTitle(model)} ist geladen. Mit „Verwenden“ antwortet James ab jetzt damit.`);
+      const file = await (await getBackend()).engineDownload(repo, quant);
+      setNotice(`${modelTitle(file)} ist geladen. Mit „Verwenden“ antwortet James ab jetzt damit.`);
     } catch (e) { setError(messageOf(e)); }
-    finally { setPulling(""); await loadInstalled(); }
+    finally { setPulling(""); await loadEngine(); }
   };
-  const compress = async (model: string, quant: string) => {
-    setCompressFor(""); setPulling(model); setPullKind("compress"); setError(""); setNotice("");
+  const compress = async (file: string, quant: string) => {
+    setCompressFor(""); setPulling(file); setPullKind("compress"); setError(""); setNotice("");
     try {
-      const name = await (await getBackend()).modelsCompress(model, quant);
-      setNotice(`Fertig: ${modelTitle(name)} ist die komprimierte Fassung von ${modelTitle(model)}. Mit „Verwenden“ antwortet James damit; das Original kannst du danach löschen.`);
+      const name = await (await getBackend()).engineCompress(file, quant);
+      setNotice(`Fertig: ${modelTitle(name)} ist die komprimierte Fassung von ${modelTitle(file)}. Mit „Verwenden“ antwortet James damit; das Original kannst du danach löschen.`);
     } catch (e) { setError(messageOf(e)); }
-    finally { setPulling(""); await loadInstalled(); }
+    finally { setPulling(""); await loadEngine(); }
   };
   const cancel = async () => { try { await (await getBackend()).modelsCancel(); } catch (e) { setError(messageOf(e)); } };
 
@@ -92,37 +92,35 @@ export function Models({ onClose }: { onClose: () => void }) {
     setBusy(true); setError(""); setNotice("");
     try { await action(); setNotice(done); } catch (e) { setError(messageOf(e)); } finally { setBusy(false); }
   };
-  const use = (name: string) => act(async () => {
+  const saveSettings = async (change: Partial<typeof settings>) => {
     const b = await getBackend();
+    await b.saveSettings({ ...useStore.getState().settings, ...change });
+    const boot = await b.bootstrap();
+    useStore.getState().updateSettings(boot.settings);
+  };
+  const use = (file: string) => act(async () => {
     const current = useStore.getState().settings;
-    await b.saveSettings({ ...current, provider: "ollama", models: { ...current.models, ollama: name } });
-    const boot = await b.bootstrap();
-    useStore.getState().updateSettings(boot.settings);
-  }, `James antwortet jetzt mit ${modelTitle(name)}.`);
-  const remove = (name: string) => act(async () => {
-    await (await getBackend()).modelsDelete(name);
+    await saveSettings({ provider: "local", models: { ...current.models, local: file } });
+  }, `James antwortet jetzt mit ${modelTitle(file)}, direkt auf diesem PC.`);
+  const remove = (file: string) => act(async () => {
+    await (await getBackend()).engineDelete(file);
     setConfirmDelete("");
-    await loadInstalled();
-  }, `${modelTitle(name)} gelöscht.`);
-  const chooseMode = (next: MemoryMode) => act(async () => {
-    const b = await getBackend();
-    await b.saveSettings({ ...useStore.getState().settings, memory_mode: next });
-    const boot = await b.bootstrap();
-    useStore.getState().updateSettings(boot.settings);
-  }, next === "normal" ? "Sparmodus aus." : `Sparmodus „${MEMORY_MODES.find(m => m.id === next)?.title}“ ist an. Er gilt ab der nächsten Antwort.`);
+    await loadEngine();
+  }, `${modelTitle(file)} gelöscht.`);
+  const chooseMode = (next: MemoryMode) => act(() => saveSettings({ memory_mode: next }),
+    next === "normal" ? "Sparmodus aus." : `Sparmodus „${MEMORY_MODES.find(m => m.id === next)?.title}“ ist an. Er gilt ab der nächsten Antwort.`);
   const unload = () => act(async () => {
-    const count = await (await getBackend()).modelsUnload();
-    setLoaded([]);
-    if (count === 0) throw new Error("Es war kein Modell geladen.");
+    const was = await (await getBackend()).engineUnload();
+    if (!was) throw new Error("Es war kein Modell geladen.");
+    setEngine(e => e && { ...e, loaded: null });
   }, "Speicher freigegeben. Die nächste Antwort lädt das Modell wieder.");
-  const restart = () => act(async () => {
-    await (await getBackend()).ollamaRestart();
-    await loadInstalled();
-  }, "Ollama läuft wieder, jetzt mit komprimiertem Gesprächsspeicher.");
   const openUrl = (url: string) => void getBackend().then(b => b.openUrl(url)).catch(() => setError("Die Seite konnte nicht geöffnet werden."));
 
-  const system = ollama?.system ?? null;
-  const installedNames = new Set(ollama?.models.map(m => m.name) ?? []);
+  const realSystem = engine?.system ?? null;
+  // Die Engine rechnet derzeit auf dem Prozessor: Für die Einschätzung zählt nur der Arbeitsspeicher.
+  const system = engineSystem(realSystem, engine?.gpu ?? false);
+  const files = engine?.files ?? [];
+  const installedNames = new Set(files.filter(f => !f.incomplete).map(f => f.file));
   const downloading = !!pulling;
 
   return <dialog ref={dialog} className="settings history models" aria-labelledby="models-title"
@@ -132,57 +130,50 @@ export function Models({ onClose }: { onClose: () => void }) {
       <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen"><X /></button>
     </div>
     <div className="settings-scroll models-scroll">
-      {system && system.ram > 0 && <dl className="models-system" aria-label="Dieser PC">
-        <div><dt>Grafikkarte</dt><dd>{system.vram > 0 ? formatBytes(system.vram) : "keine erkannt"}</dd></div>
-        <div><dt>Arbeitsspeicher</dt><dd>{formatBytes(system.ram)}</dd></div>
-        {system.disk_free > 0 && <div><dt>Frei für Modelle</dt><dd>{formatBytes(system.disk_free)}</dd></div>}
+      {realSystem && realSystem.ram > 0 && <dl className="models-system" aria-label="Dieser PC">
+        <div><dt>Arbeitsspeicher</dt><dd>{formatBytes(realSystem.ram)}</dd></div>
+        <div><dt>Rechnet auf</dt><dd>{engine?.gpu ? "Grafikkarte" : "Prozessor"}</dd></div>
+        {realSystem.disk_free > 0 && <div><dt>Frei für Modelle</dt><dd>{formatBytes(realSystem.disk_free)}</dd></div>}
       </dl>}
-      {ollama && !ollama.installed && <div className="setting-card local-install">
-        <h4>Ollama fehlt</h4>
-        <p>Modelle laufen mit dem kostenlosen Programm Ollama. Installieren, zurückkommen, fertig.</p>
-        <div className="setting-actions"><button type="button" className="primary" onClick={() => openUrl(OLLAMA_DOWNLOAD)}>Ollama herunterladen ↗</button>
-          <button type="button" onClick={() => void loadInstalled()}>Erneut prüfen</button></div>
-      </div>}
 
       {downloading && <div className="setting-card models-progress" role="status">
-        <strong>{pullKind === "compress" ? "Komprimiere" : "Lade"} {modelTitle(pulling)}</strong>
+        <strong>{pullKind === "compress" ? "Komprimiere" : "Lade"} {pullingTitle(pulling)}</strong>
         {pullKind === "compress" ? <span className="local-scan"><span className="spinner" aria-hidden="true" />Kann je nach Größe einige Minuten dauern …</span>
           : progress !== null ? <><progress className="voice-progress" max={1} value={progress} aria-label="Fortschritt" /><span>{Math.floor(progress * 100)} %</span></>
           : <span className="local-scan"><span className="spinner" aria-hidden="true" />Startet …</span>}
-        <button type="button" onClick={() => void cancel()}>Abbrechen</button>
+        {pullKind === "pull" && <button type="button" onClick={() => void cancel()}>Abbrechen</button>}
       </div>}
 
       {error && <p className="settings-error" role="alert">{error}</p>}
       {notice && <p className="settings-notice" role="status">{notice}</p>}
 
       {details ? variantsView() : <>
-        {ollama?.installed && <section className="models-section">
-          <h3>Auf diesem PC</h3>
-          {ollama.models.length === 0 ? <p className="muted">Noch keine Modelle. Unten eines suchen und laden.</p>
-            : <ul className="models-list">{ollama.models.map(m => <li key={m.name} className={m.name === active ? "active" : ""}>
-              <span className="models-name"><strong>{modelTitle(m.name)}</strong>
-                <small>{[m.params, m.quant, formatBytes(m.size), m.chat ? "" : "kein Chatmodell"].filter(Boolean).join(" · ")}</small></span>
-              {confirmDelete === m.name ? <span className="setting-actions">
-                <button type="button" className="danger" disabled={busy} onClick={() => void remove(m.name)}>Wirklich löschen</button>
+        {engine && <section className="models-section">
+          <h3>Auf diesem PC <small>laufen direkt in James, ohne Ollama</small></h3>
+          {files.length === 0 ? <p className="muted">Noch keine Modelle. Unten „{modelTitle(STANDARD_MODEL)}“ laden: {downloadSize(FEATURED.find(m => m.model === STANDARD_MODEL)?.size ?? 0)}, läuft auf fast jedem PC.</p>
+            : <ul className="models-list">{files.map(f => <li key={f.file} className={f.file === active ? "active" : ""}>
+              <span className="models-name"><strong>{modelTitle(f.file)}</strong>
+                <small>{[f.quant, formatBytes(f.size), f.incomplete ? "unvollständig, bitte neu laden" : ""].filter(Boolean).join(" · ")}</small></span>
+              {confirmDelete === f.file ? <span className="setting-actions">
+                <button type="button" className="danger" disabled={busy} onClick={() => void remove(f.file)}>Wirklich löschen</button>
                 <button type="button" disabled={busy} onClick={() => setConfirmDelete("")}>Nein</button></span>
-                : compressFor === m.name ? <span className="setting-actions compress-choice">
-                  {compressOptions(m.size, m.quant).map(o => <button type="button" key={o.quant} disabled={busy || downloading}
-                    onClick={() => void compress(m.name, o.quant)} title={`Neues Modell mit etwa ${formatBytes(o.size)} statt ${formatBytes(m.size)}`}>
+                : compressFor === f.file ? <span className="setting-actions compress-choice">
+                  {compressOptions(f.size, f.quant).map(o => <button type="button" key={o.quant} disabled={busy || downloading}
+                    onClick={() => void compress(f.file, o.quant)} title={`Neues Modell mit etwa ${formatBytes(o.size)} statt ${formatBytes(f.size)}`}>
                     {o.label} · {formatBytes(o.size)}</button>)}
                   <button type="button" className="icon-btn" onClick={() => setCompressFor("")} aria-label="Nicht komprimieren" title="Abbrechen"><X /></button></span>
                 : <span className="setting-actions">
-                  {m.name === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
-                    : <button type="button" disabled={busy || !m.chat} onClick={() => void use(m.name)}>Verwenden</button>}
-                  {compressible(m.quant) && <button type="button" disabled={busy || downloading} onClick={() => setCompressFor(m.name)}
-                    title="Kleinere Fassung anlegen: braucht weniger Platz, Arbeits- und Grafikspeicher"><Shrink aria-hidden="true" /> Komprimieren</button>}
-                  <button type="button" className="icon-btn" disabled={busy} onClick={() => setConfirmDelete(m.name)} aria-label={`${modelTitle(m.name)} löschen`} title="Löschen"><Trash2 /></button>
+                  {f.file === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
+                    : <button type="button" disabled={busy || f.incomplete} onClick={() => void use(f.file)}>Verwenden</button>}
+                  {compressible(f.quant) && !/-\d{5}-of-\d{5}\.gguf$/i.test(f.file) && <button type="button" disabled={busy || downloading} onClick={() => setCompressFor(f.file)}
+                    title="Kleinere Fassung anlegen: braucht weniger Platz und Arbeitsspeicher"><Shrink aria-hidden="true" /> Komprimieren</button>}
+                  <button type="button" className="icon-btn" disabled={busy} onClick={() => setConfirmDelete(f.file)} aria-label={`${modelTitle(f.file)} löschen`} title="Löschen"><Trash2 /></button>
                 </span>}
             </li>)}</ul>}
-          {ollama.models.length > 0 && <p className="muted models-footnote">Komprimieren geht bei Modellen in F16, BF16 oder F32. Die empfohlenen Modelle sind schon komprimiert (meist 4 Bit) und lassen sich nicht weiter verkleinern.</p>}
-          {ollama.running === false && <p className="muted">Ollama ist installiert, läuft aber gerade nicht. James startet es beim ersten Chat.</p>}
+          {files.some(f => compressible(f.quant)) && <p className="muted models-footnote">Komprimieren geht bei Modellen in F16, BF16 oder F32. Die empfohlenen Modelle sind schon komprimiert (4 Bit).</p>}
         </section>}
 
-        {ollama?.installed && saverView()}
+        {engine && saverView()}
 
         {featuredView()}
 
@@ -208,8 +199,9 @@ export function Models({ onClose }: { onClose: () => void }) {
   </dialog>;
 
   function saverView() {
+    const loaded = engine?.loaded ?? null;
     return <section className="models-section" aria-labelledby="saver-title">
-      <h3 id="saver-title">Speicher sparen <small>für Modelle über Ollama</small></h3>
+      <h3 id="saver-title">Speicher sparen</h3>
       <div className="saver-modes" role="radiogroup" aria-labelledby="saver-title">
         {MEMORY_MODES.map(m => {
           const saving = memorySaving(m.id);
@@ -221,17 +213,12 @@ export function Models({ onClose }: { onClose: () => void }) {
         })}
       </div>
       <p className="muted saver-note">Lange Gespräche verdichtet James automatisch: Ältere Teile werden zusammengefasst, damit sie in den Gesprächsspeicher passen und weniger Tokens kosten.</p>
-      {mode !== "normal" && ollama?.running && <p className="saver-hint">
-        Den Gesprächsspeicher komprimiert Ollama nur, wenn James es startet. Lief Ollama schon vorher, einmal neu starten.
-        <button type="button" className="link-btn" disabled={busy || downloading} onClick={() => void restart()}><RotateCcw aria-hidden="true" /> Ollama neu starten</button>
-      </p>}
-      {ollama?.running && <div className="loaded-card">
+      <div className="loaded-card">
         <MemoryStick aria-hidden="true" />
-        {loaded.length === 0 ? <span className="muted">Gerade ist kein Modell geladen. Grafik- und Arbeitsspeicher sind frei.</span>
-          : <span className="loaded-list">{loaded.map(l => <span key={l.model}><strong>{modelTitle(l.name)}</strong> belegt{" "}
-            {[l.vram > 0 ? `${formatBytes(l.vram)} Grafikspeicher` : "", l.size - l.vram > 0 ? `${formatBytes(l.size - l.vram)} Arbeitsspeicher` : ""].filter(Boolean).join(" und ")}</span>)}</span>}
-        {loaded.length > 0 && <button type="button" disabled={busy} onClick={() => void unload()}>Jetzt freigeben</button>}
-      </div>}
+        {!loaded ? <span className="muted">Gerade ist kein Modell geladen. Der Arbeitsspeicher ist frei; James lädt das Modell erst bei der nächsten Frage.</span>
+          : <span className="loaded-list"><span><strong>{modelTitle(loaded.file)}</strong> belegt rund {formatBytes(loaded.size)} Arbeitsspeicher</span></span>}
+        {loaded && <button type="button" disabled={busy} onClick={() => void unload()}>Jetzt freigeben</button>}
+      </div>
     </section>;
   }
 
@@ -264,21 +251,20 @@ export function Models({ onClose }: { onClose: () => void }) {
       <ul className="featured-facts" aria-label="Eigenschaften">
         <li title="Parameter"><Cpu aria-hidden="true" />{m.params}</li>
         {m.active && <li title={`Mixture of Experts: rechnet pro Wort nur mit ${m.active} Parametern und ist deshalb schneller, als die Größe vermuten lässt.`}><Layers aria-hidden="true" />aktiv {m.active}</li>}
-        {m.vision && <li title="Versteht auch Bilder"><ImageIcon aria-hidden="true" />Bilder</li>}
         <li title="Download"><Download aria-hidden="true" />{downloadSize(m.size)}</li>
       </ul>
       {label && <p className={`featured-fit fit-${fit === "mixed" && m.active ? "smooth" : fit}`}><span className="fit-dot" aria-hidden="true" />{label}{tight ? " · knapp" : ""}</p>}
       {tight && <p className="featured-hint">Belegt fast den ganzen Speicher. Große Programme vorher schließen.</p>}
       {fit === "too_big" && system && <p className="featured-hint">
-        Braucht rund {Math.ceil(memoryNeed(m.size, mode) / 1024 ** 3)} GB Grafik- und Arbeitsspeicher zusammen; dieser PC hat {system.vram > 0 ? `${formatBytes(system.vram)} + ` : ""}{formatBytes(system.ram)}.
+        Braucht rund {Math.ceil(memoryNeed(m.size, mode) / 1024 ** 3)} GB Arbeitsspeicher; dieser PC hat {formatBytes(system.ram)}.
         {missingRam ? ` Mit ${missingRam} GB Arbeitsspeicher würde es laufen.` : ""}
       </p>}
       {!space && !installed && <p className="featured-hint">Auf der Festplatte fehlen noch rund {downloadSize(m.size * 1.05 + 2e9 - (system?.disk_free ?? 0))}.</p>}
       <div className="featured-actions">
         {installed ? (m.model === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
           : <button type="button" className="primary" disabled={busy} onClick={() => void use(m.model)}>Verwenden</button>)
-          : <button type="button" className={picked ? "primary" : ""} disabled={downloading || busy || !ollama?.installed || !space || fit === "too_big"}
-            onClick={() => void pull(m.model)}><Download aria-hidden="true" /> Laden</button>}
+          : <button type="button" className={picked ? "primary" : ""} disabled={downloading || busy || !engine || !space || fit === "too_big"}
+            onClick={() => void download(m.repo, m.quant)}><Download aria-hidden="true" /> Laden</button>}
       </div>
     </li>;
   }
@@ -291,21 +277,21 @@ export function Models({ onClose }: { onClose: () => void }) {
       <h3>{shortName(details.id)} <small className="muted">{authorOf(details.id)}</small></h3>
       <p className="muted">{[taskLabel(details.task), details.license ? `Lizenz: ${details.license}` : ""].filter(Boolean).join(" · ")}{" "}
         <button type="button" className="link-btn" onClick={() => openUrl(`https://huggingface.co/${details.id}`)}>Auf Hugging Face ansehen ↗</button></p>
-      {details.gated && <p className="local-error">Für dieses Modell muss man auf Hugging Face erst den Bedingungen zustimmen. Ollama kann es ohne Anmeldung meist nicht laden.</p>}
+      {details.gated && <p className="local-error">Für dieses Modell muss man auf Hugging Face erst den Bedingungen zustimmen. James kann es ohne Anmeldung meist nicht laden.</p>}
       {details.variants.length === 0 ? <p className="muted">Keine ladbare Variante gefunden.</p>
         : <>
           <p className="muted">Kleinere Varianten (Q3, Q4) sind schneller und brauchen weniger Speicher; größere (Q6, Q8) sind etwas genauer.</p>
           <ul className="models-list">{details.variants.map(v => {
             const fit = modelFit(v.size, system, mode);
             const space = hasSpace(v.size, system?.disk_free ?? 0);
-            const installed = installedNames.has(v.model);
+            const file = variantFile(details.id, v.quant, files)?.file;
             return <li key={v.model} className={best?.model === v.model ? "recommended" : ""}>
-              <span className="models-name"><strong>{v.quant}{best?.model === v.model && <em className="models-badge">Empfohlen</em>}</strong>
+              <span className="models-name"><strong>{v.quant || "GGUF"}{best?.model === v.model && <em className="models-badge">Empfohlen</em>}</strong>
                 <small>{formatBytes(v.size)}{v.parts > 1 ? ` · ${v.parts} Teile` : ""}{FIT_LABEL[fit] ? ` · ` : ""}{FIT_LABEL[fit] && <span className={`fit fit-${fit}`}>{FIT_LABEL[fit]}</span>}{!space ? " · Zu wenig Platz auf der Festplatte" : ""}</small></span>
               <span className="setting-actions">
-                {installed ? (v.model === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
-                  : <button type="button" disabled={busy} onClick={() => void use(v.model)}>Verwenden</button>)
-                  : <button type="button" className={best?.model === v.model ? "primary" : ""} disabled={downloading || busy || !ollama?.installed || !space || fit === "too_big"} onClick={() => void pull(v.model)}>Laden</button>}
+                {file ? (file === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
+                  : <button type="button" disabled={busy} onClick={() => void use(file)}>Verwenden</button>)
+                  : <button type="button" className={best?.model === v.model ? "primary" : ""} disabled={downloading || busy || !engine || !space || fit === "too_big"} onClick={() => void download(details.id, v.quant)}>Laden</button>}
               </span>
             </li>;
           })}</ul>

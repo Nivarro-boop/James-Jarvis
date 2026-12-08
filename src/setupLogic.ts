@@ -27,9 +27,9 @@ export function setupProblems(draft: SetupDraft, connected: Record<string, boole
   const problems: string[] = [];
   const provider = draft.provider ?? "";
   const hasKey = (name: string) => !!connected[name] || !!keys[name]?.trim();
-  if (!["mock", "ollama", "lmstudio", "chatgpt", "openai", "anthropic", "gemini"].includes(provider)) problems.push("Bitte einen KI-Anbieter auswählen.");
+  if (!["mock", "local", "ollama", "lmstudio", "chatgpt", "openai", "anthropic", "gemini"].includes(provider)) problems.push("Bitte einen KI-Anbieter auswählen.");
   else if (provider !== "mock") {
-    if (provider !== "ollama" && provider !== "lmstudio" && !hasKey(provider)) problems.push(provider === "chatgpt" ? "Bitte zuerst mit ChatGPT anmelden." : "Bitte den API-Schlüssel für den gewählten Anbieter hinterlegen.");
+    if (provider !== "local" && provider !== "ollama" && provider !== "lmstudio" && !hasKey(provider)) problems.push(provider === "chatgpt" ? "Bitte zuerst mit ChatGPT anmelden." : "Bitte den API-Schlüssel für den gewählten Anbieter hinterlegen.");
     else if (!draft.models?.[provider]?.trim()) problems.push(provider === "chatgpt" ? "Bitte die ChatGPT-Modelle erneut laden." : "Bitte ein Modell für den gewählten Anbieter auswählen.");
   }
   if (includeVoice && draft.mic_enabled && draft.transcription_model !== "local" && !hasKey("openai")) problems.push("Für die Spracherkennung fehlt ein OpenAI API-Schlüssel.");

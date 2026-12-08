@@ -37,6 +37,11 @@ export interface HubDetails { id: string; gated: boolean; license: string; task:
 export interface InstalledModel { name: string; size: number; modified: string; family: string; params: string; quant: string; chat: boolean }
 export interface SystemInfo { vram: number; ram: number; disk_free: number }
 export interface OllamaState { installed: boolean; running: boolean; models: InstalledModel[]; pulling: { model: string; progress: number; kind?: "pull" | "compress" } | null; system: SystemInfo }
+/** Modell der eingebauten Engine auf diesem PC; bei mehrteiligen Modellen der erste Teil. */
+export interface EngineFile { file: string; size: number; quant: string; incomplete: boolean }
+/** Was die eingebaute Engine gerade im Arbeitsspeicher hält. */
+export interface EngineLoaded { file: string; size: number; context: number }
+export interface EngineState { files: EngineFile[]; loaded: EngineLoaded | null; pulling: { model: string; progress: number; kind?: "pull" | "compress" } | null; system: SystemInfo; gpu: boolean; folder: string }
 /** Ein Modell, das Ollama gerade im Speicher hält: `model` ist der Name für Ollama, `name` der installierte. */
 export interface LoadedModel { model: string; name: string; size: number; vram: number }
 /** Konto bei Supabase; enthält nie Tokens. */
@@ -97,6 +102,15 @@ interface Backend {
   modelsCompress(model: string, quant: string): Promise<string>;
   /** Startet Ollama neu, damit der Sparmodus auch den Gesprächsspeicher betrifft. */
   ollamaRestart(): Promise<void>;
+  /** Eingebaute Engine: Modelle auf diesem PC, geladenes Modell, laufender Download. Startet nichts. */
+  engineModels(): Promise<EngineState>;
+  /** Lädt eine Variante von Hugging Face (nur auf Knopfdruck); liefert den Dateinamen. Fortschritt als Ereignis `download` (Name `model`). */
+  engineDownload(repo: string, quant: string): Promise<string>;
+  engineDelete(file: string): Promise<void>;
+  /** Gibt das Modell sofort frei; false = es war keines geladen. */
+  engineUnload(): Promise<boolean>;
+  /** Legt eine Q8_0- oder Q4_K_M-Fassung eines F16/BF16/F32-Modells an; liefert den neuen Dateinamen. */
+  engineCompress(file: string, quant: string): Promise<string>;
   cloudStatus(): Promise<CloudStatus>;
   /** SQL für das eigene Supabase-Projekt. */
   cloudSchema(): Promise<string>;
@@ -198,6 +212,11 @@ async function realBackend(): Promise<Backend> {
     modelsUnload: () => invoke("models_unload"),
     modelsCompress: (model, quant) => invoke("models_compress", { model, quant }),
     ollamaRestart: () => invoke("ollama_restart"),
+    engineModels: () => invoke("engine_models"),
+    engineDownload: (repo, quant) => invoke("engine_download", { repo, quant }),
+    engineDelete: (file) => invoke("engine_delete", { file }),
+    engineUnload: () => invoke("engine_unload"),
+    engineCompress: (file, quant) => invoke("engine_compress", { file, quant }),
     cloudStatus: () => invoke("cloud_status"),
     cloudSchema: () => invoke("cloud_schema"),
     cloudConfigure: (url, key) => invoke("cloud_configure", { url, key }),
@@ -316,6 +335,11 @@ function mockBackend(): Backend {
   let demoPull: { model: string; progress: number; kind?: "pull" | "compress" } | null = null;
   let demoLoaded: LoadedModel[] = [{ model: "qwen3.5:4b-james", name: "qwen3.5:4b", size: 4.9 * 1024 ** 3, vram: 4.9 * 1024 ** 3 }];
   let demoPullCancelled = false;
+  let demoFiles: EngineFile[] = [
+    { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, quant: "Q4_K_M", incomplete: false },
+    { file: "Chat-9B-Instruct-F16.gguf", size: 17.9 * 1024 ** 3, quant: "F16", incomplete: false },
+  ];
+  let demoEngineLoaded: EngineLoaded | null = { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, context: 12288 };
   let demoCloud: CloudStatus = { configured: false, builtin: false, url: "", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
   const cloudView = (): CloudStatus => ({ ...demoCloud, stored: { conversation: conversations.length, memory: memory.length, note: 0, task: 0, skill: 0 } });
   let memoryId = 1;
@@ -938,6 +962,39 @@ function mockBackend(): Backend {
       return name;
     },
     ollamaRestart: async () => { await new Promise(r => setTimeout(r, 800)); demoLoaded = []; },
+    engineModels: async () => ({ files: [...demoFiles], loaded: demoEngineLoaded, pulling: demoPull, system: { vram: 6 * 1024 ** 3, ram: 16 * 1024 ** 3, disk_free: 120 * 1024 ** 3 }, gpu: false, folder: "C:\\Users\\Demo\\AppData\\Local\\James\\models" }),
+    engineDownload: async (repo, quant) => {
+      if (demoPull) throw new Error("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.");
+      demoPull = { model: `${repo}:${quant}`, progress: 0 };
+      demoPullCancelled = false;
+      try {
+        for (let step = 1; step <= 20; step++) {
+          await new Promise(r => setTimeout(r, 200));
+          if (demoPullCancelled) throw new Error("Download abgebrochen.");
+          demoPull = { model: `${repo}:${quant}`, progress: step / 20 };
+          emit({ type: "download", name: "model", progress: step / 20, done: false, error: null });
+        }
+        const file = `${(repo.split("/").pop() ?? "Modell").replace(/-GGUF$/i, "")}-${quant}.gguf`;
+        demoFiles = [...demoFiles.filter(f => f.file !== file), { file, size: 4.7 * 1024 ** 3, quant, incomplete: false }];
+        emit({ type: "download", name: "model", progress: 1, done: true, error: null });
+        return file;
+      } catch (e) {
+        emit({ type: "download", name: "model", progress: 0, done: true, error: String((e as Error).message) });
+        throw e;
+      } finally { demoPull = null; }
+    },
+    engineDelete: async (file) => { demoFiles = demoFiles.filter(f => f.file !== file); if (demoEngineLoaded?.file === file) demoEngineLoaded = null; },
+    engineUnload: async () => { const was = !!demoEngineLoaded; demoEngineLoaded = null; return was; },
+    engineCompress: async (file, quant) => {
+      const source = demoFiles.find(f => f.file === file);
+      if (!source || !/^(F16|BF16|F32)$/i.test(source.quant)) throw new Error("Komprimieren geht nur bei einteiligen Modellen in F16, BF16 oder F32.");
+      if (demoPull) throw new Error("Es lädt schon ein Modell. Bitte warten oder den Download abbrechen.");
+      demoPull = { model: file, progress: 0, kind: "compress" };
+      try { await new Promise(r => setTimeout(r, 2500)); } finally { demoPull = null; }
+      const name = file.replace(/(F16|BF16|F32)\.gguf$/i, `${quant.toUpperCase()}.gguf`);
+      demoFiles = [...demoFiles.filter(f => f.file !== name), { file: name, quant: quant.toUpperCase(), size: source.size * (quant.toUpperCase() === "Q8_0" ? 0.53 : 0.3), incomplete: false }];
+      return name;
+    },
     cloudStatus: async () => cloudView(),
     cloudSchema: async () => "-- Das SQL steht in der Desktop-App und in supabase/schema.sql.",
     cloudConfigure: async (url, key) => {

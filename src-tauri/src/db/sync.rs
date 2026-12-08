@@ -135,18 +135,18 @@ pub(super) fn mark_deleted(tx: &Connection, table: &str, id: i64) -> Result<()> 
     let Some((kind, _, _)) = KINDS.iter().find(|(_, t, _)| *t == table) else {
         return Ok(());
     };
-    let cloud_id: Option<String> = tx
+    let row: Option<(Option<String>, i64)> = tx
         .query_row(
-            &format!("SELECT cloud_id FROM {table} WHERE id = ?1"),
+            &format!("SELECT cloud_id, changed FROM {table} WHERE id = ?1"),
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?
-        .flatten();
-    if let Some(cloud_id) = cloud_id {
+        .optional()?;
+    // Das Löschen muss neuer sein als der letzte Stand, sonst verwerfen andere Geräte es.
+    if let Some((Some(cloud_id), changed)) = row {
         tx.execute(
-            &format!("INSERT OR REPLACE INTO cloud_deleted (kind, cloud_id, at) VALUES (?1, ?2, {NOW_MS})"),
-            params![kind, cloud_id],
+            &format!("INSERT OR REPLACE INTO cloud_deleted (kind, cloud_id, at) VALUES (?1, ?2, MAX({NOW_MS}, ?3))"),
+            params![kind, cloud_id, changed + 1],
         )?;
     }
     Ok(())

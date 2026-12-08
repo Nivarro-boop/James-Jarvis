@@ -14,6 +14,7 @@ mod credentials;
 mod db;
 mod desktop;
 mod dodo;
+mod engine;
 mod events;
 mod google;
 mod google_tts;
@@ -212,7 +213,7 @@ impl AppServices {
             anyhow::bail!("Aktiviere Business und Web & Wetter in den Einstellungen.");
         }
         let name = settings.provider.as_str();
-        if matches!(name, "mock" | "ollama" | "lmstudio") {
+        if matches!(name, "mock" | "local" | "ollama" | "lmstudio") {
             anyhow::bail!("Der Autopilot braucht ChatGPT oder einen API-Schlüssel. Die KI auf diesem PC ist für echte Aufträge zu schwach. Schalte in den Einstellungen die Automatik ein, dann nutzt er den Cloud-Anbieter.");
         }
         let token = self
@@ -276,7 +277,7 @@ impl AppServices {
         use std::sync::atomic::AtomicI64;
         let name = settings.provider.as_str();
         // Pauschale (ChatGPT-Plan) und lokale KI kosten nichts je Token; sonst gilt der Preis aus der Autopilot-Kasse.
-        let price_per_million = if matches!(name, "chatgpt" | "ollama" | "lmstudio") {
+        let price_per_million = if matches!(name, "chatgpt" | "local" | "ollama" | "lmstudio") {
             0.0
         } else {
             self.autopilot.status()["ledger"]["price_per_million"]
@@ -965,6 +966,61 @@ async fn models_compress(model: String, quant: String) -> Result<String, String>
     models_hub::compress(&model, &quant).await
 }
 
+/// Eingebaute Engine: Modelle in James' Ordner, geladenes Modell, laufender Download, Leistung des PCs.
+#[tauri::command]
+async fn engine_models() -> Result<engine::files::EngineState, String> {
+    tauri::async_runtime::spawn_blocking(engine::files::state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Lädt eine Variante eines GGUF-Modells von Hugging Face; liefert den Dateinamen zum Verwenden.
+/// Fortschritt kommt als Ereignis `download` (Name `model`). Nur auf Knopfdruck des Nutzers.
+#[tauri::command]
+async fn engine_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo: String,
+    quant: String,
+) -> Result<String, String> {
+    let emit = emitter(&app);
+    let result = engine::files::download(&state.http, &repo, &quant, |progress| {
+        emit(UiEvent::Download {
+            name: "model".into(),
+            progress,
+            done: false,
+            error: None,
+        })
+    })
+    .await;
+    emit(UiEvent::Download {
+        name: "model".into(),
+        progress: if result.is_ok() { 1.0 } else { 0.0 },
+        done: true,
+        error: result.as_ref().err().cloned(),
+    });
+    result
+}
+
+#[tauri::command]
+async fn engine_delete(file: String) -> Result<(), String> {
+    engine::files::delete(&file).await
+}
+
+/// Gibt das Modell der eingebauten Engine sofort frei; false = es war keines geladen.
+#[tauri::command]
+fn engine_unload() -> bool {
+    let was = engine::loaded().is_some();
+    engine::unload();
+    was
+}
+
+/// Legt eine Q8_0- oder Q4_K_M-Fassung eines F16-, BF16- oder F32-Modells an; liefert den neuen Dateinamen.
+#[tauri::command]
+async fn engine_compress(file: String, quant: String) -> Result<String, String> {
+    engine::files::compress(&file, &quant).await
+}
+
 /// Startet Ollama neu, damit der Sparmodus auch den Gesprächsspeicher betrifft.
 #[tauri::command]
 async fn ollama_restart() -> Result<(), String> {
@@ -1047,6 +1103,16 @@ fn pick_provider(
     let name = settings.provider.as_str();
     if name == "mock" {
         return Ok(Arc::new(MockProvider));
+    }
+    if name == "local" {
+        let file = settings.model_for("local");
+        return Ok(Arc::new(agent::providers::local::LocalProvider {
+            file: if file.is_empty() {
+                engine::STANDARD_FILE.to_string()
+            } else {
+                file
+            },
+        }));
     }
     if matches!(name, "ollama" | "lmstudio") {
         return Ok(Arc::new(agent::providers::openai::OpenAiProvider {
@@ -2326,7 +2392,7 @@ fn start_chat_turn(
                     .map(db::episodes::episode_key)
                     .unwrap_or_default();
                 let budget = match settings.provider.as_str() {
-                    "ollama" => local_llm::memory_mode().episode_budget(),
+                    "local" | "ollama" => local_llm::memory_mode().episode_budget(),
                     "lmstudio" => local_llm::MemoryMode::Normal.episode_budget(),
                     _ => 3_000,
                 };
@@ -2348,7 +2414,7 @@ fn start_chat_turn(
         agent::compact_tool_results(&mut local, agent::OLD_TOOL_RESULT_BYTES);
         // Automatisch verdichten: Lokale Modelle haben wenig Gesprächsspeicher, die Cloud kostet je Token.
         let budget = match settings.provider.as_str() {
-            "ollama" => local_llm::memory_mode().history_budget(),
+            "local" | "ollama" => local_llm::memory_mode().history_budget(),
             "lmstudio" => local_llm::MemoryMode::Normal.history_budget(),
             _ => security::MAX_HISTORY_BYTES / 2,
         };
@@ -3154,6 +3220,11 @@ pub fn run() {
             models_unload,
             models_compress,
             ollama_restart,
+            engine_models,
+            engine_download,
+            engine_delete,
+            engine_unload,
+            engine_compress,
             cloud_status,
             cloud_schema,
             cloud_configure,

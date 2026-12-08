@@ -17,7 +17,7 @@ pub enum Route {
 /// Ist die Automatik eingeschaltet? Nur mit lokalem Hauptmodell und gewähltem Cloud-Anbieter.
 pub fn auto_cloud(settings: &Settings) -> Option<&str> {
     let cloud = settings.auto_cloud.as_str();
-    (matches!(settings.provider.as_str(), "ollama" | "lmstudio")
+    (matches!(settings.provider.as_str(), "local" | "ollama" | "lmstudio")
         && CLOUD_PROVIDERS.contains(&cloud))
     .then_some(cloud)
 }
@@ -30,7 +30,8 @@ pub fn label(provider: &str) -> &'static str {
         "anthropic" => "Claude",
         "gemini" => "Gemini",
         "lmstudio" => "LM Studio",
-        _ => "Ollama",
+        "ollama" => "Ollama",
+        _ => "James",
     }
 }
 

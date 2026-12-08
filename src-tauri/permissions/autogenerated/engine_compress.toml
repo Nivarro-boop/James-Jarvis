@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-compress"
+description = "Enables the engine_compress command without any pre-configured scope."
+commands.allow = ["engine_compress"]
+
+[[permission]]
+identifier = "deny-engine-compress"
+description = "Denies the engine_compress command without any pre-configured scope."
+commands.deny = ["engine_compress"]
