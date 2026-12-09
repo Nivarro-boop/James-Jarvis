@@ -13,21 +13,26 @@ export interface Flashcard {
   due: string;
   overdue: number;
   fresh: boolean;
+  /** Schwächewert: > 0 heißt, die Karte wurde zuletzt nicht gewusst. */
+  weak?: number;
   next?: string;
 }
 
-export interface DeckInfo { deck: string; total: number; due: number; fresh: number }
+export interface DeckInfo { deck: string; total: number; due: number; fresh: number; weak?: number }
 
 export interface StudyStats {
   decks: DeckInfo[];
   total: number;
   due: number;
+  /** Karten mit Schwächen über alle Stapel. */
+  weak: number;
   reviewed_today: number;
   correct_today: number;
   streak: number;
 }
 
-export interface FlashcardSession { deck: string; cards: Flashcard[]; stats: StudyStats }
+/** `weak` = Schwächen üben statt fälliger Karten. */
+export interface FlashcardSession { deck: string; mode: "due" | "weak"; cards: Flashcard[]; stats: StudyStats }
 
 export const GRADES: { grade: Grade; label: string; key: string; hint: string }[] = [
   { grade: "again", label: "Nochmal", key: "1", hint: "Nicht gewusst – kommt gleich wieder" },
@@ -37,7 +42,7 @@ export const GRADES: { grade: Grade; label: string; key: string; hint: string }[
 ];
 
 export function emptyStats(): StudyStats {
-  return { decks: [], total: 0, due: 0, reviewed_today: 0, correct_today: 0, streak: 0 };
+  return { decks: [], total: 0, due: 0, weak: 0, reviewed_today: 0, correct_today: 0, streak: 0 };
 }
 
 /** Panel-Daten in eine verlässliche Form bringen; fehlende Felder werden leer. */
@@ -45,6 +50,7 @@ export function normalizeSession(data: any): FlashcardSession {
   const stats = { ...emptyStats(), ...(data?.stats ?? {}) };
   return {
     deck: typeof data?.deck === "string" ? data.deck : "",
+    mode: data?.mode === "weak" ? "weak" : "due",
     cards: Array.isArray(data?.cards) ? data.cards.filter((c: any) => Number.isInteger(c?.id) && typeof c.front === "string") : [],
     stats: { ...stats, decks: Array.isArray(stats.decks) ? stats.decks : [] },
   };
@@ -135,6 +141,61 @@ export function quizReport(topic: string, questions: QuizQuestion[], picks: (num
     .map(({ q, pick }) => `- ${q.question} (meine Antwort: ${pick === undefined ? "keine" : q.options[pick]}, richtig: ${q.options[q.answer]})`);
   if (wrong.length === 0) return `Quiz „${topic}“: ${score} von ${questions.length} richtig. Was ist der nächste Schritt?`;
   return `Quiz „${topic}“: ${score} von ${questions.length} richtig. Erklär mir bitte kurz, was ich hier falsch verstanden habe:\n${wrong.join("\n")}`;
+}
+
+/** Falsch beantwortete Fragen als Lernkarten: Frage vorne, richtige Antwort (mit Begründung) hinten. */
+export function quizMistakes(questions: QuizQuestion[], picks: (number | undefined)[]): { front: string; back: string }[] {
+  return questions
+    .map((q, i) => ({ q, pick: picks[i] }))
+    .filter(({ q, pick }) => pick !== undefined && pick !== q.answer)
+    .slice(0, 20)
+    .map(({ q }) => {
+      const answer = q.options[q.answer];
+      const back = q.explanation ? `${answer} – ${q.explanation}` : answer;
+      return { front: q.question.replace(/\s+/g, " ").trim().slice(0, 300), back: back.trim().slice(0, 1000) };
+    })
+    .filter(card => card.front && card.back);
+}
+
+/** Stapelname für Fehler aus einem Thema; leer wird „Schwächen“. */
+export function mistakeDeck(topic: string): string {
+  const name = topic.replace(/\s+/g, " ").trim().slice(0, 60);
+  return name || "Schwächen";
+}
+
+export function weakText(count: number): string {
+  if (count <= 0) return "Keine Schwächen";
+  return count === 1 ? "1 Schwäche" : `${count} Schwächen`;
+}
+
+// ---- Erklär-Modus ----
+
+export interface ExplainStep { title: string; text: string }
+export interface ExplainLesson { topic: string; steps: ExplainStep[]; questions: QuizQuestion[] }
+
+export function normalizeExplain(data: any): ExplainLesson {
+  const steps = (Array.isArray(data?.steps) ? data.steps : [])
+    .filter((s: any) => typeof s?.title === "string" && typeof s?.text === "string" && s.text.trim())
+    .map((s: any) => ({ title: s.title, text: s.text }));
+  const { questions } = normalizeQuiz({ questions: data?.questions });
+  return { topic: typeof data?.topic === "string" && data.topic.trim() ? data.topic : "Thema", steps, questions };
+}
+
+/** Nachricht an James: Erklär-Modus für ein Thema. */
+export function explainPrompt(topic: string): string {
+  const clean = topic.replace(/\s+/g, " ").trim().slice(0, 200);
+  return `Erklär mir Schritt für Schritt im Erklär-Modus (explain_topic): ${clean}. Danach ein paar Verständnisfragen.`;
+}
+
+/** Nachricht an James, wenn er aus angehängten Dateien Lernkarten machen soll. */
+export const FILE_CARDS_PROMPT = "Mach aus den angehängten Dateien Lernkarten mit flashcards_add: nur das Wichtigste, eine Sache pro Karte, höchstens 20 Karten. Nenne den Stapel nach dem Thema der Datei.";
+
+/** Nachricht an James nach dem Erklär-Modus: offene Fragen klären. */
+export function explainReport(topic: string, questions: QuizQuestion[], picks: (number | undefined)[]): string {
+  const wrong = questions.filter((q, i) => picks[i] !== undefined && picks[i] !== q.answer);
+  if (questions.length === 0 || wrong.length === 0) return `Ich habe die Erklärung zu „${topic}“ durch. Was sollte ich als Nächstes üben?`;
+  const list = wrong.map(q => `- ${q.question} (richtig: ${q.options[q.answer]})`).join("\n");
+  return `Bei „${topic}“ hatte ich ${wrong.length} von ${questions.length} Fragen falsch:\n${list}\nErklär mir das bitte noch einmal anders, mit einem Beispiel.`;
 }
 
 // ---- Lern-Timer ----

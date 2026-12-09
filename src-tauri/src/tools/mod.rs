@@ -11,6 +11,7 @@ pub mod extended;
 pub mod flashcards;
 pub mod google_more;
 pub mod google_tools;
+pub mod learn;
 pub mod memory;
 pub mod own;
 pub mod paid_work;
@@ -180,6 +181,7 @@ impl Registry {
             Arc::new(flashcards::FlashcardsReview),
             Arc::new(flashcards::FlashcardsGrade),
             Arc::new(flashcards::FlashcardsDeleteDeck),
+            Arc::new(learn::ExplainTopic),
             Arc::new(skills::SaveSkill),
             Arc::new(skills::UseSkill),
             Arc::new(skills::ListSkills),
@@ -211,6 +213,11 @@ impl Registry {
     pub fn with_connectors(mut self, hub: Arc<crate::connectors::Hub>) -> Self {
         self.connectors = Some(hub);
         self
+    }
+
+    /// Namen der eingebauten Werkzeuge, ohne die verbundener Apps.
+    pub fn names(&self) -> Vec<&'static str> {
+        self.tools.iter().map(|t| t.name()).collect()
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
@@ -402,6 +409,10 @@ mod tests {
         assert!(found.contains("\"search_gmail\""), "{found}");
         let found = find_tools(&specs, &json!({"query": "Lernkarten"}));
         assert!(found.contains("flashcards_add"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Thema erklären"}));
+        assert!(found.contains("explain_topic"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Schwächen üben"}));
+        assert!(found.contains("flashcards_review"), "{found}");
         let found = find_tools(&specs, &json!({"query": "xyzzy"}));
         assert!(found.starts_with("Kein Werkzeug"), "{found}");
         assert!(found.contains("set_volume"));

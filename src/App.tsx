@@ -15,8 +15,12 @@ import { readAnswer, runAppCommand, stopReading, useStore, warmLocalModel } from
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
+import { openLearnHub } from "./panels/learnActions";
+import { FILE_CARDS_PROMPT } from "./learnLogic";
+import { track } from "./telemetry";
+import { TelemetryConsent } from "./TelemetryConsent";
 
-import { AudioLines, Check, Copy, Cpu, Ellipsis, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Cpu, Ellipsis, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
@@ -330,9 +334,9 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   </button>;
 }
 
-function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onModels, onMemory }: {
+function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
-  onSetup: () => void; onHistory: () => void; onJobs: () => void; onModels: () => void; onMemory: () => void;
+  onSetup: () => void; onHistory: () => void; onJobs: () => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
@@ -366,6 +370,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
   const version = useStore(s => s.conversationVersion);
   const attach = useAttachments();
   const picker = useRef<HTMLInputElement>(null);
+  // „Lernkarten aus Dateien“ im Lernbereich: nach der Dateiauswahl steht der Auftrag schon im Textfeld.
+  const learnFiles = useRef(false);
   // Entwurf und Anhänge gehören zum geöffneten Gespräch.
   useEffect(() => {
     draftRevision.current += 1;
@@ -385,11 +391,14 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
       const files = (event as CustomEvent<File[]>).detail;
       if (Array.isArray(files) && files.length > 0) attach.add(files);
     };
+    const pickForCards = () => { learnFiles.current = true; picker.current?.click(); };
     window.addEventListener("james:type", focus);
     window.addEventListener("james:attach-files", attachFiles);
+    window.addEventListener("james:learn-files", pickForCards);
     return () => {
       window.removeEventListener("james:type", focus);
       window.removeEventListener("james:attach-files", attachFiles);
+      window.removeEventListener("james:learn-files", pickForCards);
     };
   }, [attach.add]);
   // Höhe folgt dem Text, höchstens sechs Zeilen.
@@ -422,12 +431,15 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
     if (command.action === "help") field.current?.focus(); else setTyping(false);
     if (command.action !== "help") runAppCommand(command.action);
   };
-  const submit = async () => {
+  /** `preset`: fester Auftrag statt des Textfelds, etwa „Lernkarten aus den Anhängen“. */
+  const submit = async (preset?: string) => {
     if (composing.current) return;
-    const command = commands[selectedCommand] ?? exactCommand;
-    if (command) { executeCommand(command); return; }
-    if (query === "") { setCommandMenu("open"); return; }
-    const value = text.trim();
+    if (preset === undefined) {
+      const command = commands[selectedCommand] ?? exactCommand;
+      if (command) { executeCommand(command); return; }
+      if (query === "") { setCommandMenu("open"); return; }
+    }
+    const value = (preset ?? text).trim();
     const files = attach.ready;
     if ((!value && files.length === 0) || busy || suspended || confirming) return;
     if (attach.reading) { attach.setNotice("Bitte warten, bis alle Dateien ausgelesen sind."); return; }
@@ -436,6 +448,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
     if (tooBig) { attach.setNotice(tooBig); return; }
     const submittedDraft = draftRevision.current;
     const submittedIds = new Set(attach.files.map(file => file.id));
+    if (files.length > 0) track(value === FILE_CARDS_PROMPT ? "learn:file_cards" : "feature:attachments");
     try {
       await useStore.getState().send(value, files);
       if (value) history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
@@ -465,6 +478,10 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
     {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
+    {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
+      <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}
+        title="James macht aus den Anhängen Lernkarten; du siehst sie vor dem Speichern"><GraduationCap aria-hidden="true" /> Lernkarten daraus</button>
+    </div>}
     {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
     {!live && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
     {commands.length > 0 && <ul id="composer-commands" className="composer-commands" aria-label="App-Befehle">
@@ -495,6 +512,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
           const chosen = Array.from(event.target.files ?? []);
           event.target.value = "";
           attach.add(chosen);
+          if (learnFiles.current && chosen.length > 0) { updateText(FILE_CARDS_PROMPT); startTyping(); }
+          learnFiles.current = false;
         }} />
         <button type="button" className="attach-button" disabled={!canAttach} onClick={() => picker.current?.click()}
           aria-label="Dateien anhängen" title="Dateien anhängen: PDF, Word, Excel, Text, Bilder (auch per Ziehen oder Einfügen)">
@@ -564,13 +583,12 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMode
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
+        {/* Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onModels(); }}>Modelle</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onMemory(); }}>Gedächtnis</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); openMoneyEngine(); }}>Money Engine</button>}
-        {!live && <button type="button" className="chip" onClick={onSetup}>Spracheinstellungen</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); track("open:money_engine"); openMoneyEngine(); }}>Money Engine</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onSetup(); }}>Stimme und Mikrofon</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
       </div>
     </div>
@@ -598,6 +616,8 @@ export function App() {
   const appRequest = useStore(s => s.appRequest);
 
   useEffect(() => { void init(); }, [init]);
+  // Anonyme Statistik (nur mit Zustimmung): welche Ansicht geöffnet wurde, ohne Inhalte.
+  useEffect(() => { if (overlay) track(`open:${overlay}`); }, [overlay]);
 
   // Ansichten aus Sprach- und Texteingabe laufen über dieselbe Navigation.
   useEffect(() => {
@@ -611,6 +631,7 @@ export function App() {
       case "memory": setOverlay("memory"); break;
       case "account": setOverlay("account"); break;
       case "money": setOverlay(null); openMoneyEngine(); break;
+      case "learn": setOverlay(null); void openLearnHub(); break;
       case "close":
         setOverlay(null);
         useStore.setState({ panels: [], focusedPanel: null });
@@ -683,7 +704,8 @@ export function App() {
 
   return (
     <div className="app">
-      <Navigation live={live} onSettings={setOverlay} onModels={() => setOverlay("models")} onMemory={() => setOverlay("memory")} />
+      <Navigation live={live} onSettings={setOverlay} onModels={() => setOverlay("models")} onMemory={() => setOverlay("memory")}
+        onLearn={() => { setOverlay(null); void openLearnHub(); }} />
       <div
         className={`workspace${workspaceDragging ? " workspace-dragging" : ""}`}
         onDragOver={e => {
@@ -734,8 +756,9 @@ export function App() {
           </div>
           {hasPanels && <Suspense fallback={<p role="status">Ansicht wird geladen …</p>}><PanelHost /></Suspense>}
         </main>
+        <TelemetryConsent hidden={!!overlay || live || !!confirm} />
         <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
-          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} onModels={() => setOverlay("models")} onMemory={() => setOverlay("memory")} />
+          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
       </div>
       {ready && overlay === "jobs" && <Suspense fallback={<p role="status">Aufträge werden geladen …</p>}><Jobs onClose={() => setOverlay(null)} /></Suspense>}
       {ready && overlay === "models" && <Suspense fallback={<p role="status">Modelle werden geladen …</p>}><Models onClose={() => setOverlay(null)} /></Suspense>}

@@ -9,9 +9,36 @@ use serde_json::{json, Value};
 
 pub const MAX_CARDS: i64 = 5000;
 const SESSION_CARDS: i64 = 30;
+/// Höchster Schwächewert einer Karte; jedes „Gewusst“ zieht einen Punkt ab.
+const MAX_WEAK: i64 = 5;
 const MIN_EASE: f64 = 1.3;
 const MAX_INTERVAL: i64 = 3650;
-const CARD_COLUMNS: &str = "id, deck, front, back, reps, lapses, due, interval_days";
+const CARD_COLUMNS: &str = "id, deck, front, back, reps, lapses, due, interval_days, weak";
+
+/// Ältere Datenbanken bekommen die Spalte für Schwächen. Wer eine Karte schon einmal nicht wusste, beginnt mit 1.
+pub(crate) fn migrate(conn: &rusqlite::Connection) -> Result<()> {
+    let has_weak: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('cards') WHERE name='weak')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_weak {
+        conn.execute_batch(
+            "ALTER TABLE cards ADD COLUMN weak INTEGER NOT NULL DEFAULT 0;
+             UPDATE cards SET weak = 1 WHERE lapses > 0;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Neuer Schwächewert nach einer Bewertung: „Nochmal“ erhöht, „Gut“ und „Leicht“ senken, „Schwer“ lässt ihn stehen.
+pub fn weak_after(weak: i64, grade: Grade) -> i64 {
+    match grade {
+        Grade::Again => (weak + 1).min(MAX_WEAK),
+        Grade::Hard => weak,
+        Grade::Good | Grade::Easy => (weak - 1).max(0),
+    }
+}
 
 /// Bewertung einer abgefragten Karte, von „wusste es nicht“ bis „sofort gewusst“.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +172,8 @@ fn card_json(row: &Row, today: i64) -> rusqlite::Result<Value> {
         "interval": row.get::<_, i64>(7)?,
         "due": day_text(due),
         "overdue": today - due,
-        "fresh": reps == 0 && lapses == 0
+        "fresh": reps == 0 && lapses == 0,
+        "weak": row.get::<_, i64>(8)?
     }))
 }
 
@@ -196,24 +224,37 @@ impl Db {
         let tx = conn.transaction()?;
         let state = tx
             .query_row(
-                "SELECT ease, interval_days, reps, lapses, due FROM cards WHERE id = ?1",
+                "SELECT ease, interval_days, reps, lapses, due, weak FROM cards WHERE id = ?1",
                 [id],
                 |r| {
-                    Ok(CardState {
-                        ease: r.get(0)?,
-                        interval: r.get(1)?,
-                        reps: r.get(2)?,
-                        lapses: r.get(3)?,
-                        due: r.get(4)?,
-                    })
+                    Ok((
+                        CardState {
+                            ease: r.get(0)?,
+                            interval: r.get(1)?,
+                            reps: r.get(2)?,
+                            lapses: r.get(3)?,
+                            due: r.get(4)?,
+                        },
+                        r.get::<_, i64>(5)?,
+                    ))
                 },
             )
             .optional()?;
-        let Some(state) = state else { return Ok(None) };
+        let Some((state, weak)) = state else {
+            return Ok(None);
+        };
         let next = schedule(state, grade, today);
         tx.execute(
-            "UPDATE cards SET ease = ?2, interval_days = ?3, reps = ?4, lapses = ?5, due = ?6 WHERE id = ?1",
-            params![id, next.ease, next.interval, next.reps, next.lapses, next.due],
+            "UPDATE cards SET ease = ?2, interval_days = ?3, reps = ?4, lapses = ?5, due = ?6, weak = ?7 WHERE id = ?1",
+            params![
+                id,
+                next.ease,
+                next.interval,
+                next.reps,
+                next.lapses,
+                next.due,
+                weak_after(weak, grade)
+            ],
         )?;
         tx.execute(
             "INSERT INTO study_days (day, reviews, correct) VALUES (?1, 1, ?2) \
@@ -236,7 +277,7 @@ impl Db {
         let mut decks = Vec::new();
         let (mut total, mut due) = (0i64, 0i64);
         let mut rows = conn.prepare(
-            "SELECT deck, COUNT(*), SUM(due <= ?1), SUM(reps = 0 AND lapses = 0) FROM cards GROUP BY deck \
+            "SELECT deck, COUNT(*), SUM(due <= ?1), SUM(reps = 0 AND lapses = 0), SUM(weak > 0) FROM cards GROUP BY deck \
              ORDER BY SUM(due <= ?1) DESC, deck",
         )?;
         let list = rows
@@ -246,13 +287,18 @@ impl Db {
                     r.get::<_, i64>(1)?,
                     r.get::<_, i64>(2)?,
                     r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (deck, count, open, fresh) in list {
-            decks.push(json!({ "deck": deck, "total": count, "due": open, "fresh": fresh }));
+        let mut weak = 0i64;
+        for (deck, count, open, fresh, shaky) in list {
+            decks.push(
+                json!({ "deck": deck, "total": count, "due": open, "fresh": fresh, "weak": shaky }),
+            );
             total += count;
             due += open;
+            weak += shaky;
         }
         let (reviewed, correct): (i64, i64) = conn
             .query_row(
@@ -281,9 +327,59 @@ impl Db {
             expected -= 1;
         }
         Ok(json!({
-            "decks": decks, "total": total, "due": due,
+            "decks": decks, "total": total, "due": due, "weak": weak,
             "reviewed_today": reviewed, "correct_today": correct, "streak": streak
         }))
+    }
+
+    /// Schwächen: Karten, die zuletzt nicht gewusst wurden, auch wenn sie noch nicht fällig sind. Die schwächsten zuerst.
+    pub fn weak_cards(&self, today: i64, deck: &str, limit: i64) -> Result<Vec<Value>> {
+        let conn = self.conn.lock().unwrap();
+        let mut rows = conn.prepare(&format!(
+            "SELECT {CARD_COLUMNS} FROM cards WHERE weak > 0 AND (?1 = '' OR deck = ?1) \
+             ORDER BY weak DESC, ease, due, id LIMIT ?2"
+        ))?;
+        let list = rows
+            .query_map(params![deck, limit], |r| card_json(r, today))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(list)
+    }
+
+    /// Falsche Antworten aus Quiz und Erklär-Modus als Lernkarten merken: neue Karten sind sofort fällig und
+    /// zählen als Schwäche; eine schon vorhandene Karte wird schwächer und wieder fällig.
+    /// Liefert (neu angelegt, schon vorhanden).
+    pub fn add_mistakes(
+        &self,
+        deck: &str,
+        cards: &[(String, String)],
+        today: i64,
+    ) -> Result<(usize, usize)> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let existing: i64 = tx.query_row("SELECT COUNT(*) FROM cards", [], |r| r.get(0))?;
+        let created = now();
+        let (mut added, mut known) = (0usize, 0usize);
+        for (front, back) in cards {
+            let updated = tx.execute(
+                "UPDATE cards SET weak = MIN(weak + 1, ?3), due = MIN(due, ?4) \
+                 WHERE deck = ?1 AND lower(front) = lower(?2)",
+                params![deck, front, MAX_WEAK, today],
+            )?;
+            if updated > 0 {
+                known += 1;
+                continue;
+            }
+            if existing + added as i64 >= MAX_CARDS {
+                bail!("Es gibt schon {MAX_CARDS} Lernkarten. Bitte zuerst einen Stapel löschen.");
+            }
+            tx.execute(
+                "INSERT INTO cards (deck, front, back, due, created, weak) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                params![deck, front, back, today, created],
+            )?;
+            added += 1;
+        }
+        tx.commit()?;
+        Ok((added, known))
     }
 
     pub fn delete_deck(&self, deck: &str) -> Result<usize> {
@@ -296,6 +392,14 @@ impl Db {
         Ok(
             json!({ "deck": deck, "cards": self.due_cards(today, deck, SESSION_CARDS)?, "stats": self.study_stats(today)? }),
         )
+    }
+
+    /// Wie [`Self::flashcard_session`], aber mit den Schwächen statt der fälligen Karten.
+    pub fn weak_session(&self, deck: &str, today: i64) -> Result<Value> {
+        Ok(json!({
+            "deck": deck, "mode": "weak",
+            "cards": self.weak_cards(today, deck, SESSION_CARDS)?, "stats": self.study_stats(today)?
+        }))
     }
 }
 
@@ -376,5 +480,48 @@ mod tests {
         assert_eq!(db.study_stats(tomorrow).unwrap()["streak"], 1);
         assert_eq!(db.study_stats(tomorrow + 1).unwrap()["streak"], 0);
         assert_eq!(db.delete_deck("Spanisch").unwrap(), 1);
+    }
+
+    #[test]
+    fn mistakes_become_weak_cards_until_they_are_known() {
+        let db = Db::memory().unwrap();
+        let today = today_number();
+        let quiz = vec![("Hauptstadt der Schweiz?".to_string(), "Bern".to_string())];
+        assert_eq!(db.add_mistakes("Geografie", &quiz, today).unwrap(), (1, 0));
+        assert_eq!(db.add_mistakes("Geografie", &quiz, today).unwrap(), (0, 1));
+        let weak = db.weak_cards(today, "", 30).unwrap();
+        assert_eq!((weak.len(), weak[0]["weak"].as_i64()), (1, Some(2)));
+        assert_eq!(db.study_stats(today).unwrap()["weak"], 1);
+        let id = weak[0]["id"].as_i64().unwrap();
+        db.grade_card(id, Grade::Good, today).unwrap();
+        assert_eq!(db.weak_cards(today, "", 30).unwrap()[0]["weak"], 1);
+        db.grade_card(id, Grade::Easy, today).unwrap();
+        assert!(db.weak_cards(today, "Geografie", 30).unwrap().is_empty());
+        // Wieder nicht gewusst: zurück in den Schwächen, auch ohne Fälligkeit.
+        db.grade_card(id, Grade::Again, today).unwrap();
+        let session = db.weak_session("Geografie", today + 30).unwrap();
+        assert_eq!(session["mode"], "weak");
+        assert_eq!(session["cards"].as_array().unwrap().len(), 1);
+        assert_eq!(weak_after(MAX_WEAK, Grade::Again), MAX_WEAK);
+        assert_eq!(weak_after(2, Grade::Hard), 2);
+        assert_eq!(weak_after(0, Grade::Good), 0);
+    }
+
+    #[test]
+    fn old_databases_get_the_weak_column() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE cards (id INTEGER PRIMARY KEY, deck TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL, \
+             ease REAL NOT NULL DEFAULT 2.5, interval_days INTEGER NOT NULL DEFAULT 0, reps INTEGER NOT NULL DEFAULT 0, \
+             lapses INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, created TEXT NOT NULL);
+             INSERT INTO cards (deck, front, back, due, created, lapses) VALUES ('a', 'x', 'y', 0, '', 2), ('a', 'z', 'w', 0, '', 0);",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let weak: i64 = conn
+            .query_row("SELECT SUM(weak) FROM cards", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(weak, 1);
     }
 }

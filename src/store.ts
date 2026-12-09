@@ -19,9 +19,11 @@ import { learnedText } from "./learnedText";
 
 let initPromise: Promise<void> | null = null;
 let clearing = false;
+/** Zähler für Panels, die die Oberfläche selbst öffnet. */
+let panelSeq = 0;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
 
 interface Store {
   ready: boolean;
@@ -373,7 +375,9 @@ export const useStore = create<Store>((set, get) => ({
 
   openPanel: (kind, title, data) => {
     const rest = get().panels.filter(p => p.kind !== kind);
-    set({ panels: [{ id: kind, kind, title, data }, ...rest].slice(0, 8), focusedPanel: null });
+    // Eine neue Kennung, damit ein erneut geöffnetes Panel (etwa Lernkarten eines anderen Stapels) frisch startet.
+    const id = kind === "earning_research" || kind === "money_engine" ? kind : `${kind}-${++panelSeq}`;
+    set({ panels: [{ id, kind, title, data }, ...rest].slice(0, 8), focusedPanel: null });
   },
   moneyEngine: null,
   closePanel: (id) => set({

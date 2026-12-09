@@ -40,6 +40,10 @@ Mit `/` im Eingabefeld öffnet sich die Befehlsliste. `/new` startet ein Gesprä
 - **„Hey James“:** Unter Einstellungen → Stimme „Hey James – freihändig zuhören“ einschalten. Mit der Erkennung **Auf diesem PC** startet der Modus von selbst, sobald das Fenster offen ist, und bleibt auf dem Gerät. Er pausiert während einer Antwort und beim Verbergen des Fensters und läuft danach von allein weiter. Während eine Aufnahme erkannt wird, nimmt James schon die nächste auf; so geht kein „Hey James“ in der Erkennungszeit verloren. Erkannt werden auch Anreden wie „Okay James“ oder „Hallo James“ sowie typische Schreibweisen der Erkennung („Hey Games“). Leertaste oder Orb starten trotzdem jederzeit eine direkte Aufnahme. Wer „Hey James“ unter „Sprachoptionen“ beendet, startet es bis zum nächsten Programmstart selbst neu. Mit der Erkennung bei OpenAI bleibt der Start ausdrücklich, weil dann jeder hörbare Abschnitt an OpenAI geht. Ist die Erkennung bei OpenAI gewählt, aber kein OpenAI-Schlüssel gespeichert, stellt James beim Start auf die Erkennung auf diesem PC um.
 - **Desktop:** Das Schließen des Fensters blendet es in den Infobereich aus. Das Tray-Menü bietet Öffnen und Beenden. Der Hotkey und der optionale Autostart sind einstellbar. Acrylic hängt von Windows und den Systemeinstellungen ab.
 
+- **Modelle-Fenster:** Unter „Online-Modelle“ meldest du dich mit ChatGPT an (Modell wählen, „Verwenden“, „Abmelden“) oder fügst einen API-Schlüssel von OpenAI oder Google Gemini hinzu. James prüft den Schlüssel vor dem Speichern; Das Papierkorb-Symbol („Schlüssel entfernen“) löscht ihn wieder.
+
+**Nutzungsstatistik:** Beim ersten Start fragt James, ob er anonym zählen darf, welche Funktionen benutzt werden. Ohne Zustimmung zählt er nichts. Gesendet werden nur Zähler wie „Wetter: 3“, nie Inhalte. Unter Einstellungen → Datenschutz lässt sich das abschalten und alles Gesendete löschen. Details und das Server-SQL stehen in [docs/NUTZUNGSSTATISTIK.md](docs/NUTZUNGSSTATISTIK.md).
+
 API-Schlüssel und OAuth-Tokens werden über Windows DPAPI für das Windows-Benutzerkonto geschützt gespeichert. Die Google-Verbindung fordert Zugriff auf Gmail-Lesen und -Senden sowie Kalendertermine an. Abgerufene Nachrichten und Termine werden zur Beantwortung an den jeweils ausgewählten KI-Anbieter weitergegeben. Beim Trennen wird ein Widerruf versucht und die lokale Sitzung entfernt.
 
 ## Werkzeuge und Grenzen
@@ -114,6 +118,10 @@ Bewusst schlicht: links eine schmale Leiste mit neuem Gespräch, Verlauf und Ein
 - **Quiz:** „Teste mich zu …“ zeigt ein Multiple-Choice-Quiz (bis 15 Fragen). Antworten per Klick oder Zifferntaste, mit sofortiger Auflösung und Erklärung. Am Ende schickt „Lücken erklären lassen“ das Ergebnis samt falscher Antworten an James.
 - **Lern-Timer:** „Starte einen Pomodoro“ zeigt einen Timer mit Fokuszeit, Pausen und Runden (1 bis 180 Minuten, bis 8 Runden), Pause/Weiter und einem leisen Ton beim Wechsel. Er läuft, solange das Panel offen ist.
 - **Erklären:** Wer lernen will, bekommt Erklärungen Schritt für Schritt mit Beispiel und einer kurzen Rückfrage zum Verständnis.
+- **Lernbereich:** Die Schaltfläche „Lernen“ in der Leiste links, `/learn` oder „Ich will lernen“ öffnet alles an einem Ort: Thema erklären lassen, Quiz, Lernkarten aus Dateien, fällige Karten und Schwächen.
+- **Erklär-Modus:** „Erklär mir Schritt für Schritt …“ zeigt das Thema als Panel (`explain_topic`): bis zu acht Schritte zum Durchblättern, danach Verständnisfragen. Bei falschen Antworten schickt „Anders erklären lassen“ sie an James; „Schwächen üben“ fragt sie gleich als Karten ab.
+- **Lernkarten aus Dateien:** Im Lernbereich Dateien wählen (oder unter angehängten Dateien „Lernkarten daraus“). James liest die Dateien und legt nach deiner Freigabe höchstens 20 Karten an; der Stapel heißt wie das Thema der Datei.
+- **Schwächen wiederholen:** Jede Karte merkt sich, wie oft sie zuletzt danebenging („Nochmal“ zählt hoch, „Gut“ und „Leicht“ zählen herunter). „… Schwächen üben“ im Lernbereich fragt nur diese Karten ab, unabhängig vom Plan. Falsche Antworten aus Quiz und Erklär-Modus werden als Karten gespeichert (Stapel nach dem Thema), damit sie dort mit auftauchen. Im Gespräch: „Lass mich meine Schwächen üben“.
 
 ### Gedächtnis
 

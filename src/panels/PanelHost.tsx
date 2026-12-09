@@ -8,6 +8,8 @@ import { WorkPlan } from "./WorkPlanner";
 import { PayoutPanel } from "./PayoutPanel";
 import { FlashcardsPanel } from "./Flashcards";
 import { QuizPanel } from "./Quiz";
+import { ExplainPanel } from "./Explain";
+import { LearnHub } from "./LearnHub";
 import { StudyTimer } from "./StudyTimer";
 import { AgentsPanel, LocalFiles } from "./AgentsPanel";
 import { RemindersPanel } from "./Reminders";
@@ -88,6 +90,10 @@ function Body({ panel }: { panel: Panel }) {
       return <FlashcardsPanel initial={d} />;
     case "quiz":
       return <QuizPanel initial={d} />;
+    case "explain":
+      return <ExplainPanel initial={d} />;
+    case "learn":
+      return <LearnHub initial={d} />;
     case "timer":
       return <StudyTimer initial={d} />;
     case "agents":

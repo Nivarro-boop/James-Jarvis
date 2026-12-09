@@ -2,9 +2,10 @@
 // und auf Wunsch das Ergebnis an James, der die Lücken erklärt.
 
 import { useState, type KeyboardEvent } from "react";
-import { Check, MessageSquareText, RotateCcw, X } from "lucide-react";
+import { Check, MessageSquareText, RotateCcw, Target, X } from "lucide-react";
 import { useStore } from "../store";
 import { normalizeQuiz, quizReport, quizScore, quizVerdict } from "../learnLogic";
+import { openFlashcards, useMistakeSaver } from "./learnActions";
 
 export function QuizPanel({ initial }: { initial: unknown }) {
   const { topic, questions } = normalizeQuiz(initial);
@@ -14,6 +15,7 @@ export function QuizPanel({ initial }: { initial: unknown }) {
   const busy = useStore(s => s.submitting || s.state === "thinking");
   const finished = index >= questions.length;
   const score = quizScore(questions, picks);
+  const { note, saved, deck } = useMistakeSaver(topic, questions, picks, finished && questions.length > 0, "learn:quiz_done");
 
   if (questions.length === 0) return <p className="muted">Dieses Quiz enthält keine gültigen Fragen.</p>;
 
@@ -56,9 +58,11 @@ export function QuizPanel({ initial }: { initial: unknown }) {
           <span>{q.question}<small className="muted">{q.options[q.answer]}</small></span>
         </li>)}
       </ol>
+      {note && <p className="learn-note" role="status">{note}</p>}
       <div className="quiz-actions">
         {score < questions.length && <button type="button" className="primary" disabled={busy || sent} onClick={report}>
           <MessageSquareText />{sent ? "An James gesendet" : "Lücken erklären lassen"}</button>}
+        {saved > 0 && <button type="button" onClick={() => void openFlashcards(deck, true)}><Target />Schwächen üben</button>}
         <button type="button" onClick={restart}><RotateCcw />Nochmal</button>
       </div>
     </div>;

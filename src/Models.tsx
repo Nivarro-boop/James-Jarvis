@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, Cpu, Download, Heart, Layers, MemoryStick, Search, Shrink, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Cloud, Cpu, Download, Heart, KeyRound, Layers, MemoryStick, MessageCircle, Plus, Search, Shrink, Sparkles, Trash2, X } from "lucide-react";
 import { getBackend, type EngineState, type HubDetails, type HubModel } from "./backend";
 import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
 import { useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
+import { KEY_PROVIDERS, keyProvider, onlineState, type KeyProvider } from "./cloudProviders";
+import { verifyAndSaveKey } from "./setupLogic";
 import "./history.css";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -37,6 +39,11 @@ export function Models({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState("");
   const searchGeneration = useRef(0);
   const detailGeneration = useRef(0);
+  // Online-Modelle: ChatGPT-Konto und API-Schlüssel von OpenAI oder Google.
+  const secrets = useStore(s => s.secrets);
+  const [chatModels, setChatModels] = useState<{ slug: string; display_name: string }[]>([]);
+  const [addingKey, setAddingKey] = useState<KeyProvider | null>(null);
+  const [keyInput, setKeyInput] = useState("");
   const active = settings.provider === "local" ? settings.models?.local || STANDARD_MODEL : "";
   const mode = asMemoryMode(settings.memory_mode);
 
@@ -48,6 +55,12 @@ export function Models({ onClose }: { onClose: () => void }) {
     } catch (e) { setError(messageOf(e)); }
   };
   useEffect(() => { void loadEngine(); }, []);
+  useEffect(() => {
+    if (!secrets.chatgpt) { setChatModels([]); return; }
+    let current = true;
+    void getBackend().then(b => b.chatgptModels()).then(list => { if (current) setChatModels(list); }).catch(() => {});
+    return () => { current = false; };
+  }, [secrets.chatgpt]);
 
   // Suche mit kurzer Pause nach dem Tippen; nur das letzte Ergebnis zählt.
   useEffect(() => {
@@ -115,6 +128,40 @@ export function Models({ onClose }: { onClose: () => void }) {
     setEngine(e => e && { ...e, loaded: null });
   }, "Speicher freigegeben. Die nächste Antwort lädt das Modell wieder.");
   const openUrl = (url: string) => void getBackend().then(b => b.openUrl(url)).catch(() => setError("Die Seite konnte nicht geöffnet werden."));
+  /** Neu angemeldete oder entfernte Zugänge sofort im ganzen Fenster sichtbar machen. */
+  const refreshSecrets = async () => {
+    const boot = await (await getBackend()).bootstrap();
+    useStore.setState({ secrets: boot.secrets ?? {} });
+    return boot.secrets ?? {};
+  };
+  const connectChatgpt = () => act(async () => {
+    const b = await getBackend();
+    await b.connectChatgpt();
+    await refreshSecrets();
+    const list = await b.chatgptModels();
+    setChatModels(list);
+    if (!list.length) throw new Error("Dein Konto hat keine ChatGPT-Modelle geliefert. Bitte prüfe die Freigabe für die Plannutzung.");
+  }, "ChatGPT ist verbunden. Mit „Verwenden“ antwortet James über dein ChatGPT-Konto.");
+  const useOnline = (provider: string, model: string, label: string) => act(async () => {
+    const current = useStore.getState().settings;
+    await saveSettings({ provider, models: { ...current.models, [provider]: model } });
+  }, `James antwortet jetzt mit ${label}.`);
+  const disconnectChatgpt = () => act(async () => {
+    await (await getBackend()).disconnectChatgpt();
+    await refreshSecrets();
+    setChatModels([]);
+    if (useStore.getState().settings.provider === "chatgpt") await saveSettings({ provider: "local" });
+  }, "Von ChatGPT abgemeldet.");
+  const saveKey = (provider: KeyProvider) => act(async () => {
+    await verifyAndSaveKey(await getBackend(), provider, keyInput);
+    await refreshSecrets();
+    setKeyInput(""); setAddingKey(null);
+  }, `${keyProvider(provider)?.name} ist verbunden. Mit „Verwenden“ antwortet James darüber.`);
+  const removeKey = (provider: KeyProvider) => act(async () => {
+    await (await getBackend()).setSecret(`${provider}_api_key`, "");
+    await refreshSecrets();
+    if (useStore.getState().settings.provider === provider) await saveSettings({ provider: "local" });
+  }, `Schlüssel für ${keyProvider(provider)?.name} entfernt.`);
 
   const realSystem = engine?.system ?? null;
   // Die Engine rechnet derzeit auf dem Prozessor: Für die Einschätzung zählt nur der Arbeitsspeicher.
@@ -173,6 +220,8 @@ export function Models({ onClose }: { onClose: () => void }) {
           {files.some(f => compressible(f.quant)) && <p className="muted models-footnote">Komprimieren geht bei Modellen in F16, BF16 oder F32. Die empfohlenen Modelle sind schon komprimiert (4 Bit).</p>}
         </section>}
 
+        {onlineView()}
+
         {engine && saverView()}
 
         {featuredView()}
@@ -197,6 +246,61 @@ export function Models({ onClose }: { onClose: () => void }) {
       </>}
     </div>
   </dialog>;
+
+  function onlineView() {
+    const provider = settings.provider ?? "";
+    const chatModel = settings.models?.chatgpt || chatModels[0]?.slug || "";
+    const connectedKeys = KEY_PROVIDERS.filter(p => secrets[p.id]);
+    const missingKeys = KEY_PROVIDERS.filter(p => !secrets[p.id]);
+    return <section className="models-section" aria-labelledby="online-title">
+      <h3 id="online-title">Online-Modelle <small>stark, brauchen Internet; deine Fragen gehen an den Anbieter</small></h3>
+      <ul className="online-list">
+        <li className={`online-card${provider === "chatgpt" ? " active" : ""}`}>
+          <MessageCircle aria-hidden="true" />
+          <span className="models-name"><strong>ChatGPT-Konto</strong>
+            <small>{secrets.chatgpt ? onlineState(true, provider === "chatgpt") : "Mit deinem ChatGPT-Plan, ohne API-Schlüssel"}</small></span>
+          <span className="setting-actions">
+            {!secrets.chatgpt ? <button type="button" className="primary" disabled={busy} onClick={() => void connectChatgpt()}>
+              {busy ? "Warte auf Anmeldung …" : "Mit ChatGPT anmelden"}</button>
+              : <>
+                {chatModels.length > 1 && <select value={chatModel} disabled={busy} aria-label="ChatGPT-Modell"
+                  onChange={e => { if (provider === "chatgpt") void useOnline("chatgpt", e.target.value, "ChatGPT"); else void saveSettings({ models: { ...settings.models, chatgpt: e.target.value } }); }}>
+                  {chatModels.map(m => <option key={m.slug} value={m.slug}>{m.display_name || m.slug}</option>)}</select>}
+                {provider === "chatgpt" ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
+                  : <button type="button" disabled={busy || !chatModel} onClick={() => void useOnline("chatgpt", chatModel, "deinem ChatGPT-Konto")}>Verwenden</button>}
+                <button type="button" disabled={busy} onClick={() => void disconnectChatgpt()}>Abmelden</button>
+              </>}
+          </span>
+        </li>
+        {connectedKeys.map(p => <li key={p.id} className={`online-card${provider === p.id ? " active" : ""}`}>
+          <KeyRound aria-hidden="true" />
+          <span className="models-name"><strong>{p.name}</strong><small>{onlineState(true, provider === p.id)} · {settings.models?.[p.id] || p.model}</small></span>
+          <span className="setting-actions">
+            {provider === p.id ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
+              : <button type="button" disabled={busy} onClick={() => void useOnline(p.id, settings.models?.[p.id] || p.model, p.name)}>Verwenden</button>}
+            <button type="button" className="icon-btn" disabled={busy} onClick={() => void removeKey(p.id)} aria-label={`Schlüssel für ${p.name} entfernen`} title="Schlüssel entfernen"><Trash2 /></button>
+          </span>
+        </li>)}
+      </ul>
+      {missingKeys.length > 0 && (addingKey === null ? <div className="online-add">
+        <span className="muted"><Cloud aria-hidden="true" /> API-Schlüssel hinzufügen:</span>
+        {missingKeys.map(p => <button type="button" key={p.id} disabled={busy} onClick={() => { setAddingKey(p.id); setKeyInput(""); setError(""); setNotice(""); }}>
+          <Plus aria-hidden="true" /> {p.maker}</button>)}
+      </div> : (() => {
+        const p = keyProvider(addingKey)!;
+        return <form className="setting-card online-key" onSubmit={e => { e.preventDefault(); if (keyInput.trim()) void saveKey(p.id); }}>
+          <h4>{p.name} hinzufügen</h4>
+          <p className="muted">{p.about} Erstelle auf der Seite des Anbieters einen Schlüssel und füge ihn hier ein. Er bleibt verschlüsselt auf diesem PC.</p>
+          <label>API-Schlüssel<input type="password" autoComplete="off" value={keyInput} onChange={e => setKeyInput(e.target.value)} placeholder={p.placeholder} autoFocus /></label>
+          <div className="setting-actions">
+            <button type="button" disabled={busy} onClick={() => openUrl(p.keyPage)}>Schlüsselseite öffnen ↗</button>
+            <button type="submit" className="primary" disabled={busy || !keyInput.trim()}>Prüfen und speichern</button>
+            <button type="button" disabled={busy} onClick={() => { setAddingKey(null); setKeyInput(""); }}>Abbrechen</button>
+          </div>
+        </form>;
+      })())}
+    </section>;
+  }
 
   function saverView() {
     const loaded = engine?.loaded ?? null;

@@ -32,6 +32,7 @@ mod router;
 mod secrets;
 mod security;
 mod stripe;
+mod telemetry;
 mod tools;
 mod tts;
 mod usage;
@@ -166,6 +167,8 @@ struct AppState {
     usage: Arc<usage::UsageMeter>,
     /// Konto bei Supabase und Abgleich.
     cloud: Arc<cloud::Cloud>,
+    /// Anonyme Nutzungsstatistik, nur mit Zustimmung.
+    telemetry: Arc<telemetry::Telemetry>,
 }
 
 /// Dienste des Hauptprogramms für Werkzeuge und Befehle der Oberfläche.
@@ -834,6 +837,13 @@ impl AppState {
             emitter(app),
         ));
         let _ = services.cloud.set(cloud.clone());
+        let telemetry = telemetry::Telemetry::new(
+            db.clone(),
+            settings.clone(),
+            tools::Registry::standard().names(),
+            http.clone(),
+        );
+        telemetry::install(telemetry.clone());
         Ok(Self {
             settings,
             settings_path,
@@ -863,6 +873,7 @@ impl AppState {
                 meter
             },
             cloud,
+            telemetry,
         })
     }
 }
@@ -871,6 +882,11 @@ impl AppState {
 fn emitter(app: &AppHandle) -> Emitter {
     let handle = app.clone();
     Arc::new(move |ev: UiEvent| {
+        match &ev {
+            UiEvent::Activity { tool, status, .. } => telemetry::tool_used(tool, status),
+            UiEvent::Error { .. } => telemetry::record("error"),
+            _ => {}
+        }
         let _ = handle.emit_to("main", "jarvis", ev);
     })
 }
@@ -1304,6 +1320,9 @@ fn save_settings(
     let mut current = state.settings.lock().unwrap();
     settings.host_id = current.host_id.clone();
     settings.chatgpt_client_id = current.chatgpt_client_id.clone();
+    // Die Zustimmung zur Statistik ändert nur `telemetry_set`; ein offenes Einstellungsfenster überschreibt sie nicht.
+    settings.telemetry = current.telemetry.clone();
+    settings.telemetry_id = current.telemetry_id.clone();
     desktop::update_hotkey(&app, &current.hotkey, &settings.hotkey)?;
     if current.autostart != settings.autostart {
         if let Err(e) = desktop::set_autostart(&app, settings.autostart) {
@@ -2409,6 +2428,7 @@ fn start_chat_turn(
     };
     chat_turn.set_job_id(job_id);
     emit(UiEvent::JobsChanged);
+    telemetry::record("turn");
 
     tauri::async_runtime::spawn(async move {
         let turn = turn_counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2920,6 +2940,7 @@ fn flashcards_allowed(state: &AppState) -> Result<(), String> {
 fn flashcards_session(
     state: State<'_, AppState>,
     deck: Option<String>,
+    weak: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     flashcards_allowed(&state)?;
     let deck = deck
@@ -2927,10 +2948,128 @@ fn flashcards_session(
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    state
+    let today = db::cards::today_number();
+    if weak == Some(true) {
+        state.db.weak_session(&deck, today)
+    } else {
+        state.db.flashcard_session(&deck, today)
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Eine falsch beantwortete Frage aus Quiz oder Erklär-Modus: Frage vorne, richtige Antwort hinten.
+#[derive(serde::Deserialize)]
+struct Mistake {
+    front: String,
+    back: String,
+}
+
+/// Merkt falsche Antworten als Schwächen (Lernkarten im Stapel des Themas). Der Nutzer hat sie selbst
+/// im Panel beantwortet; deshalb ohne Rückfrage, aber mit denselben Rechten und Grenzen wie die Werkzeuge.
+#[tauri::command]
+fn learn_mistakes(
+    state: State<'_, AppState>,
+    deck: String,
+    cards: Vec<Mistake>,
+) -> Result<serde_json::Value, String> {
+    flashcards_allowed(&state)?;
+    let deck = tools::flashcards::deck_arg(&serde_json::json!({ "deck": deck }), true)
+        .map_err(|e| e.to_string())?;
+    if cards.is_empty() || cards.len() > 20 {
+        return Err("Zwischen 1 und 20 Fehler auf einmal.".into());
+    }
+    let cards = cards
+        .iter()
+        .map(|card| {
+            Ok((
+                tools::everyday::learn_text(
+                    &serde_json::json!(card.front),
+                    300,
+                    "Eine Frage",
+                    true,
+                )?,
+                tools::everyday::learn_text(
+                    &serde_json::json!(card.back),
+                    1000,
+                    "Eine Antwort",
+                    false,
+                )?,
+            ))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())?;
+    let today = db::cards::today_number();
+    let (added, known) = state
         .db
-        .flashcard_session(&deck, db::cards::today_number())
-        .map_err(|e| e.to_string())
+        .add_mistakes(&deck, &cards, today)
+        .map_err(|e| e.to_string())?;
+    let stats = state.db.study_stats(today).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "deck": deck, "added": added, "known": known, "stats": stats }))
+}
+
+#[tauri::command]
+fn telemetry_status(state: State<'_, AppState>) -> serde_json::Value {
+    state.telemetry.status()
+}
+
+/// Zustimmung zur anonymen Nutzungsstatistik geben oder zurückziehen. Zurückziehen löscht die lokalen Zähler.
+#[tauri::command]
+fn telemetry_set(state: State<'_, AppState>, consent: bool) -> Result<serde_json::Value, String> {
+    if consent && telemetry::endpoint().is_none() {
+        return Err("In dieser Version ist keine Nutzungsstatistik eingerichtet.".into());
+    }
+    {
+        let mut current = state.settings.lock().unwrap();
+        let mut next = current.clone();
+        next.telemetry = if consent {
+            telemetry::ON
+        } else {
+            telemetry::OFF
+        }
+        .into();
+        if consent && next.telemetry_id.is_empty() {
+            next.telemetry_id = telemetry::new_install_id();
+        }
+        config::save(&state.settings_path, &next).map_err(|e| e.to_string())?;
+        *current = next;
+    }
+    if consent {
+        telemetry::record("start");
+    } else {
+        state.telemetry.clear_local();
+    }
+    Ok(state.telemetry.status())
+}
+
+/// Löscht die gesendete Statistik dieser Installation beim Entwickler und die lokalen Zähler.
+/// Danach gilt eine neue Kennung; frühere Meldungen lassen sich ihr nicht mehr zuordnen.
+#[tauri::command]
+async fn telemetry_forget(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let install = state.settings.lock().unwrap().telemetry_id.clone();
+    state.telemetry.forget_remote(&install).await?;
+    {
+        let mut current = state.settings.lock().unwrap();
+        let mut next = current.clone();
+        next.telemetry_id = if next.telemetry == telemetry::ON {
+            telemetry::new_install_id()
+        } else {
+            String::new()
+        };
+        config::save(&state.settings_path, &next).map_err(|e| e.to_string())?;
+        *current = next;
+    }
+    Ok(state.telemetry.status())
+}
+
+/// Zählt eine Funktion der Oberfläche, etwa `open:models`. Nur feste Bereiche, keine Inhalte.
+#[tauri::command]
+fn telemetry_track(event: String) -> Result<(), String> {
+    let area = event.split(':').next().unwrap_or_default();
+    if !telemetry::UI_AREAS.contains(&area) || !telemetry::valid_event(&event) {
+        return Err("Unbekanntes Ereignis.".into());
+    }
+    telemetry::record(&event);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3213,7 +3352,8 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Bildschirm („Was steht da?“, „Was ist das für ein Fehler?“), nutze look_at_screen. Was kein eigenes Werkzeug kann, erledigt \
          run_powershell, falls erlaubt: erst lesen, dann ändern, nie ohne klaren Wunsch löschen. \
          Wenn der Nutzer lernen will, erkläre Schritt für Schritt mit einem Beispiel und prüfe das Verständnis mit einer kurzen Rückfrage, \
-         statt nur die Lösung zu nennen. Lernkarten legst du mit flashcards_add an (eine Sache pro Karte), abgefragt wird mit flashcards_review und flashcards_grade. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
+         statt nur die Lösung zu nennen. Will er ein Thema richtig lernen, nutze den Erklär-Modus explain_topic. Lernkarten legst du mit flashcards_add an (eine Sache pro Karte), abgefragt wird mit flashcards_review und flashcards_grade; Schwächen übst du mit flashcards_review und weak = true. \
+         Sollst du aus angehängten Dateien Lernkarten machen, nimm nur Wichtiges aus den Anhängen und lege sie mit flashcards_add an. Für einen Wissenstest nutze quiz, für konzentrierte Lernzeit study_timer. \
          Sollst du bezahlte Arbeit finden, starte earning_research für die genannte Dauer, in Sekunden umgerechnet. Bei fehlender Dauer frage nach. Für Status und Stopp nutze dieselbe Funktion. \
          Will der Nutzer, dass du allein arbeitest und einreichst, während er weg ist (Autopilot), nutze start_autopilot mit der Dauer; Stand und Stopp über autopilot_status. \
          Fragt der Nutzer, wo sein Geld ist oder wie er es bekommt, nutze money_status. \
@@ -3274,6 +3414,13 @@ pub fn run() {
                 spawn_connector_refresh(&state, connectors);
             }
             tauri::async_runtime::spawn(state.cloud.clone().run());
+            {
+                let settings = state.settings.lock().unwrap().clone();
+                telemetry::record("start");
+                telemetry::record(&format!("provider:{}", settings.provider));
+                telemetry::record(&format!("tts:{}", settings.tts_engine));
+            }
+            tauri::async_runtime::spawn(state.telemetry.clone().run());
             app.manage(state);
             Ok(())
         })
@@ -3352,6 +3499,11 @@ pub fn run() {
             cancel_reminder,
             flashcards_session,
             flashcards_grade,
+            learn_mistakes,
+            telemetry_status,
+            telemetry_set,
+            telemetry_forget,
+            telemetry_track,
             delete_skill,
             memory_overview,
             add_memory,

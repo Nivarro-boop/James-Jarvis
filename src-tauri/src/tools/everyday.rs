@@ -574,6 +574,47 @@ impl Tool for StudyTimer {
     }
 }
 
+/// Multiple-Choice-Fragen aus dem Modell prüfen: Text, 2 bis 6 Antworten, gültiger Index, optionale Erklärung.
+/// Quiz und Erklär-Modus nutzen dieselben Regeln.
+pub fn quiz_questions(list: &[Value]) -> Result<Vec<Value>> {
+    let mut questions = Vec::new();
+    for q in list {
+        let options = q["options"]
+            .as_array()
+            .filter(|o| o.len() >= 2)
+            .ok_or_else(|| anyhow!("Jede Frage braucht mindestens zwei Antworten."))?;
+        if options.len() > 6 {
+            bail!("Eine Frage hat höchstens sechs Antworten.");
+        }
+        let texts = options
+            .iter()
+            .map(|o| learn_text(o, 200, "Eine Antwort", true))
+            .collect::<Result<Vec<_>>>()?;
+        let answer = q["answer"].as_i64().unwrap_or(-1);
+        if answer < 0 || answer >= texts.len() as i64 {
+            bail!("Die richtige Antwort zeigt auf keine der Möglichkeiten.");
+        }
+        let mut entry = json!({
+            "question": learn_text(&q["question"], 500, "Eine Frage", false)?,
+            "options": texts,
+            "answer": answer
+        });
+        if q["explanation"]
+            .as_str()
+            .is_some_and(|e| !e.trim().is_empty())
+        {
+            entry["explanation"] = json!(learn_text(
+                &q["explanation"],
+                1000,
+                "Eine Erklärung",
+                false
+            )?);
+        }
+        questions.push(entry);
+    }
+    Ok(questions)
+}
+
 pub struct Quiz;
 
 #[async_trait]
@@ -617,38 +658,7 @@ impl Tool for Quiz {
             .as_array()
             .filter(|list| !list.is_empty())
             .ok_or_else(|| anyhow!("Das Quiz braucht mindestens eine Frage."))?;
-        let mut questions = Vec::new();
-        for q in list {
-            let options = q["options"]
-                .as_array()
-                .filter(|o| o.len() >= 2)
-                .ok_or_else(|| anyhow!("Jede Frage braucht mindestens zwei Antworten."))?;
-            let texts = options
-                .iter()
-                .map(|o| learn_text(o, 200, "Eine Antwort", true))
-                .collect::<Result<Vec<_>>>()?;
-            let answer = q["answer"].as_i64().unwrap_or(-1);
-            if answer < 0 || answer >= texts.len() as i64 {
-                bail!("Die richtige Antwort zeigt auf keine der Möglichkeiten.");
-            }
-            let mut entry = json!({
-                "question": learn_text(&q["question"], 500, "Eine Frage", false)?,
-                "options": texts,
-                "answer": answer
-            });
-            if q["explanation"]
-                .as_str()
-                .is_some_and(|e| !e.trim().is_empty())
-            {
-                entry["explanation"] = json!(learn_text(
-                    &q["explanation"],
-                    1000,
-                    "Eine Erklärung",
-                    false
-                )?);
-            }
-            questions.push(entry);
-        }
+        let questions = quiz_questions(list)?;
         Ok(Outcome::text(format!(
             "Quiz „{topic}“ mit {} Frage(n) steht im Fenster. Verrate die Lösungen nicht; der Nutzer beantwortet sie dort und \
              kann dir sein Ergebnis schicken.",

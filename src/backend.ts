@@ -45,6 +45,18 @@ export interface EngineState { files: EngineFile[]; loaded: EngineLoaded | null;
 /** Ein Modell, das Ollama gerade im Speicher hält: `model` ist der Name für Ollama, `name` der installierte. */
 export interface LoadedModel { model: string; name: string; size: number; vram: number }
 /** Konto bei Supabase; enthält nie Tokens. */
+/** Anonyme Nutzungsstatistik: Zustimmung und was gezählt ist. */
+export interface TelemetryStatus {
+  /** In diesen Build ist ein Statistik-Server eingebaut. */
+  available: boolean;
+  /** "" = noch nicht gefragt, "on" = erlaubt, "off" = abgelehnt. */
+  consent: "" | "on" | "off";
+  install_id: string;
+  version: string;
+  os: string;
+  pending: { day: string; counts: Record<string, number> }[];
+}
+export interface MistakeResult { deck: string; added: number; known: number; stats: StudyStats }
 export interface CloudStatus {
   configured: boolean; builtin: boolean; url: string; signed_in: boolean; email: string; auto: boolean;
   syncing: boolean; last_sync: number; error: string; summary: string; pending: number; stored: Record<string, number>;
@@ -137,8 +149,15 @@ interface Backend {
   voiceServerStart(): Promise<void>;
   /** WAV als Base64. */
   voiceServerSpeak(text: string, gender?: string): Promise<string>;
-  /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht. */
-  flashcardsSession(deck?: string): Promise<FlashcardSession>;
+  /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht; `weak` = Schwächen statt fälliger Karten. */
+  flashcardsSession(deck?: string, weak?: boolean): Promise<FlashcardSession>;
+  /** Falsche Antworten aus Quiz und Erklär-Modus als Schwächen (Lernkarten) merken. */
+  learnMistakes(deck: string, cards: { front: string; back: string }[]): Promise<MistakeResult>;
+  telemetryStatus(): Promise<TelemetryStatus>;
+  telemetrySet(consent: boolean): Promise<TelemetryStatus>;
+  telemetryForget(): Promise<TelemetryStatus>;
+  /** Zählt eine Funktion, etwa `open:models`; ohne Zustimmung zählt der Kern nichts. */
+  telemetryTrack(event: string): Promise<void>;
   flashcardsGrade(id: number, grade: Grade): Promise<{ card: Flashcard; stats: StudyStats }>;
   listReminders(): Promise<{ id: number; text: string; due: number }[]>;
   cancelReminder(id: number): Promise<boolean>;
@@ -243,7 +262,12 @@ async function realBackend(): Promise<Backend> {
     voiceServerInstall: () => invoke("voice_server_install"),
     voiceServerStart: () => invoke("voice_server_start"),
     voiceServerSpeak: (text, gender) => invoke("voice_server_speak", { text, gender: gender ?? null }),
-    flashcardsSession: (deck) => invoke("flashcards_session", { deck: deck ?? "" }),
+    flashcardsSession: (deck, weak) => invoke("flashcards_session", { deck: deck ?? "", weak: !!weak }),
+    learnMistakes: (deck, cards) => invoke("learn_mistakes", { deck, cards }),
+    telemetryStatus: () => invoke("telemetry_status"),
+    telemetrySet: consent => invoke("telemetry_set", { consent }),
+    telemetryForget: () => invoke("telemetry_forget"),
+    telemetryTrack: event => invoke("telemetry_track", { event }),
     flashcardsGrade: (id, grade) => invoke("flashcards_grade", { id, grade }),
     listReminders: () => invoke("list_reminders"),
     cancelReminder: (id) => invoke("cancel_reminder", { id }),
@@ -384,38 +408,49 @@ function mockBackend(): Backend {
   };
   // Lernkarten der Demo: wie im Rust-Kern, nur im Speicher dieses Fensters.
   const today = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60_000) / 86_400_000);
-  type DemoCard = Omit<Flashcard, "due" | "overdue" | "fresh"> & CardState;
+  type DemoCard = Omit<Flashcard, "due" | "overdue" | "fresh" | "weak"> & CardState & { weak: number };
   let cardId = 0;
   let cards: DemoCard[] = [];
   const studyDays = new Map<number, { reviews: number; correct: number }>([[today() - 1, { reviews: 6, correct: 5 }], [today() - 2, { reviews: 4, correct: 4 }]]);
   const addCards = (deck: string, list: [string, string][]) => {
     for (const [front, back] of list) {
       if (cards.some(c => c.deck === deck && c.front.toLowerCase() === front.toLowerCase())) continue;
-      cards.push({ id: ++cardId, deck, front, back, reps: 0, interval: 0, ease: 2.5, lapses: 0, due: today() });
+      cards.push({ id: ++cardId, deck, front, back, reps: 0, interval: 0, ease: 2.5, lapses: 0, due: today(), weak: 0 });
     }
   };
   addCards("Spanisch A1", [["hola", "hallo"], ["gracias", "danke"], ["la casa", "das Haus"], ["el perro", "der Hund"], ["¿Dónde está …?", "Wo ist …?"]]);
   addCards("Biologie: Zelle", [["Wofür ist das Mitochondrium zuständig?", "Zellatmung – es liefert der Zelle Energie (ATP)."], ["Was steuert der Zellkern?", "Er enthält die DNA und steuert so Wachstum und Teilung der Zelle."]]);
   const cardView = (c: DemoCard): Flashcard => {
     const day = new Date(c.due * 86_400_000).toISOString().slice(0, 10);
-    return { id: c.id, deck: c.deck, front: c.front, back: c.back, reps: c.reps, interval: c.interval, due: day, overdue: today() - c.due, fresh: c.reps === 0 && c.lapses === 0 };
+    return { id: c.id, deck: c.deck, front: c.front, back: c.back, reps: c.reps, interval: c.interval, due: day, overdue: today() - c.due, fresh: c.reps === 0 && c.lapses === 0, weak: c.weak };
   };
   const studyStats = (): StudyStats => {
     const now = today();
     const decks = [...new Set(cards.map(c => c.deck))].map(deck => {
       const list = cards.filter(c => c.deck === deck);
-      return { deck, total: list.length, due: list.filter(c => c.due <= now).length, fresh: list.filter(c => c.reps === 0 && c.lapses === 0).length };
+      return { deck, total: list.length, due: list.filter(c => c.due <= now).length, fresh: list.filter(c => c.reps === 0 && c.lapses === 0).length, weak: list.filter(c => c.weak > 0).length };
     }).sort((a, b) => b.due - a.due || a.deck.localeCompare(b.deck));
     let streak = 0;
     for (let day = studyDays.get(now)?.reviews ? now : now - 1; studyDays.get(day)?.reviews; day--) streak++;
     const todayRow = studyDays.get(now) ?? { reviews: 0, correct: 0 };
-    return { decks, total: cards.length, due: decks.reduce((sum, d) => sum + d.due, 0), reviewed_today: todayRow.reviews, correct_today: todayRow.correct, streak };
+    return { decks, total: cards.length, due: decks.reduce((sum, d) => sum + d.due, 0), weak: cards.filter(c => c.weak > 0).length, reviewed_today: todayRow.reviews, correct_today: todayRow.correct, streak };
   };
-  const flashcardsSession = async (deck = ""): Promise<FlashcardSession> => {
+  const flashcardsSession = async (deck = "", weak = false): Promise<FlashcardSession> => {
     if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+    if (weak) {
+      const list = cards.filter(c => c.weak > 0 && (!deck || c.deck === deck)).sort((a, b) => b.weak - a.weak || a.ease - b.ease || a.id - b.id);
+      return { deck, mode: "weak", cards: list.slice(0, 30).map(cardView), stats: studyStats() };
+    }
     const due = cards.filter(c => c.due <= today() && (!deck || c.deck === deck)).sort((a, b) => a.due - b.due || a.id - b.id);
-    return { deck, cards: due.slice(0, 30).map(cardView), stats: studyStats() };
+    return { deck, mode: "due", cards: due.slice(0, 30).map(cardView), stats: studyStats() };
   };
+  // Nutzungsstatistik der Demo: nur im Speicher dieses Fensters, nichts wird gesendet.
+  let telemetryConsent: "" | "on" | "off" = "";
+  const telemetryCounts = new Map<string, number>();
+  const telemetryStatus = async (): Promise<TelemetryStatus> => ({
+    available: true, consent: telemetryConsent, install_id: telemetryConsent === "on" ? "demo-0000" : "", version: "demo", os: "browser",
+    pending: telemetryCounts.size ? [{ day: new Date().toISOString().slice(0, 10), counts: Object.fromEntries(telemetryCounts) }] : [],
+  });
   // Erinnerungen der Demo: wie im Rust-Kern, nur mit Zeitgebern in diesem Fenster.
   let reminderId = 0;
   let reminders: { id: number; text: string; due: number }[] = [];
@@ -573,6 +608,17 @@ function mockBackend(): Backend {
       if (!cancelled) await answer(id, "Ein Marathon, 26,2 Meilen, sind **42,2 Kilometer**.");
     } else if (/\d+ von \d+ richtig/.test(text)) {
       if (!cancelled) await answer(id, "Gut gemacht! Zu den Lücken:\n\n- **Wien** ist die Hauptstadt Österreichs; Salzburg ist Landeshauptstadt.\n- **Budapest** liegt an der Donau, Prag an der Moldau.\n\nSoll ich daraus Lernkarten machen?");
+    } else if (/erklär|bring mir .* bei/i.test(text)) {
+      emit({ type: "activity", id: "a" + id, tool: "explain_topic", label: "Erklären: Photosynthese", status: "done", detail: null });
+      emit({ type: "panel", id: "p" + id, kind: "explain", title: "Erklärt — Photosynthese", data: { topic: "Photosynthese", steps: [
+        { title: "Worum geht es?", text: "Pflanzen bauen aus Licht, Wasser und Kohlendioxid Zucker. Dabei entsteht Sauerstoff." },
+        { title: "Wo passiert das?", text: "In den Chloroplasten der Blätter. Der grüne Farbstoff Chlorophyll fängt das Licht ein." },
+        { title: "Ein Beispiel", text: "Eine Topfpflanze am Fenster wächst zum Licht hin: Dort bekommt sie mehr Energie für die Photosynthese." },
+      ], questions: [
+        { question: "Was entsteht bei der Photosynthese neben Zucker?", options: ["Stickstoff", "Sauerstoff", "Kohlendioxid"], answer: 1, explanation: "Sauerstoff wird an die Luft abgegeben." },
+        { question: "Wo findet die Photosynthese statt?", options: ["In den Wurzeln", "In den Chloroplasten", "Im Stamm"], answer: 1, explanation: "Chloroplasten enthalten das Chlorophyll." },
+      ] } });
+      if (!cancelled) await answer(id, "Los geht's: Die Erklärung steht rechts, Schritt für Schritt. Danach prüfen zwei Fragen, ob es sitzt.");
     } else if (/quiz|teste mich|test mich/i.test(text)) {
       emit({ type: "activity", id: "a" + id, tool: "quiz", label: "Quiz: Hauptstädte Europas", status: "done", detail: null });
       emit({ type: "panel", id: "p" + id, kind: "quiz", title: "Quiz — Hauptstädte Europas", data: { topic: "Hauptstädte Europas", questions: [
@@ -1063,13 +1109,27 @@ function mockBackend(): Backend {
       return conversations.length < before;
     },
     flashcardsSession,
+    learnMistakes: async (deck, list) => {
+      if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+      let added = 0, known = 0;
+      for (const { front, back } of list) {
+        const card = cards.find(c => c.deck === deck && c.front.toLowerCase() === front.toLowerCase());
+        if (card) { card.weak = Math.min(card.weak + 1, 5); card.due = Math.min(card.due, today()); known++; }
+        else { cards.push({ id: ++cardId, deck, front, back, reps: 0, interval: 0, ease: 2.5, lapses: 0, due: today(), weak: 1 }); added++; }
+      }
+      return { deck, added, known, stats: studyStats() };
+    },
+    telemetryStatus,
+    telemetrySet: async consent => { telemetryConsent = consent ? "on" : "off"; if (!consent) telemetryCounts.clear(); return telemetryStatus(); },
+    telemetryForget: async () => { telemetryCounts.clear(); return telemetryStatus(); },
+    telemetryTrack: async event => { if (telemetryConsent === "on") telemetryCounts.set(event, (telemetryCounts.get(event) ?? 0) + 1); },
     flashcardsGrade: async (id, grade) => {
       if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
       const card = cards.find(c => c.id === id);
       if (!card) throw new Error("Lernkarte nicht gefunden.");
       const now = today();
       const next = schedule(card, grade, now);
-      Object.assign(card, next);
+      Object.assign(card, next, { weak: grade === "again" ? Math.min(card.weak + 1, 5) : grade === "hard" ? card.weak : Math.max(card.weak - 1, 0) });
       const row = studyDays.get(now) ?? { reviews: 0, correct: 0 };
       studyDays.set(now, { reviews: row.reviews + 1, correct: row.correct + (grade === "again" ? 0 : 1) });
       return { card: { ...cardView(card), next: duePhrase(next.due - now) }, stats: studyStats() };

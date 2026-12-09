@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-learn-mistakes"
+description = "Enables the learn_mistakes command without any pre-configured scope."
+commands.allow = ["learn_mistakes"]
+
+[[permission]]
+identifier = "deny-learn-mistakes"
+description = "Denies the learn_mistakes command without any pre-configured scope."
+commands.deny = ["learn_mistakes"]

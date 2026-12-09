@@ -67,6 +67,11 @@ pub struct Settings {
     pub host_id: String,
     /// Verbindungen zu anderen Apps (MCP). Zugangsschlüssel liegen im geschützten Speicher.
     pub connectors: Vec<crate::connectors::Connector>,
+    /// Anonyme Nutzungsstatistik für den Entwickler: "" = noch nicht gefragt, "on" = erlaubt, "off" = abgelehnt.
+    /// Ändert sich nur über `telemetry_set`, nie über das Speichern der Einstellungen.
+    pub telemetry: String,
+    /// Zufällige Kennung nur für die Statistik; „Bei James löschen“ vergibt eine neue.
+    pub telemetry_id: String,
 }
 
 impl Default for Settings {
@@ -116,6 +121,8 @@ impl Default for Settings {
             chatgpt_client_id: String::new(),
             host_id: String::new(),
             connectors: Vec::new(),
+            telemetry: String::new(),
+            telemetry_id: String::new(),
         }
     }
 }
@@ -150,6 +157,11 @@ impl Settings {
             if value.len() > limit || value.chars().any(char::is_control) {
                 anyhow::bail!("{label} ist ungültig oder zu lang.");
             }
+        }
+        if !["", crate::telemetry::ON, crate::telemetry::OFF].contains(&self.telemetry.as_str())
+            || self.telemetry_id.len() > 64
+        {
+            anyhow::bail!("Ungültige Einstellung für die Nutzungsstatistik.");
         }
         if crate::local_llm::MemoryMode::parse(&self.memory_mode).is_none() {
             anyhow::bail!("Unbekannter Sparmodus.");

@@ -107,8 +107,8 @@ impl ToolPermissions {
     pub fn allows(&self, tool: &str) -> bool {
         match tool {
             // Rechnen und Anzeigen ohne Daten des Nutzers.
-            "clock" | "calc" | "quiz" | "study_timer" | "unit_convert" | "date_calc"
-            | "random_pick" | "set_timer" | "delegate_tasks" => true,
+            "clock" | "calc" | "quiz" | "explain_topic" | "study_timer" | "unit_convert"
+            | "date_calc" | "random_pick" | "set_timer" | "delegate_tasks" => true,
             // Eigene Einstellungen: nur eine feste Auswahl ohne Rechte, Anbieter oder Schlüssel.
             "change_setting" => true,
             "list_connectors" | "add_connector" | "remove_connector" => self.connectors,

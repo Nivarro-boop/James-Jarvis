@@ -13,6 +13,7 @@ import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import { Account } from "./Account";
+import { TelemetrySettings } from "./TelemetryConsent";
 import { EngineSetup } from "./EngineSetup";
 import { STANDARD_MODEL } from "./modelsLogic";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
@@ -708,6 +709,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <label className="check"><input type="checkbox" checked={draft.save_history !== false} onChange={e => update("save_history", e.target.checked)} /> Gespräche und Aufträge lokal speichern</label>
       <label className="check"><input type="checkbox" checked={draft.self_learning !== false} onChange={e => update("self_learning", e.target.checked)} /> Selbst dazulernen: Nach Aufgaben merkt sich James Fakten und gelungene Abläufe (Fähigkeiten). Ansehen mit „Was hast du gelernt?“</label>
       <div className="setting-card"><h4>Gedächtnis <span className="connection">{memory ? `${memory.length} ${memory.length === 1 ? "Eintrag" : "Einträge"}` : "…"}</span></h4><p>Das weiß James dauerhaft über dich. Sag „Merk dir, dass …“, um etwas hinzuzufügen.</p>{memory && memory.length > 0 && <ul className="memory-list">{memory.map(m => <li key={m.id}><span>{m.fact}</span><button type="button" onClick={() => void forget(m.id)} aria-label={`Eintrag löschen: ${m.fact}`}>Löschen</button></li>)}</ul>}{memory && memory.length === 0 && <p>Noch nichts gemerkt.</p>}</div>
+      <TelemetrySettings />
       <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Mit einem Konto (Reiter „Konto“) gehen Gespräche, Gedächtnis, Notizen, Aufgaben, Fähigkeiten und Profil zusätzlich in dein Supabase-Projekt. Jede Person sieht dort nur ihre eigenen Daten. Einnahmen, Schlüssel und Freigaben bleiben auf diesem PC.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
     </details>
     <details className="settings-group" open={focus === "connections"}><summary>Verbindungen zu anderen Apps</summary><Connections connected={connected} act={act} working={working} /></details>

@@ -17,6 +17,7 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "model", description: "KI-Anbieter und Modell öffnen", action: "settings" },
   { name: "models", description: "Modelle von Hugging Face laden", action: "models" },
   { name: "memory", description: "Gedächtnis ansehen und bearbeiten", action: "memory" },
+  { name: "learn", description: "Lernen: erklären lassen, Quiz, Lernkarten, Schwächen", action: "learn" },
   { name: "account", description: "Konto und Abgleich öffnen", action: "account" },
   { name: "repeat", description: "Letzte Antwort vorlesen", action: "repeat" },
 ];

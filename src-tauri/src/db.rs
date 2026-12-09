@@ -78,6 +78,8 @@ impl Db {
         conn.execute_batch(jobs::SCHEMA)?;
         conn.execute_batch(episodes::SCHEMA)?;
         conn.execute_batch(crate::usage::SCHEMA)?;
+        conn.execute_batch(crate::telemetry::SCHEMA)?;
+        cards::migrate(&conn)?;
         sync::migrate(&conn)?;
         let has_generation: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('earning_run') WHERE name='generation')",

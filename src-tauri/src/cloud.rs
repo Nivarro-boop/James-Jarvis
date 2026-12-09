@@ -41,6 +41,12 @@ pub const SCHEMA_SQL: &str = include_str!("../../supabase/schema.sql");
 /// In den Build eingebaute Projektdaten aus `src-tauri/supabase.local.json`, sonst `{}`.
 const BUILTIN: &str = include_str!(concat!(env!("OUT_DIR"), "/supabase.json"));
 
+/// Eingebautes Projekt des Entwicklers (Adresse, öffentlicher Schlüssel), falls der Build eines hat.
+/// Die anonyme Nutzungsstatistik geht nur dorthin, nie in ein eigenes Projekt des Nutzers.
+pub fn builtin_project() -> Option<(String, String)> {
+    Cloud::builtin()
+}
+
 /// Profil-Einstellungen, die mit dem Konto wandern. Geräte-Einstellungen wie Mikrofon,
 /// KI-Anbieter, Rechte und Verbindungen bleiben auf dem jeweiligen PC.
 pub const SYNCED_SETTINGS: &[&str] = &[
