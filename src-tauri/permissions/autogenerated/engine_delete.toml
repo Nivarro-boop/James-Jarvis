@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-delete"
+description = "Enables the engine_delete command without any pre-configured scope."
+commands.allow = ["engine_delete"]
+
+[[permission]]
+identifier = "deny-engine-delete"
+description = "Denies the engine_delete command without any pre-configured scope."
+commands.deny = ["engine_delete"]

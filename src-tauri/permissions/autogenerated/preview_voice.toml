@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-voice"
+description = "Enables the preview_voice command without any pre-configured scope."
+commands.allow = ["preview_voice"]
+
+[[permission]]
+identifier = "deny-preview-voice"
+description = "Denies the preview_voice command without any pre-configured scope."
+commands.deny = ["preview_voice"]

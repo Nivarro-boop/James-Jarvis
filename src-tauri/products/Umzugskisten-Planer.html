@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Umzugskisten-Planer</title>
+<style>
+  :root {font: 16px/1.5 system-ui,sans-serif;color:#192e32;background:#f2f5f1;color-scheme:light}
+  * {box-sizing:border-box} body {max-width:58rem;margin:0 auto;padding:2rem 1rem 4rem}
+  h1 {font:600 clamp(2rem,6vw,3.7rem)/1.08 Georgia,serif;margin:.5rem 0} h2 {font-size:1.15rem;margin:0 0 .7rem}
+  header,section {margin:0 0 1.3rem} .card,article {background:white;border:1px solid #cbd4ce;border-radius:.65rem;padding:1rem}
+  label {display:grid;gap:.25rem;font-weight:600} input,textarea,select,button {font:inherit}
+  input,textarea,select {padding:.5rem;border:1px solid #748481;border-radius:.3rem;max-width:100%}
+  textarea {min-height:4.7rem} button,.file {cursor:pointer;padding:.48rem .8rem;background:white;color:#184841;border:1px solid #76918a;border-radius:.4rem}
+  button[type=submit] {background:#21574c;color:white} .actions,.fields {display:flex;flex-wrap:wrap;align-items:end;gap:.65rem;margin:.65rem 0}
+  .fields label {flex:1 1 12rem} .file input {width:15rem} article {margin:.65rem 0;overflow-wrap:anywhere;break-inside:avoid}
+  article h3 {margin:0;font-size:1.25rem} article p {white-space:pre-wrap;margin:.4rem 0} article small {font-weight:700;color:#31574d}
+  output {display:block;color:#164b40;min-height:1.5rem} button:focus-visible,input:focus-visible,textarea:focus-visible {outline:3px solid #db8200}
+  @media print {@page {size:A4;margin:12mm} body {max-width:none;padding:0} header,.card,output,.tools,article .actions {display:none}
+    #list {display:grid;grid-template-columns:1fr 1fr;gap:4mm} article {border:1px dashed black;margin:0;min-height:42mm;overflow-wrap:anywhere}
+    article h3 {font-size:16pt} article p {font-size:11pt}}
+</style>
+<header><h1>Umzugskisten-Planer</h1><p>Erfasse beim Packen, was in jeder Kiste liegt. Beim Ausladen findest du Raum, Inhalt und die Kisten für den ersten Abend wieder.</p></header>
+<section class="card"><h2 id="formTitle">Kiste erfassen</h2>
+<form id="editor"><div class="fields"><label>Zielraum<input id="room" required maxlength="70" placeholder="z. B. Küche"></label>
+<label>Auspacken<select id="priority"><option>Normal</option><option>Zuerst öffnen</option><option>Später öffnen</option></select></label></div>
+<label>Inhalt<textarea id="contents" required maxlength="700" placeholder="z. B. Wasserkocher, zwei Tassen und Tee"></textarea></label>
+<div class="actions"><button type="submit">Kiste speichern</button><button id="cancel" hidden type="button">Bearbeitung abbrechen</button></div></form></section>
+<section><div class="card tools"><h2>Kisten finden und Etiketten drucken</h2>
+<div class="fields"><label>Suche nach Nummer, Raum oder Inhalt<input id="query" type="search"></label>
+<label>Auswahl<select id="filter"><option>Alle</option><option>Zuerst öffnen</option><option>Normal</option><option>Später öffnen</option></select></label></div>
+<div class="actions"><button id="print" type="button">Sichtbare Etiketten drucken</button><span id="count"></span></div></div>
+<div id="list"></div></section>
+<section class="card"><h2>Sicherung und Gerätewechsel</h2><p>Dein Browser speichert die Liste auf diesem Gerät. Lade für einen Umzug auf ein anderes Gerät oder vor dem Löschen von Browserdaten eine Sicherung herunter.</p>
+<div class="actions"><button id="backup" type="button">Sicherung herunterladen</button><label>Sicherung einlesen<input id="restore" type="file" accept=".json,application/json"></label></div></section>
+<output id="message" aria-live="polite"></output>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const storeKey = "umzugskisten-planer-v1";
+const priorities = ["Normal", "Zuerst öffnen", "Später öffnen"];
+let boxes = [], editing = null, nextId = 1;
+function readPlan(raw) {
+  const plan = JSON.parse(raw);
+  const seen = new Set();
+  if (plan?.version !== 1 || !Array.isArray(plan.boxes) || plan.boxes.length > 2000) throw Error();
+  for (const b of plan.boxes) {
+    if (!Number.isSafeInteger(b?.id) || b.id < 1 || b.id > 999999 || seen.has(b.id) ||
+        typeof b.room !== "string" || !b.room.trim() || b.room.length > 70 ||
+        typeof b.contents !== "string" || !b.contents.trim() || b.contents.length > 700 || !priorities.includes(b.priority)) throw Error();
+    seen.add(b.id);
+  }
+  const minNext = Math.max(0,...seen) + 1;
+  if (!Number.isSafeInteger(plan.nextId) || plan.nextId < minNext || plan.nextId > 1000000) throw Error();
+  return plan;
+}
+function data() {return JSON.stringify({version:1,nextId,boxes});}
+function save(message) {
+  try {localStorage.setItem(storeKey,data()); el("message").textContent = message;}
+  catch {el("message").textContent = "Nur für diese Sitzung gespeichert. Lade jetzt eine Sicherung herunter.";}
+  render();
+}
+function resetForm() {editing=null; el("editor").reset(); el("formTitle").textContent="Kiste erfassen"; el("cancel").hidden=true;}
+function render() {
+  const query=el("query").value.trim().toLocaleLowerCase("de"), filter=el("filter").value;
+  const found=boxes.filter(b => (filter==="Alle" || b.priority===filter) &&
+    [String(b.id).padStart(3,"0"),b.room,b.contents].join(" ").toLocaleLowerCase("de").includes(query));
+  el("count").textContent=found.length+" von "+boxes.length+" Kisten"; el("print").disabled=!found.length;
+  el("list").replaceChildren();
+  for (const b of found) {
+    const row=document.createElement("article"), title=document.createElement("h3"), priority=document.createElement("small"), contents=document.createElement("p"), actions=document.createElement("div");
+    title.textContent="Kiste "+String(b.id).padStart(3,"0")+" · "+b.room; priority.textContent=b.priority; contents.textContent=b.contents;
+    actions.className="actions";
+    const edit=document.createElement("button"); edit.textContent="Bearbeiten";
+    edit.onclick=()=>{editing=b.id; el("room").value=b.room; el("priority").value=b.priority; el("contents").value=b.contents;
+      el("formTitle").textContent="Kiste "+b.id+" bearbeiten"; el("cancel").hidden=false; el("room").focus();};
+    const remove=document.createElement("button"); remove.textContent="Entfernen";
+    remove.onclick=()=>{if(!confirm("Kiste "+b.id+" aus der Liste entfernen?"))return;
+      boxes=boxes.filter(other=>other.id!==b.id); if(editing===b.id)resetForm(); save("Kiste entfernt.");};
+    actions.append(edit,remove); row.append(title,priority,contents,actions); el("list").append(row);
+  }
+}
+el("editor").onsubmit=e=>{e.preventDefault(); const room=el("room").value.trim(), contents=el("contents").value.trim();
+  if(!room || !contents){el("message").textContent="Gib einen Raum und den Inhalt der Kiste ein.";return;}
+  if(editing===null && (boxes.length>=2000 || nextId>999999)){el("message").textContent="Die Liste ist voll.";return;}
+  const box={id:editing??nextId++,room,contents,priority:el("priority").value};
+  if(editing===null)boxes.push(box); else boxes=boxes.map(b=>b.id===editing?box:b);
+  resetForm(); save("Kiste "+box.id+" gespeichert."); el("room").focus();};
+el("cancel").onclick=resetForm; el("query").oninput=render; el("filter").onchange=render; el("print").onclick=()=>window.print();
+el("backup").onclick=()=>{const url=URL.createObjectURL(new Blob([data()],{type:"application/json"})), link=document.createElement("a");
+  link.href=url; link.download="Umzugskisten-Sicherung.json"; link.click(); setTimeout(()=>URL.revokeObjectURL(url),5000);};
+el("restore").onchange=async e=>{const file=e.target.files[0]; e.target.value=""; if(!file)return;
+  try {if(file.size>8000000)throw Error(); const plan=readPlan(await file.text());
+    if(boxes.length && !confirm("Die aktuelle Liste durch "+plan.boxes.length+" gesicherte Kisten ersetzen?"))return;
+    boxes=plan.boxes; nextId=plan.nextId; resetForm(); el("query").value=""; el("filter").value="Alle"; save("Sicherung eingelesen.");}
+  catch {el("message").textContent="Ungültige Sicherung. Die vorhandene Liste bleibt erhalten.";}};
+try {const raw=localStorage.getItem(storeKey); if(raw){const plan=readPlan(raw); boxes=plan.boxes; nextId=plan.nextId;}}
+catch {el("message").textContent="Gespeicherte Liste nicht lesbar. Du kannst eine Sicherung einlesen.";}
+render();
+</script>
+</html>

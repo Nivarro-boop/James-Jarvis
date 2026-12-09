@@ -1,0 +1,6 @@
+# Die eingebaute KI-Engine (llama.cpp über llama-cpp-2) braucht libclang für bindgen.
+# LLVM liegt auf Windows-Rechnern und auf windows-latest in GitHub Actions hier.
+[env]
+LIBCLANG_PATH = { value = "C:/Program Files/LLVM/bin", force = false }
+# llama.cpp nicht mit allen Kernen bauen: Der Build soll den PC nicht lahmlegen.
+CMAKE_BUILD_PARALLEL_LEVEL = { value = "4", force = false }

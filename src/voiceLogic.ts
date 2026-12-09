@@ -1,0 +1,204 @@
+/** Invalidates asynchronous microphone work as soon as a recording is stopped. */
+export class CaptureEpoch {
+  private value = 0;
+  start(): number { return ++this.value; }
+  cancel(): void { this.value++; }
+  isCurrent(value: number): boolean { return value === this.value; }
+}
+
+const WAKE_WINDOW_MS = 12_000;
+
+// Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich. Whisper hört „Hey James“
+// auf Deutsch auch als „Hey Games“ oder „Hey Chames“; diese Formen zählen nur mit Anrede davor.
+const GREETING = "(?:hey|hei|hi|hej|he|ey|hallo|okay|ok|o\\.k\\.)";
+const NAME = "(?:james|jems|jäms|jeims|jaims|jaimes|jaymes|jamez|dschejms|dschäims|tschejms|tschäms)";
+const HEARD = "(?:games|gaims|chames|schems|jamie|jim'?s)";
+const WAKE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:(?:${GREETING}[\\s,!.]+)?${NAME}|${GREETING}[\\s,!.]+${HEARD})(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+
+/** Accept a command after the wake word, or during the short follow-up window. */
+export function interpretWake(text: string, armedUntil: number, now: number, captureStart = now): { command: string; armedUntil: number } {
+  // Whisper setzt gern Anführungszeichen oder Auslassungspunkte um kurze Sätze.
+  const cleaned = text.trim().replace(/^[„"'»«…\s]+|[“"'»«\s]+$/gu, "");
+  const match = WAKE.exec(cleaned);
+  if (match) {
+    const command = cleaned.slice(match.index + match[0].length).trim();
+    return { command, armedUntil: command ? 0 : now + WAKE_WINDOW_MS };
+  }
+  if (captureStart < armedUntil && cleaned) return { command: cleaned, armedUntil: 0 };
+  return { command: "", armedUntil: now < armedUntil ? armedUntil : 0 };
+}
+
+/** Tracks one utterance. Two consecutive speech frames reject short clicks.
+ * A lower release threshold keeps soft syllables attached to the same phrase. */
+export class SpeechActivity {
+  private floor = 0.0035;
+  private frames = 0;
+  private consecutive = 0;
+  private lastSpeech: number | null = null;
+  private firstSpeech: number | null = null;
+  private previousFrame: number | null = null;
+  private meteredMs = 0;
+  private peakRms = 0;
+
+  observe(rms: number, time: number): void {
+    // The UI normally samples every 80–100 ms. A stalled or suspended meter
+    // cannot vouch for what happened during the gap.
+    if (this.previousFrame !== null) this.meteredMs += Math.min(120, time - this.previousFrame);
+    this.previousFrame = time;
+    this.peakRms = Math.max(this.peakRms, rms);
+    this.frames++;
+    const threshold = this.lastSpeech === null
+      ? Math.max(0.009, this.floor * 2.7)
+      : Math.max(0.006, this.floor * 1.8);
+    if (rms >= threshold) {
+      this.consecutive++;
+      if (this.consecutive >= 2 || this.lastSpeech !== null) {
+        this.firstSpeech ??= time;
+        this.lastSpeech = time;
+      }
+    } else {
+      this.consecutive = 0;
+      this.floor += (rms - this.floor) * 0.1;
+    }
+  }
+
+  /** Wie lange vom ersten bis zum letzten gesprochenen Moment (ms); 0 ohne Sprache. */
+  get spokenMs(): number {
+    return this.firstSpeech === null || this.lastSpeech === null ? 0 : this.lastSpeech - this.firstSpeech;
+  }
+
+  get detected(): boolean | null {
+    if (this.lastSpeech !== null) return true;
+    return this.frames >= 3 ? false : null;
+  }
+
+  /** Reject a manual recording only near digital silence (−80 dBFS).
+   * The higher speech-onset threshold is for detecting pauses. */
+  measuredSilence(durationMs: number): boolean {
+    return this.frames >= 3 && this.peakRms < 0.0001 && durationMs - this.meteredMs <= 220;
+  }
+
+  finished(time: number, pauseMs: number): boolean {
+    return this.lastSpeech !== null && time - this.lastSpeech >= pauseMs;
+  }
+}
+
+export type CaptureMode = "off" | "once" | "wake" | "clap";
+export type VoicePhase = "idle" | "opening" | "recording" | "transcribing";
+
+/** Kleingeschrieben, ohne Satzzeichen und Höflichkeitswörter: „Ja, bitte!“ → „ja“. */
+function plainWords(text: string): string[] {
+  return text.toLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .split(/\s+/)
+    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
+}
+
+const YES = new Set(["ja", "jawohl", "jep", "jo", "yes", "okay", "ok", "klar", "genau", "passt", "einverstanden", "erlaubt", "erlaube", "erlauben",
+  "freigeben", "genehmigt", "mach", "machs", "mach's", "machen", "los", "sicher", "natürlich", "richtig", "bestätigt", "bestätige"]);
+const NO = new Set(["nein", "nee", "ne", "nö", "no", "nicht", "niemals", "stopp", "stop", "abbrechen", "abbruch", "ablehnen", "lehne", "halt", "lass", "keinesfalls", "falsch"]);
+
+/**
+ * Eine gesprochene Antwort auf eine Freigabe: true = ja, false = nein, null = keine klare Antwort.
+ * Nur kurze Antworten zählen, damit ein langer Satz mit „ja“ darin nichts freigibt. Ein Nein wiegt schwerer.
+ */
+export function confirmAnswer(text: string): boolean | null {
+  const words = plainWords(text);
+  if (!words.length || words.length > 5) return null;
+  if (words.some(w => NO.has(w)) || words.join(" ").includes("auf keinen fall")) return false;
+  if (words.some(w => YES.has(w)) || words.join(" ") === "in ordnung") return true;
+  return null;
+}
+
+export type AppCommand =
+  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "memory" | "account" | "learn" | "close"
+  | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
+
+/** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */
+const APP_COMMANDS: [AppCommand, string[]][] = [
+  ["stop", ["stopp", "stop", "halt", "sei still", "ruhe", "hör auf", "aufhören", "abbrechen", "psst", "pst", "schweig", "sei ruhig"]],
+  ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
+  ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
+  ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
+  ["models", ["modelle", "modelle öffnen", "öffne modelle", "öffne die modelle", "zeig modelle", "zeig die modelle", "modell laden", "modelle laden"]],
+  ["memory", ["gedächtnis", "gedächtnis öffnen", "öffne gedächtnis", "öffne das gedächtnis", "zeig gedächtnis", "zeig das gedächtnis", "dein gedächtnis"]],
+  ["account", ["konto", "konto öffnen", "öffne konto", "öffne mein konto", "mein konto", "zeig mein konto", "konto und abgleich", "jetzt abgleichen"]],
+  ["learn", ["lernen", "lernbereich", "lernen öffnen", "öffne lernen", "zeig lernen", "ich will lernen", "lass uns lernen", "schwächen üben", "meine schwächen"]],
+  ["money", ["money engine", "money engine öffnen", "öffne money engine", "öffne die money engine", "zeig money engine", "zeig die money engine"]],
+  ["close", ["schließen", "schließ", "zumachen", "alles schließen", "schließ alles", "fenster zu", "einstellungen schließen", "verlauf schließen", "panels schließen", "ansicht schließen"]],
+  ["faster", ["schneller", "sprich schneller", "schneller sprechen", "schneller reden", "red schneller", "rede schneller"]],
+  ["slower", ["langsamer", "sprich langsamer", "langsamer sprechen", "langsamer reden", "red langsamer", "rede langsamer"]],
+  ["speak_on", ["vorlesen an", "vorlesen ein", "lies vor", "lies wieder vor", "antworten vorlesen", "sprich wieder"]],
+  ["speak_off", ["vorlesen aus", "nicht mehr vorlesen", "nicht vorlesen", "nur text", "nur schreiben", "sprich nicht mehr"]],
+  ["repeat", ["nochmal", "noch mal", "wiederhole", "wiederholen", "wiederhol das", "was hast du gesagt", "sag das nochmal", "sag das noch mal", "lies das nochmal", "lies das noch mal"]],
+  ["listen_off", ["hör nicht mehr zu", "nicht mehr zuhören", "zuhören aus", "mikrofon aus", "hey james aus", "geh schlafen", "schlaf"]],
+];
+
+/** Welche App-Aktion meint dieser gesprochene Satz? null = an die KI weitergeben. */
+export function appCommand(text: string): AppCommand | null {
+  const said = plainWords(text).join(" ");
+  if (!said || said.split(" ").length > 6) return null;
+  for (const [command, phrases] of APP_COMMANDS) if (phrases.includes(said)) return command;
+  return null;
+}
+
+/** The state that the orb and the status line show. */
+export function displayState(state: string, voice: VoicePhase, speaking: boolean): string {
+  if (state === "thinking") return "thinking";
+  if (voice === "recording") return "hearing";
+  if (voice === "transcribing") return "transcribing";
+  if (voice === "opening") return "listening";
+  if (speaking) return "speaking";
+  return state;
+}
+
+/**
+ * Two short, loud impulses with a pause between them. Works on the peak level of short
+ * blocks and never stores audio. The thresholds follow the background noise, and an
+ * impulse counts as over once it fell well below its own peak, so room echo is tolerated.
+ * Speech and music stay loud for longer and are ignored.
+ */
+export class DoubleClap {
+  private floor = 0.01;
+  private onset: number | null = null;
+  private onsetPeak = 0;
+  private first: number | null = null;
+  /** After a long sound, wait for quiet before the next impulse can start. */
+  private settling = false;
+
+  sample(peak: number, now: number): boolean {
+    const quiet = Math.max(0.04, this.floor * 2.5);
+    if (this.settling) {
+      if (peak < quiet) this.settling = false;
+      return false;
+    }
+    if (this.onset === null) {
+      if (peak >= Math.max(0.12, this.floor * 6)) {
+        this.onset = now;
+        this.onsetPeak = peak;
+        return false;
+      }
+      this.floor += (peak - this.floor) * (peak < this.floor ? 0.2 : 0.02);
+      return false;
+    }
+    this.onsetPeak = Math.max(this.onsetPeak, peak);
+    // Still loud: a clap fades within a fraction of a second.
+    if (peak > Math.max(quiet, this.onsetPeak * 0.25)) {
+      if (now - this.onset > 200) {
+        this.onset = null;
+        this.first = null;
+        this.settling = true;
+      }
+      return false;
+    }
+    const start = this.onset;
+    this.onset = null;
+    if (now - start > 200) { this.first = null; return false; }
+    const gap = this.first === null ? Infinity : start - this.first;
+    if (gap < 150) return false;
+    if (gap <= 800) { this.first = null; return true; }
+    this.first = start;
+    return false;
+  }
+}

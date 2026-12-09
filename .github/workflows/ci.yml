@@ -1,0 +1,60 @@
+name: CI
+
+# Baut und testet Jarvis in der GitHub-Cloud (kein Smart App Control dort).
+# So wird jeder Push geprueft, auch wenn lokal Smart App Control den Build blockiert.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Ein neuer Push auf denselben Zweig bricht den noch laufenden Durchlauf ab.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust-Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Frontend-Abhaengigkeiten
+        run: npm ci
+
+      - name: Frontend testen
+        run: npm run test
+
+      - name: Stimmserver testen
+        run: python -B -m unittest discover -s voice-server
+
+      - name: Frontend bauen (TypeScript + Vite)
+        run: npm run build
+
+      - name: cargo fmt
+        working-directory: src-tauri
+        run: cargo fmt -- --check
+
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: cargo build
+        working-directory: src-tauri
+        run: cargo build

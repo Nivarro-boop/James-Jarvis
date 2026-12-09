@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-preview-send-route"
+description = "Enables the preview_send_route command without any pre-configured scope."
+commands.allow = ["preview_send_route"]
+
+[[permission]]
+identifier = "deny-preview-send-route"
+description = "Denies the preview_send_route command without any pre-configured scope."
+commands.deny = ["preview_send_route"]

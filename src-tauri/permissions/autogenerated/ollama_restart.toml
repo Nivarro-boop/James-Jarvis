@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ollama-restart"
+description = "Enables the ollama_restart command without any pre-configured scope."
+commands.allow = ["ollama_restart"]
+
+[[permission]]
+identifier = "deny-ollama-restart"
+description = "Denies the ollama_restart command without any pre-configured scope."
+commands.deny = ["ollama_restart"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-manage-earning-research"
+description = "Enables the manage_earning_research command without any pre-configured scope."
+commands.allow = ["manage_earning_research"]
+
+[[permission]]
+identifier = "deny-manage-earning-research"
+description = "Denies the manage_earning_research command without any pre-configured scope."
+commands.deny = ["manage_earning_research"]

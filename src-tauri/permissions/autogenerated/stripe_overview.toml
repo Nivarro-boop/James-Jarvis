@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stripe-overview"
+description = "Enables the stripe_overview command without any pre-configured scope."
+commands.allow = ["stripe_overview"]
+
+[[permission]]
+identifier = "deny-stripe-overview"
+description = "Denies the stripe_overview command without any pre-configured scope."
+commands.deny = ["stripe_overview"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-server-status"
+description = "Enables the voice_server_status command without any pre-configured scope."
+commands.allow = ["voice_server_status"]
+
+[[permission]]
+identifier = "deny-voice-server-status"
+description = "Denies the voice_server_status command without any pre-configured scope."
+commands.deny = ["voice_server_status"]

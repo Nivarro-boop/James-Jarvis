@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-models-search"
+description = "Enables the models_search command without any pre-configured scope."
+commands.allow = ["models_search"]
+
+[[permission]]
+identifier = "deny-models-search"
+description = "Denies the models_search command without any pre-configured scope."
+commands.deny = ["models_search"]

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="de" class="booting">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>James</title>
+    <style>
+      /* Startbild: steht sofort da, noch bevor die App geladen ist (kein weißer Blitz). */
+      html, body { margin: 0; height: 100%; background: #111113; }
+      #splash {
+        position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; overflow: hidden;
+        background: radial-gradient(60% 60% at 50% 45%, #1a1c2e 0%, #111113 70%);
+        color: #ededf0; font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+        border-radius: inherit; pointer-events: none;
+      }
+      .splash-core { position: relative; display: grid; justify-items: center; gap: 22px; }
+      .splash-mark { position: relative; width: 112px; height: 112px; }
+      .splash-mark svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .splash-ring { fill: none; stroke: url(#splash-grad); stroke-width: 3; stroke-linecap: round;
+        stroke-dasharray: 277; stroke-dashoffset: 277; transform-origin: 60px 60px; transform: rotate(-90deg);
+        animation: splash-draw 900ms cubic-bezier(.65,0,.35,1) forwards, splash-spin 2.4s linear 900ms infinite; }
+      .splash-ring.slow { stroke: #ffffff14; stroke-dasharray: none; stroke-dashoffset: 0; animation: none; }
+      .splash-dot { position: absolute; inset: 34px; border-radius: 50%;
+        background: radial-gradient(circle at 35% 30%, #c9ceff, #5b6cff 55%, #2a2f7a);
+        box-shadow: 0 0 40px #5b6cff99, 0 0 90px #5ed3c455; transform: scale(0);
+        animation: splash-pop 520ms cubic-bezier(.34,1.56,.64,1) 260ms forwards, splash-breathe 1.8s ease-in-out 800ms infinite; }
+      .splash-word { font-size: 30px; font-weight: 650; letter-spacing: .5em; margin-right: -.5em; opacity: 0;
+        transform: translateY(8px); animation: splash-rise 600ms cubic-bezier(.2,.8,.2,1) 420ms forwards; }
+      .splash-bar { width: 140px; height: 3px; border-radius: 3px; background: #ffffff12; overflow: hidden; opacity: 0;
+        animation: splash-rise 400ms ease 700ms forwards; }
+      .splash-bar span { display: block; width: 40%; height: 100%; border-radius: inherit;
+        background: linear-gradient(90deg, #5b6cff, #5ed3c4); animation: splash-load 1.1s ease-in-out infinite; }
+      /* Abgang: Eine Farbwelle füllt das Fenster, dann gibt sie die App frei. */
+      #splash::after { content: ""; position: absolute; inset: 0;
+        background: linear-gradient(135deg, #5b6cff, #5ed3c4); clip-path: circle(0 at 50% 45%); }
+      #splash.out::after { animation: splash-wave 520ms cubic-bezier(.7,0,.3,1) forwards; }
+      #splash.out { animation: splash-fade 380ms ease 480ms forwards; }
+      #splash.out .splash-core { animation: splash-zoom 520ms cubic-bezier(.7,0,.3,1) forwards; }
+      @keyframes splash-draw { to { stroke-dashoffset: 70; } }
+      @keyframes splash-spin { to { transform: rotate(270deg); } }
+      @keyframes splash-pop { to { transform: scale(1); } }
+      @keyframes splash-breathe { 50% { box-shadow: 0 0 56px #5b6cffcc, 0 0 120px #5ed3c477; } }
+      @keyframes splash-rise { to { opacity: 1; transform: none; } }
+      @keyframes splash-load { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+      @keyframes splash-wave { to { clip-path: circle(150% at 50% 45%); } }
+      @keyframes splash-fade { to { opacity: 0; visibility: hidden; } }
+      @keyframes splash-zoom { to { transform: scale(1.25); opacity: 0; } }
+      @media (prefers-reduced-motion: reduce) {
+        #splash *, #splash::after { animation: none !important; }
+        .splash-dot, .splash-word, .splash-bar { transform: none; opacity: 1; }
+        .splash-ring { stroke-dashoffset: 70; }
+        #splash.out { animation: splash-fade 200ms ease forwards; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="splash" aria-hidden="true">
+      <div class="splash-core">
+        <div class="splash-mark">
+          <svg viewBox="0 0 120 120">
+            <defs><linearGradient id="splash-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b6cff" /><stop offset="1" stop-color="#5ed3c4" /></linearGradient></defs>
+            <circle class="splash-ring slow" cx="60" cy="60" r="44" />
+            <circle class="splash-ring" cx="60" cy="60" r="44" />
+          </svg>
+          <div class="splash-dot"></div>
+        </div>
+        <div class="splash-word">JAMES</div>
+        <div class="splash-bar"><span></span></div>
+      </div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

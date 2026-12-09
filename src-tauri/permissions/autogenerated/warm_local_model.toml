@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-warm-local-model"
+description = "Enables the warm_local_model command without any pre-configured scope."
+commands.allow = ["warm_local_model"]
+
+[[permission]]
+identifier = "deny-warm-local-model"
+description = "Denies the warm_local_model command without any pre-configured scope."
+commands.deny = ["warm_local_model"]

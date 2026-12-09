@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cloud-reset"
+description = "Enables the cloud_reset command without any pre-configured scope."
+commands.allow = ["cloud_reset"]
+
+[[permission]]
+identifier = "deny-cloud-reset"
+description = "Denies the cloud_reset command without any pre-configured scope."
+commands.deny = ["cloud_reset"]
