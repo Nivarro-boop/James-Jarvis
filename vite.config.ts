@@ -30,4 +30,6 @@ export default defineConfig({
   },
   preview: { port: 1421, strictPort: true, host: "127.0.0.1", headers: isolation },
   build: { target: "es2022", outDir: "dist" },
+  // Der Sprach-Worker lädt Modelle und Rechenbibliotheken nachträglich; das geht nur als ES-Modul.
+  worker: { format: "es" },
 });

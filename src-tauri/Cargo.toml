@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "1.1.0"
+version = "1.1.1"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
 
@@ -43,7 +43,9 @@ zip = { version = "4", default-features = false, features = ["deflate-flate2-zli
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 quick-xml = "0.42"
 # Eingebaute KI-Engine: GGUF-Modelle direkt in James, ohne Ollama.
-llama-cpp-2 = "0.1.161"
+# dynamic-backends: llama.cpp rechnet mit dem schnellsten Befehlssatz des Prozessors (SSE bis AVX-512),
+# erkannt beim Start. Die Bausteine liegen als DLLs neben James.exe (siehe build.rs).
+llama-cpp-2 = { version = "0.1.161", features = ["dynamic-backends"] }
 # Für das Komprimieren von Modellen (llama_model_quantize); dieselbe Fassung wie llama-cpp-2.
 llama-cpp-sys-2 = "0.1.161"
 minijinja = { version = "2", features = ["json", "loop_controls"] }

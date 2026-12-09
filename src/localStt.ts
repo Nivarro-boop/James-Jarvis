@@ -1,4 +1,4 @@
-// Lokale Spracherkennung (Whisper) im App-Fenster. Die Aufnahme verlässt den PC nicht;
+// Lokale Spracherkennung (Whisper). Rechnet im Sprach-Worker (voiceHost.ts). Die Aufnahme verlässt den PC nicht;
 // nur das Modell wird einmal von Hugging Face geladen und danach aus dem Cache genommen.
 // Mit Grafikkarte (WebGPU) läuft das genauere Modell, sonst das kleinere auf der CPU.
 
@@ -78,21 +78,6 @@ export function loadLocalStt(onProgress?: (part: number) => void): Promise<Trans
   return loading;
 }
 
-/** Aufnahme als 16-kHz-Mono, wie Whisper sie erwartet. */
-async function decode(blob: Blob): Promise<Float32Array> {
-  const context = new AudioContext({ sampleRate: 16000 });
-  try {
-    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-    if (buffer.numberOfChannels === 1) return buffer.getChannelData(0);
-    const mono = new Float32Array(buffer.length);
-    for (let c = 0; c < buffer.numberOfChannels; c++) {
-      const channel = buffer.getChannelData(c);
-      for (let i = 0; i < mono.length; i++) mono[i] += channel[i] / buffer.numberOfChannels;
-    }
-    return mono;
-  } finally { void context.close(); }
-}
-
 /** Whisper erfindet bei Stille gern Abspanntexte; solche Ergebnisse gelten als leer. */
 export function cleanTranscript(text: string): string {
   const trimmed = text.replace(/\s+/g, " ").trim();
@@ -102,13 +87,14 @@ export function cleanTranscript(text: string): string {
   return trimmed;
 }
 
-export async function transcribeLocally(blob: Blob): Promise<string> {
+/** Erkennt 16-kHz-Mono-Audio. Läuft im Sprach-Worker (voiceWorker.ts), nicht im Fenster. */
+export async function recognize(audio: Float32Array): Promise<string> {
   sttBusy++;
   try {
-    const [run, audio] = await Promise.all([loadLocalStt(), decode(blob)]);
+    const run = await loadLocalStt();
     // The recorder allows 45 seconds. Whisper processes 30-second windows.
     const result = await run(audio, { language: "german", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 });
-    return cleanTranscript((Array.isArray(result) ? result[0]?.text : result.text) ?? "");
+    return (Array.isArray(result) ? result[0]?.text : result.text) ?? "";
   } finally {
     sttBusy--;
     sttIdle();

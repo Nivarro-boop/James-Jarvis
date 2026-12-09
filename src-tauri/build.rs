@@ -1,5 +1,65 @@
+/// Legt die DLLs der KI-Engine (llama.dll, ggml*.dll und je Befehlssatz eine ggml-cpu-*.dll) nach
+/// `engine-libs/` für das Installationsprogramm und neben die gebaute James.exe für `tauri dev` und Tests.
+fn bundle_engine_libs() {
+    use std::path::{Path, PathBuf};
+    println!("cargo:rerun-if-env-changed=DEP_LLAMA_BACKENDS_DIR");
+    let backends = PathBuf::from(
+        std::env::var_os("DEP_LLAMA_BACKENDS_DIR")
+            .expect("llama-cpp-sys-2 ohne dynamic-backends gebaut"),
+    );
+    let shared = backends.parent().unwrap().join("bin");
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let bundle = manifest.join("engine-libs");
+    // OUT_DIR ist target/<profil>/build/<paket>/out; drei Ebenen höher liegt James.exe.
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let beside_exe = out.ancestors().nth(3).unwrap().to_path_buf();
+    std::fs::create_dir_all(&bundle).expect("engine-libs anlegen");
+    let dlls = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| {
+                        path.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let found: Vec<PathBuf> = dlls(&backends).into_iter().chain(dlls(&shared)).collect();
+    assert!(
+        found.iter().any(|path| path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ggml-cpu"))),
+        "Keine ggml-cpu-*.dll in {}",
+        backends.display()
+    );
+    for source in found {
+        println!("cargo:rerun-if-changed={}", source.display());
+        let name = source.file_name().unwrap();
+        for target in [bundle.join(name), beside_exe.join(name)] {
+            let same = std::fs::metadata(&target)
+                .ok()
+                .zip(std::fs::metadata(&source).ok())
+                .is_some_and(|(a, b)| a.len() == b.len() && a.modified().ok() >= b.modified().ok());
+            if !same {
+                std::fs::copy(&source, &target).unwrap_or_else(|error| {
+                    panic!(
+                        "{} nach {} kopieren: {error}",
+                        source.display(),
+                        target.display()
+                    )
+                });
+            }
+        }
+    }
+}
+
 fn main() {
     use std::io::Write;
+    bundle_engine_libs();
     let planner = "products/Umzugskisten-Planer.html";
     println!("cargo:rerun-if-changed={planner}");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

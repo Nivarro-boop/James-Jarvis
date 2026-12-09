@@ -2,11 +2,12 @@
 
 import { create } from "zustand";
 import { getBackend, type CloudStatus } from "./backend";
-import { canListen, setVoiceGpu } from "./localStt";
+import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { localVoiceDownload, localVoiceStored, localVoiceSynthesize, localVoiceWarmUp, nativeRate } from "./localTts";
+import { localVoiceStored, nativeRate } from "./localTts";
+import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceGpu } from "./voiceHost";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
 import type { SendAttachment } from "./attachmentLogic";
