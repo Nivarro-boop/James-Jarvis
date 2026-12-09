@@ -3,6 +3,7 @@ dist/
 public/voice/
 public/whisper/
 src-tauri/target/
+src-tauri/engine-libs/
 src-tauri/google-client.local.json
 src-tauri/supabase.local.json
 src-tauri/gen/schemas/

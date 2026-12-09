@@ -150,10 +150,34 @@ fn threads() -> i32 {
     (logical / 2).clamp(1, 16) as i32
 }
 
+/// Liegt neben `dir` ein Rechenbaustein von llama.cpp (`ggml-cpu-*.dll`)?
+fn has_cpu_backend(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("ggml-cpu") && name.ends_with(".dll")
+        })
+    })
+}
+
+/// Lädt die Rechenbausteine von llama.cpp: je Befehlssatz (SSE bis AVX-512) eine DLL neben James.exe,
+/// in der Entwicklung aus dem Build-Ordner. ggml nimmt den schnellsten, den der Prozessor beherrscht.
+fn load_backends() {
+    let beside_exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .filter(|dir| dir.to_str().is_some() && has_cpu_backend(dir));
+    match beside_exe {
+        Some(dir) => llama_cpp_2::llama_backend::load_backends_from_path(&dir),
+        None => llama_cpp_2::llama_backend::load_backends(),
+    }
+}
+
 fn backend() -> Result<&'static LlamaBackend, String> {
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
+            load_backends();
             let mut backend = LlamaBackend::init().map_err(|e| e.to_string())?;
             backend.void_logs();
             Ok(backend)
@@ -730,6 +754,19 @@ impl<'m> Session<'m> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_uses_the_fastest_cpu_instructions() {
+        backend().unwrap();
+        // SAFETY: llama.cpp liefert eine statische, nullterminierte Zeichenkette.
+        let info = unsafe { std::ffi::CStr::from_ptr(llama_cpp_sys_2::llama_print_system_info()) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(info.contains("CPU"), "kein Rechenbaustein geladen: {info}");
+        if std::arch::is_x86_feature_detected!("avx2") {
+            assert!(info.contains("AVX2 = 1"), "AVX2 nicht genutzt: {info}");
+        }
+    }
 
     #[test]
     fn models_that_do_not_fit_into_memory_are_refused() {

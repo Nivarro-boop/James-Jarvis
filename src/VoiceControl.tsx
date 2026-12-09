@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { LOCAL_TRANSCRIPTION, canListen, transcribeLocally } from "./localStt";
+import { LOCAL_TRANSCRIPTION, canListen } from "./localStt";
+import { transcribeLocally } from "./voiceHost";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";

@@ -3364,8 +3364,23 @@ fn agent_system_prompt(settings: &Settings) -> String {
     )
 }
 
+/// Eigene Seiten von James: die fertige App (`tauri.localhost`) und der Entwicklungsserver.
+fn own_page(host: Option<&str>) -> bool {
+    matches!(host, Some("tauri.localhost" | "localhost" | "127.0.0.1"))
+}
+
 pub fn run() {
     tauri::Builder::default()
+        // Das Mikrofon für James' eigene Seite ohne Rückfrage von WebView2 erlauben. Ob James zuhört,
+        // regeln die Einstellungen; Windows' Datenschutz für das Mikrofon gilt weiterhin.
+        .on_permission_request(|webview, kind| {
+            use tauri::webview::{PermissionKind, PermissionResponse};
+            let own = webview.url().is_ok_and(|url| own_page(url.host_str()));
+            match kind {
+                PermissionKind::Microphone if own => PermissionResponse::Allow,
+                _ => PermissionResponse::Default,
+            }
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -3606,5 +3621,19 @@ mod active_chat_tests {
         assert!(next.cancel.load(Ordering::SeqCst));
         drop(next);
         assert!(!busy.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::own_page;
+
+    #[test]
+    fn microphone_is_allowed_only_for_james_pages() {
+        assert!(own_page(Some("tauri.localhost")));
+        assert!(own_page(Some("127.0.0.1")));
+        assert!(!own_page(Some("example.com")));
+        assert!(!own_page(Some("tauri.localhost.example.com")));
+        assert!(!own_page(None));
     }
 }
