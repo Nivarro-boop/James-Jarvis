@@ -39,6 +39,12 @@ fn clear_token_cache() {
     *TOKEN_CACHE.lock().unwrap() = None;
 }
 
+/// Hilfe, wenn Google „Zugriff blockiert: Die Überprüfung von James durch Google wurde nicht abgeschlossen“
+/// (Fehler 403: access_denied) zeigt. Dann leitet Google nicht zu James zurück, und James wartet bis zum Zeitlimit.
+const BLOCKED_HINT: &str = "Zeigte Google „Zugriff blockiert“ (Fehler 403: access_denied)? Die Google-App von James ist noch im \
+    Testmodus. Der Entwickler muss dein Google-Konto in der Google Cloud Console unter Google Auth Platform → Zielgruppe → \
+    Testnutzer eintragen oder die App dort veröffentlichen. Danach erneut verbinden.";
+
 fn random() -> String {
     let mut data = [0u8; 32];
     OsRng.fill_bytes(&mut data);
@@ -69,8 +75,13 @@ pub async fn connect(
         .append_pair("access_type", "offline").append_pair("prompt", "consent")
         .append_pair("state", &state).append_pair("code_challenge", &challenge).append_pair("code_challenge_method", "S256");
     open::that(auth.as_str())?;
-    let params = crate::oauth::wait_for_callback(listener, "/oauth/google", &state).await?;
+    let params = crate::oauth::wait_for_callback(listener, "/oauth/google", &state)
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}. {BLOCKED_HINT}"))?;
     if let Some(error) = params.get("error") {
+        if error == "access_denied" {
+            bail!("Google hat den Zugriff verweigert. {BLOCKED_HINT}");
+        }
         bail!("Google-Anmeldung abgebrochen: {error}");
     }
     let code = params

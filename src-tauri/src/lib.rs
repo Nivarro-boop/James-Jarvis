@@ -365,6 +365,7 @@ impl AppServices {
                             connectors: false,
                             shell: false,
                             quick: false,
+                            auto: false,
                         },
                         provider_name: provider_name.clone(),
                         secrets: secrets.clone(),
@@ -905,6 +906,20 @@ impl Confirmer for UiConfirmer {
         if self.cancel.load(Ordering::SeqCst) {
             return false;
         }
+        // Selbstständig-Modus, auch wenn er erst während dieser Antwort eingeschaltet wurde
+        // („Nicht mehr fragen“). `voice` = keine folgenreiche Aktion und keine verbundene App.
+        if voice
+            && self
+                .app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .unwrap()
+                .tool_permissions
+                .auto
+        {
+            return true;
+        }
         self.pending
             .ask_with(
                 title,
@@ -1340,7 +1355,9 @@ fn save_settings(
     if current.lmstudio_port != settings.lmstudio_port
         || current.provider != settings.provider
         || current.models != settings.models
-        || current.tool_permissions != settings.tool_permissions
+        || !current
+            .tool_permissions
+            .same_access(&settings.tool_permissions)
     {
         state.history.lock().unwrap().clear();
         *state.conversation.lock().unwrap() = None;
@@ -3347,6 +3364,8 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Führe Aktionen nur aus, wenn der Nutzer sie verlangt; frage bei fehlenden Angaben nach. Wenn der Status einer Aktion unklar ist, weise darauf hin und wiederhole sie nicht automatisch. \
          Zum Recherchieren nutze web_search und read_webpage: Sie laufen im Hintergrund, ohne den Browser zu öffnen. \
          open_web_search und open_link nur, wenn der Nutzer die Seite selbst sehen will. \
+         Will der Nutzer einen Flug oder ein Flugticket, öffne mit search_flights direkt die ausgefüllte Suche (ohne genannte Website Google Flights), nie eine allgemeine Websuche. \
+         Nennt der Nutzer eine Website (Amazon, Booking, YouTube …), geh mit search_on_site direkt dorthin. Bezahlen und Zahlungsdaten eingeben erledigt immer der Nutzer selbst. \
          Am PC hilfst du direkt: Dateien mit list_folder, read_text_file und write_text_file (Pfade aus find_files oder list_folder), \
          Fenster mit list_windows und window_action, set_volume, set_brightness und power_action. Fragt der Nutzer nach etwas auf seinem \
          Bildschirm („Was steht da?“, „Was ist das für ein Fehler?“), nutze look_at_screen. Was kein eigenes Werkzeug kann, erledigt \

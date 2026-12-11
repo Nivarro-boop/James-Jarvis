@@ -29,8 +29,16 @@ export function interpretWake(text: string, armedUntil: number, now: number, cap
   return { command: "", armedUntil: now < armedUntil ? armedUntil : 0 };
 }
 
+/** So schnell klingt der gemerkte Sprechpegel ab: nach dieser Zeit ist er halb so hoch. */
+const VOICE_LEVEL_HALF_LIFE_MS = 4000;
+/** Ein Rahmen zählt nach Sprechbeginn nur als Sprache, wenn er mindestens diesen Anteil des Sprechpegels erreicht. */
+const VOICE_LEVEL_SHARE = 0.3;
+
 /** Tracks one utterance. Two consecutive speech frames reject short clicks.
- * A lower release threshold keeps soft syllables attached to the same phrase. */
+ * A lower release threshold keeps soft syllables attached to the same phrase.
+ * After speech started, a frame must also reach part of the recent speech level: otherwise
+ * steady background noise (fan, automatic gain of laptop microphones) never counts as a pause
+ * and the recording would only end at its hard time limit. */
 export class SpeechActivity {
   private floor = 0.0035;
   private frames = 0;
@@ -40,22 +48,27 @@ export class SpeechActivity {
   private previousFrame: number | null = null;
   private meteredMs = 0;
   private peakRms = 0;
+  /** Recent speech level: follows loud frames at once, decays slowly in between. */
+  private voiceLevel = 0;
 
   observe(rms: number, time: number): void {
     // The UI normally samples every 80–100 ms. A stalled or suspended meter
     // cannot vouch for what happened during the gap.
-    if (this.previousFrame !== null) this.meteredMs += Math.min(120, time - this.previousFrame);
+    const gap = this.previousFrame === null ? 0 : Math.max(0, time - this.previousFrame);
+    if (this.previousFrame !== null) this.meteredMs += Math.min(120, gap);
     this.previousFrame = time;
     this.peakRms = Math.max(this.peakRms, rms);
     this.frames++;
+    this.voiceLevel *= Math.pow(0.5, gap / VOICE_LEVEL_HALF_LIFE_MS);
     const threshold = this.lastSpeech === null
       ? Math.max(0.009, this.floor * 2.7)
-      : Math.max(0.006, this.floor * 1.8);
+      : Math.max(0.006, this.floor * 1.8, this.voiceLevel * VOICE_LEVEL_SHARE);
     if (rms >= threshold) {
       this.consecutive++;
       if (this.consecutive >= 2 || this.lastSpeech !== null) {
         this.firstSpeech ??= time;
         this.lastSpeech = time;
+        this.voiceLevel = Math.max(this.voiceLevel, rms);
       }
     } else {
       this.consecutive = 0;

@@ -30,6 +30,9 @@ pub struct ToolPermissions {
     pub shell: bool,
     /// Ungefährliche Aktionen ([`QUICK_TOOLS`]) laufen ohne Freigabe.
     pub quick: bool,
+    /// Selbstständig: Alle Aktionen laufen ohne Freigabe, außer folgenreichen ([`CLICK_ONLY_TOOLS`])
+    /// und Werkzeugen verbundener Apps. Standardmäßig aus.
+    pub auto: bool,
 }
 
 impl Default for ToolPermissions {
@@ -46,6 +49,7 @@ impl Default for ToolPermissions {
             connectors: true,
             shell: false,
             quick: true,
+            auto: false,
         }
     }
 }
@@ -61,6 +65,8 @@ pub const QUICK_TOOLS: &[&str] = &[
     "open_file",
     "open_link",
     "open_web_search",
+    "search_flights",
+    "search_on_site",
     "lock_pc",
     "create_folder",
     "clipboard_write",
@@ -101,7 +107,19 @@ pub fn voice_confirmable(tool: &str) -> bool {
 impl ToolPermissions {
     /// Läuft dieses Werkzeug ohne Freigabe, obwohl es eigentlich eine braucht?
     pub fn skips_confirmation(&self, tool: &str) -> bool {
+        if self.auto && !tool.starts_with("mcp_") && !CLICK_ONLY_TOOLS.contains(&tool) {
+            return true;
+        }
         self.quick && QUICK_TOOLS.contains(&tool)
+    }
+
+    /// Gleiche Werkzeuge und Daten für den KI-Anbieter? Der Selbstständig-Modus ändert nur Rückfragen,
+    /// darum beginnt mit ihm kein neues Gespräch.
+    pub fn same_access(&self, other: &Self) -> bool {
+        Self {
+            auto: other.auto,
+            ..self.clone()
+        } == *other
     }
 
     pub fn allows(&self, tool: &str) -> bool {
@@ -114,7 +132,7 @@ impl ToolPermissions {
             "list_connectors" | "add_connector" | "remove_connector" => self.connectors,
             "currency_convert" | "news_headlines" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
-            | "web_search" | "read_webpage" => self.web,
+            | "web_search" | "read_webpage" | "search_flights" | "search_on_site" => self.web,
             "system_info" | "open_app" | "clipboard_read" | "clipboard_write" | "find_files"
             | "read_text_file" | "open_file" | "lock_pc" | "list_folder" | "write_text_file"
             | "create_folder" | "move_file" | "delete_file" | "list_windows" | "window_action"
@@ -327,6 +345,36 @@ mod tests {
         // Ältere Einstellungen ohne das Feld: ungefährliche Aktionen laufen sofort.
         let old: ToolPermissions = serde_json::from_value(json!({ "web": true })).unwrap();
         assert!(old.quick);
+        assert!(!old.auto);
+    }
+
+    #[test]
+    fn auto_mode_skips_questions_except_for_risky_tools_and_connected_apps() {
+        let auto = ToolPermissions {
+            auto: true,
+            quick: false,
+            ..ToolPermissions::default()
+        };
+        for tool in [
+            "read_webpage",
+            "open_link",
+            "search_flights",
+            "window_action",
+            "set_volume",
+        ] {
+            assert!(auto.skips_confirmation(tool), "{tool}");
+        }
+        for tool in CLICK_ONLY_TOOLS {
+            assert!(!auto.skips_confirmation(tool), "{tool}");
+        }
+        assert!(!auto.skips_confirmation("mcp_github_create_issue"));
+        assert!(!ToolPermissions::default().skips_confirmation("read_webpage"));
+        // Nur Rückfragen ändern sich: kein neues Gespräch.
+        assert!(auto.same_access(&ToolPermissions {
+            auto: false,
+            ..auto.clone()
+        }));
+        assert!(!auto.same_access(&ToolPermissions::default()));
     }
 
     #[test]

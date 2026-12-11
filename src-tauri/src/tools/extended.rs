@@ -463,6 +463,108 @@ impl Tool for OpenWebSearch {
     }
 }
 
+/// Adresse, die direkt zum ersten Suchtreffer weiterleitet (DuckDuckGo „!ducky“): So landet der Nutzer
+/// gleich auf der Website statt auf einer Ergebnisliste.
+pub fn first_result_url(query: &str) -> String {
+    format!(
+        "https://duckduckgo.com/?q={}",
+        urlencoding::encode(&format!("!ducky {query}"))
+    )
+}
+
+/// Suchadressen bekannter Websites; `{q}` ist der Suchbegriff. Schlüssel kleingeschrieben.
+const SITE_SEARCHES: &[(&str, &str)] = &[
+    ("amazon", "https://www.amazon.de/s?k={q}"),
+    (
+        "youtube",
+        "https://www.youtube.com/results?search_query={q}",
+    ),
+    (
+        "wikipedia",
+        "https://de.wikipedia.org/w/index.php?search={q}",
+    ),
+    (
+        "booking",
+        "https://www.booking.com/searchresults.de.html?ss={q}",
+    ),
+    ("airbnb", "https://www.airbnb.de/s/{q}/homes"),
+    ("ebay", "https://www.ebay.de/sch/i.html?_nkw={q}"),
+    (
+        "willhaben",
+        "https://www.willhaben.at/iad/kaufen-und-verkaufen/marktplatz?keyword={q}",
+    ),
+    ("geizhals", "https://geizhals.at/?fs={q}"),
+    (
+        "idealo",
+        "https://www.idealo.de/preisvergleich/MainSearchProductCategory.html?q={q}",
+    ),
+    ("google maps", "https://www.google.com/maps/search/{q}"),
+    ("maps", "https://www.google.com/maps/search/{q}"),
+    ("spotify", "https://open.spotify.com/search/{q}"),
+    ("netflix", "https://www.netflix.com/search?q={q}"),
+    ("github", "https://github.com/search?q={q}"),
+    ("reddit", "https://www.reddit.com/search/?q={q}"),
+    ("zalando", "https://www.zalando.at/katalog/?q={q}"),
+    ("ikea", "https://www.ikea.com/at/de/search/?q={q}"),
+    ("tripadvisor", "https://www.tripadvisor.de/Search?q={q}"),
+    (
+        "google flights",
+        "https://www.google.com/travel/flights?q={q}&hl=de&curr=EUR",
+    ),
+    ("google", "https://www.google.com/search?q={q}"),
+];
+
+/// Suchadresse für `site`: eine bekannte Website, sonst direkt der erste Treffer für „Website Begriff“.
+pub fn site_search_url(site: &str, query: &str) -> (String, bool) {
+    let key = site.trim().to_lowercase();
+    let known = SITE_SEARCHES
+        .iter()
+        .find(|(name, _)| key == *name || key.trim_start_matches("www.").starts_with(name));
+    match known {
+        Some((_, template)) => (template.replace("{q}", &urlencoding::encode(query)), true),
+        None => (first_result_url(&format!("{site} {query}")), false),
+    }
+}
+
+pub struct SearchOnSite;
+#[async_trait]
+impl Tool for SearchOnSite {
+    fn name(&self) -> &'static str {
+        "search_on_site"
+    }
+    fn description(&self) -> &'static str {
+        "Geht direkt auf eine genannte Website (z. B. Amazon, YouTube, Booking, willhaben, Google Maps) und sucht dort \
+         im Browser, statt einer allgemeinen Websuche. Für Flüge search_flights nutzen."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type":"object","properties":{
+            "site":{"type":"string","description":"Name oder Adresse der Website"},
+            "query":{"type":"string","description":"Wonach auf der Website gesucht wird"}
+        },"required":["site","query"]})
+    }
+    fn risk(&self) -> Risk {
+        Risk::Confirm
+    }
+    fn label(&self, args: &Value) -> String {
+        format!(
+            "Auf {} suchen: {}",
+            args["site"].as_str().unwrap_or(""),
+            args["query"].as_str().unwrap_or("")
+        )
+    }
+    async fn run(&self, args: Value, _: &ToolCtx) -> anyhow::Result<Outcome> {
+        let site = required(&args, "site")?;
+        let query = required(&args, "query")?;
+        let (url, known) = site_search_url(site, query);
+        open::that(&url)?;
+        Ok(Outcome::text(if known {
+            format!("Suche nach „{query}“ auf {site} im Browser geöffnet. Die Ergebnisse sieht der Nutzer dort.")
+        } else {
+            format!("Website {site} direkt im Browser geöffnet (passende Seite zu „{query}“). Der Nutzer macht dort weiter.")
+        }))
+    }
+}
+
 pub struct MediaControl;
 #[async_trait]
 impl Tool for MediaControl {
@@ -593,6 +695,25 @@ impl Tool for ReadWikipedia {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_websites_open_their_own_search() {
+        let (url, known) = site_search_url("Amazon", "USB-C Kabel");
+        assert!(known);
+        assert_eq!(url, "https://www.amazon.de/s?k=USB-C%20Kabel");
+        let (url, known) = site_search_url("www.willhaben.at", "Fahrrad");
+        assert!(
+            known && url.contains("willhaben.at") && url.ends_with("keyword=Fahrrad"),
+            "{url}"
+        );
+        // Unbekannte Website: direkt zum ersten Treffer, keine Ergebnisliste.
+        let (url, known) = site_search_url("Ryanair", "Flüge Wien");
+        assert!(!known);
+        assert_eq!(
+            url,
+            "https://duckduckgo.com/?q=%21ducky%20Ryanair%20Fl%C3%BCge%20Wien"
+        );
+    }
 
     #[test]
     fn snippets_lose_markup_and_keep_text() {

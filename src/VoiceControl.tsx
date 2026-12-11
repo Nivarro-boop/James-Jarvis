@@ -10,6 +10,8 @@ import { CaptureEpoch, DoubleClap, SpeechActivity, appCommand, confirmAnswer, in
 const FOLLOW_UP_MS = 8000;
 /** Während James antwortet, zählen nur kurze Befehle wie „Stopp“; längere Aufnahmen sind meist sein eigenes Echo. */
 const COMMAND_MAX_MS = 2500;
+/** Längste Aufnahme. Auch bei Dauerrauschen endet sie spätestens hier und wird erkannt. */
+const MAX_RECORDING_MS = 30_000;
 
 function encode(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -323,7 +325,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         timer.current = setTimeout(() => {
           // A command may extend past the listening window. Finish at the
           // next speech pause, with a hard limit for continuous background noise.
-          if (speech.detected) timer.current = setTimeout(stopRecording, 45000 - firstWindow);
+          if (speech.detected) timer.current = setTimeout(stopRecording, MAX_RECORDING_MS - firstWindow);
           else stopRecording();
         }, firstWindow);
       };

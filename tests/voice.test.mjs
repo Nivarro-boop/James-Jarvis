@@ -69,6 +69,25 @@ test("quiet speech and a resumed phrase honor the chosen pause length", () => {
   assert.equal(capture.finished(3800, 2000), true);
 });
 
+test("steady background noise after speech still ends the recording at the pause", () => {
+  const capture = new SpeechActivity();
+  let t = 0;
+  for (let i = 0; i < 6; i++) capture.observe(0.002, t += 90);
+  // Spoken command, then a laptop fan or automatic gain lifts the floor above the old release threshold.
+  for (let i = 0; i < 15; i++) capture.observe(0.06, t += 90);
+  assert.equal(capture.detected, true);
+  const lastWord = t;
+  for (let i = 0; i < 20; i++) capture.observe(0.012, t += 90);
+  assert.equal(capture.finished(lastWord + 1300, 1300), true);
+  // A quiet word in the same noise keeps the phrase open.
+  const speaking = new SpeechActivity();
+  t = 0;
+  for (let i = 0; i < 6; i++) speaking.observe(0.002, t += 90);
+  for (let i = 0; i < 10; i++) speaking.observe(0.05, t += 90);
+  for (let i = 0; i < 5; i++) speaking.observe(0.03, t += 90);
+  assert.equal(speaking.finished(t + 100, 1300), false);
+});
+
 test("narration groups short German sentences and removes code before splitting", () => {
   assert.deepEqual(speechPassages("Guten Morgen. Alles klar?\n```rust\nfn main() {}\n```\nBis bald!"), ["Guten Morgen. Alles klar? Bis bald!"]);
   assert.deepEqual(speechPassages("Heute z. B. Regen.\nMorgen Sonne."), ["Heute zum Beispiel Regen. Morgen Sonne."]);

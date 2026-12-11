@@ -315,6 +315,8 @@ function mockBackend(): Backend {
   const QUICK = new Set(["open_link", "remember", "flashcards_add"]);
   const askUser = async (confirm: string, title: string, detail: string, tool: string): Promise<boolean> => {
     if (settings.tool_permissions?.quick !== false && QUICK.has(tool)) return true;
+    // Selbstständig-Modus: Diese Demo-Werkzeuge sind alle nicht folgenreich.
+    if (settings.tool_permissions?.auto === true) return true;
     emit({ type: "confirm", id: confirm, title, detail, voice: true });
     const approved = await new Promise<boolean>((resolve) => confirms.set(confirm, resolve));
     confirms.delete(confirm);

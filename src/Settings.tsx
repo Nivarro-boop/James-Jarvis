@@ -141,6 +141,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
     <p>Verbinde James mit anderen Apps, ähnlich wie Apps in ChatGPT. James nutzt dafür das offene Model Context Protocol (MCP). Jeder Aufruf einer verbundenen App braucht deine Freigabe.</p>
     <div className="setting-card"><h4>Google <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4>
       <p>Gmail, Kalender, Drive, Google-Aufgaben und Kontakte. Lesen braucht eine Rückfrage; Senden und Erstellen musst du zusätzlich unter Datenschutz freischalten.</p>
+      {!connected.google && <p><small>Zeigt Google „Zugriff blockiert“ (Fehler 403)? Dann ist die Google-App von James noch im Testmodus: Der Entwickler trägt dein Google-Konto als Testnutzer ein, danach klappt die Anmeldung.</small></p>}
       {!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button>
         : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}
     </div>

@@ -1,4 +1,5 @@
 export const permissionGroups = [
+  { key: "auto", label: "Selbstständig arbeiten (ohne Rückfragen)", description: "James führt Aktionen aus, ohne jedes Mal zu fragen: Webseiten lesen, Links und Flugsuchen öffnen, Fenster steuern, Notizen und Kalender lesen und Ähnliches. Löschen, Überschreiben, E-Mails senden, Termine anlegen, Herunterfahren, PowerShell und verbundene Apps brauchen weiterhin deinen Klick. Bezahlen erledigt James nie." },
   { key: "quick", label: "Ungefährliches ohne Rückfrage", description: "Lautstärke, Helligkeit, Medientasten, Apps, Links und Dateien öffnen, PC sperren, Merken, Notizen, Aufgaben und Lernkarten anlegen laufen sofort. Löschen, Überschreiben, Senden, Herunterfahren und PowerShell brauchen immer einen Klick; alles andere geht auch mit einem gesprochenen „Ja“." },
   { key: "web", label: "Web & Wetter", description: "Im Hintergrund suchen (DuckDuckGo), Wikipedia und Wetter abrufen. Webseiten lesen und Browserlinks öffnen nur nach Rückfrage." },
   { key: "pc", label: "PC", description: "Apps öffnen, Fenster steuern, Lautstärke, Helligkeit, Energie, Dateien im Benutzerordner lesen, schreiben, verschieben und in den Papierkorb legen, Bildschirm ansehen (das Foto geht an den KI-Anbieter). Was nicht ungefährlich ist, mit Rückfrage." },
@@ -13,7 +14,7 @@ export const permissionGroups = [
 ] as const;
 
 export type ToolPermissions = Record<typeof permissionGroups[number]["key"], boolean>;
-export const defaultPermissions: ToolPermissions = { quick: true, web: true, pc: true, music: true, notes: true, business: true, memory: true, google_read: true, google_write: false, connectors: true, shell: false };
+export const defaultPermissions: ToolPermissions = { auto: false, quick: true, web: true, pc: true, music: true, notes: true, business: true, memory: true, google_read: true, google_write: false, connectors: true, shell: false };
 
 export function permissionsFrom(value: Partial<ToolPermissions> | undefined): ToolPermissions {
   return Object.fromEntries(permissionGroups.map(({ key }) => [key, typeof value?.[key] === "boolean" ? value[key] : defaultPermissions[key]])) as ToolPermissions;
@@ -34,5 +35,6 @@ export function contextChanged(before: ChatContext, after: ChatContext): boolean
     || Object.entries(oldModels).some(([provider, model]) => newModels[provider] !== model)) return true;
   const oldPermissions = permissionsFrom(before.tool_permissions);
   const newPermissions = permissionsFrom(after.tool_permissions);
-  return permissionGroups.some(({ key }) => oldPermissions[key] !== newPermissions[key]);
+  // Der Selbstständig-Modus ändert nur Rückfragen, nicht Werkzeuge oder Daten: kein neues Gespräch.
+  return permissionGroups.some(({ key }) => key !== "auto" && oldPermissions[key] !== newPermissions[key]);
 }

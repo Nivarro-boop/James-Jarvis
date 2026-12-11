@@ -92,7 +92,7 @@ export async function recognize(audio: Float32Array): Promise<string> {
   sttBusy++;
   try {
     const run = await loadLocalStt();
-    // The recorder allows 45 seconds. Whisper processes 30-second windows.
+    // The recorder allows 30 seconds. Whisper processes 30-second windows.
     const result = await run(audio, { language: "german", task: "transcribe", chunk_length_s: 30, stride_length_s: 5 });
     return (Array.isArray(result) ? result[0]?.text : result.text) ?? "";
   } finally {

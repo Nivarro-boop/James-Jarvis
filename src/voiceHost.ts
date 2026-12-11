@@ -8,25 +8,44 @@ import type { LocalVoice } from "./voiceChoice";
 import type { VoiceReply } from "./voiceWorker";
 
 const IDLE_MS = 3 * 60_000;
+/** So lange darf der Worker bei offenen Aufgaben schweigen (keine Antwort, kein Fortschritt). Danach gilt er als hängend. */
+const STALL_MS = 120_000;
 
 type Job = { resolve(value: unknown): void; reject(error: Error): void; progress?: (part: number) => void };
 
 let gpuAllowed = false;
 let nextId = 1;
 
+/** Der Worker ist abgestürzt, ließ sich nicht starten oder hing. Die Aufgabe läuft dann im Fenster weiter. */
+class WorkerFailure extends Error {}
+
+/** Rechnet eine Aufgabe im Fenster, wie James es vor den Workern tat (Version 1.1.0). */
+async function inWindow(op: string, args: unknown[], progress?: (part: number) => void): Promise<unknown> {
+  const { runVoiceTask } = await import("./voiceTasks");
+  await runVoiceTask("gpu", [gpuAllowed]);
+  return runVoiceTask(op, args, progress);
+}
+
 class VoiceWorker {
   private worker: Worker | null = null;
   private jobs = new Map<number, Job>();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private watchdog: ReturnType<typeof setTimeout> | undefined;
+  /** true = der Worker funktioniert auf diesem PC nicht; bis zum nächsten Start rechnet James im Fenster. */
+  private failed = false;
 
-  call<T>(op: string, args: unknown[] = [], progress?: (part: number) => void): Promise<T> {
-    const worker = this.start();
-    clearTimeout(this.timer);
-    const id = nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, progress });
-      worker.postMessage({ id, op, args });
-    });
+  constructor(private readonly name: string) {}
+
+  async call<T>(op: string, args: unknown[] = [], progress?: (part: number) => void): Promise<T> {
+    if (this.failed) return await inWindow(op, args, progress) as T;
+    try {
+      return await this.post<T>(op, args, progress);
+    } catch (error) {
+      if (!(error instanceof WorkerFailure)) throw error;
+      this.failed = true;
+      console.warn(`${this.name}: ${error.message} James rechnet jetzt im Fenster.`);
+      return await inWindow(op, args, progress) as T;
+    }
   }
 
   /** Grafikkarte erlaubt oder nicht; ein laufender Worker übernimmt es sofort. */
@@ -35,18 +54,33 @@ class VoiceWorker {
   }
 
   /** Worker sofort beenden; offene Aufgaben scheitern. */
-  stop(error = new Error("Die Sprachberechnung wurde beendet.")): void {
+  stop(error: Error = new Error("Die Sprachberechnung wurde beendet.")): void {
     clearTimeout(this.timer);
+    clearTimeout(this.watchdog);
     this.worker?.terminate();
     this.worker = null;
     for (const job of this.jobs.values()) job.reject(error);
     this.jobs.clear();
   }
 
+  private post<T>(op: string, args: unknown[], progress?: (part: number) => void): Promise<T> {
+    let worker: Worker;
+    try { worker = this.start(); }
+    catch (error) { return Promise.reject(new WorkerFailure(`Der Sprach-Worker startet nicht (${String(error)}).`)); }
+    clearTimeout(this.timer);
+    const id = nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.jobs.set(id, { resolve: resolve as (value: unknown) => void, reject, progress });
+      this.watch();
+      worker.postMessage({ id, op, args });
+    });
+  }
+
   private start(): Worker {
     if (this.worker) return this.worker;
     const worker = new Worker(new URL("./voiceWorker.ts", import.meta.url), { type: "module" });
     worker.onmessage = (event: MessageEvent<VoiceReply>) => {
+      this.watch();
       const { id, result, error, progress } = event.data;
       const job = this.jobs.get(id);
       if (!job) return;
@@ -58,21 +92,32 @@ class VoiceWorker {
     };
     worker.onerror = event => {
       event.preventDefault();
-      this.stop(new Error(event.message || "Die Sprachberechnung ist abgestürzt."));
+      this.stop(new WorkerFailure(event.message || "Die Sprachberechnung ist abgestürzt."));
     };
+    worker.onmessageerror = () => this.stop(new WorkerFailure("Der Sprach-Worker lieferte unlesbare Daten."));
     this.worker = worker;
     this.gpu();
     return worker;
   }
 
+  /** Jede Nachricht des Workers stellt die Uhr neu; schweigt er bei offenen Aufgaben zu lange, wird er beendet. */
+  private watch(): void {
+    clearTimeout(this.watchdog);
+    if (this.jobs.size === 0) return;
+    this.watchdog = setTimeout(() => this.stop(new WorkerFailure("Der Sprach-Worker antwortet nicht.")), STALL_MS);
+  }
+
   private idle(): void {
     clearTimeout(this.timer);
-    if (this.jobs.size === 0) this.timer = setTimeout(() => this.stop(), IDLE_MS);
+    if (this.jobs.size === 0) {
+      clearTimeout(this.watchdog);
+      this.timer = setTimeout(() => this.stop(), IDLE_MS);
+    }
   }
 }
 
-const stt = new VoiceWorker();
-const tts = new VoiceWorker();
+const stt = new VoiceWorker("Spracherkennung");
+const tts = new VoiceWorker("Stimme");
 
 /** Grafikkarte für Stimme und Spracherkennung nur im Speichermodus „Normal“. */
 export function setVoiceGpu(allowed: boolean): void {

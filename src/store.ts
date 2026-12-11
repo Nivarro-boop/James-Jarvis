@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { getBackend, type CloudStatus } from "./backend";
 import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
-import { contextChanged } from "./security";
+import { contextChanged, permissionsFrom } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { localVoiceStored, nativeRate } from "./localTts";
 import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceGpu } from "./voiceHost";
@@ -100,6 +100,12 @@ async function saveVoiceSetting(change: Record<string, unknown>) {
   } catch (e) { useStore.setState({ error: `Einstellung nicht gespeichert: ${String(e)}` }); }
 }
 
+/** Selbstständig-Modus ein- oder ausschalten: Danach fragt James nur noch bei folgenreichen Aktionen. */
+export function setAutoMode(on: boolean): Promise<void> {
+  const permissions = permissionsFrom(useStore.getState().settings.tool_permissions);
+  return saveVoiceSetting({ tool_permissions: { ...permissions, auto: on } });
+}
+
 /** Führt einen App-Befehl lokal aus. */
 export function runAppCommand(command: AppCommand): void {
   const store = useStore.getState();
@@ -168,7 +174,10 @@ const downloading = new Set<LocalVoice>();
 /** Laufende Vorbereitung je Stimme; eine Antwort wartet darauf, statt die Windows-Stimme zu nehmen. */
 const localPreparing = new Map<LocalVoice, Promise<void>>();
 /** So lange wartet eine Antwort beim ersten Start auf das Stimmmodell, bevor die Windows-Stimme einspringt. */
-const LOCAL_VOICE_WAIT_MS = 120_000;
+const LOCAL_VOICE_WAIT_MS = 30_000;
+/** Bis wann Antworten noch auf das Stimmmodell warten. Die Frist gilt für alle Sätze zusammen,
+ *  nicht je Satz: Sonst schwiege James bei einer langen Antwort minutenlang. */
+const localWaitUntil = new Map<LocalVoice, number>();
 
 /**
  * Prüft die lokale Stimme und lädt sie beim ersten Start im Hintergrund herunter.
@@ -189,8 +198,12 @@ export function prepareLocalVoice(settings: any, force = false): Promise<void> {
 /** true, sobald die Stimme bereit ist; false nach einem Fehler oder nach `timeout`. */
 async function waitForLocalVoice(voice: LocalVoice, settings: any, timeout: number): Promise<boolean> {
   if (localReady.get(voice) === true) return true;
+  const until = localWaitUntil.get(voice) ?? Date.now() + timeout;
+  localWaitUntil.set(voice, until);
+  const remaining = until - Date.now();
+  if (remaining <= 0) return false;
   const work = localPreparing.get(voice) ?? prepareLocalVoice(settings, true);
-  await Promise.race([work.catch(() => {}), new Promise(resolve => setTimeout(resolve, timeout))]);
+  await Promise.race([work.catch(() => {}), new Promise(resolve => setTimeout(resolve, remaining))]);
   return localReady.get(voice) === true;
 }
 

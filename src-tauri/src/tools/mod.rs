@@ -18,6 +18,7 @@ pub mod paid_work;
 pub mod schedule;
 pub mod skills;
 pub mod system;
+pub mod travel;
 pub mod weather;
 pub mod web;
 
@@ -135,6 +136,8 @@ impl Registry {
             Arc::new(extended::SystemInfo),
             Arc::new(extended::OpenApp),
             Arc::new(extended::OpenWebSearch),
+            Arc::new(travel::SearchFlights),
+            Arc::new(extended::SearchOnSite),
             Arc::new(extended::SearchWeb),
             Arc::new(extended::ReadWikipedia),
             Arc::new(extended::OpenLink),
@@ -265,6 +268,8 @@ pub const CORE_TOOLS: &[&str] = &[
     "read_webpage",
     "open_app",
     "open_link",
+    "search_flights",
+    "search_on_site",
     "set_timer",
     "set_reminder",
     "add_note",
@@ -413,6 +418,8 @@ mod tests {
         assert!(found.contains("explain_topic"), "{found}");
         let found = find_tools(&specs, &json!({"query": "Schwächen üben"}));
         assert!(found.contains("flashcards_review"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Flugticket"}));
+        assert!(found.contains("search_flights"), "{found}");
         let found = find_tools(&specs, &json!({"query": "xyzzy"}));
         assert!(found.starts_with("Kein Werkzeug"), "{found}");
         assert!(found.contains("set_volume"));
