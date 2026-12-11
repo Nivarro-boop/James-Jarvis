@@ -13,7 +13,7 @@
 
 .EXAMPLE
   .\scripts\sign-james.ps1
-  Nimmt das einzige gültige Code-Signing-Zertifikat aus dem Speicher und signiert src-tauri\target\release\jarvis.exe.
+  Nimmt das einzige gültige Code-Signing-Zertifikat aus dem Speicher und signiert src-tauri\target\release\James.exe.
 
 .EXAMPLE
   .\scripts\sign-james.ps1 -Thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
@@ -24,7 +24,7 @@
   Signiert mit einer PFX-Datei. Das Passwort kommt aus JAMES_PFX_PASSWORD oder wird abgefragt.
 #>
 param(
-  [string[]]$Files = @("src-tauri\target\release\jarvis.exe"),
+  [string[]]$Files = @("src-tauri\target\release\James.exe"),
   [string]$Thumbprint,
   [string]$PfxPath,
   # Zeitstempel-Dienst der Zertifizierungsstelle; ein leerer Wert signiert ohne Zeitstempel (nur zum Testen).

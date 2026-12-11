@@ -158,6 +158,7 @@ impl Registry {
             Arc::new(google_more::ContactsSearch),
             Arc::new(memory::Remember),
             Arc::new(memory::ForgetMemory),
+            Arc::new(memory::RecallMemory),
             Arc::new(google_tools::SearchMail),
             Arc::new(google_tools::CalendarEvents),
             Arc::new(google_tools::SendMail),

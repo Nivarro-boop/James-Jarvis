@@ -11,7 +11,7 @@ const tau = Math.PI * 2;
 // The same longitudes are projected along each contour.
 const longitudes = Array.from({ length: 97 }, (_, i) => {
   const angle = i * tau / 96;
-  return { angle, cos: Math.cos(angle), sin: Math.sin(angle), ridge: Math.sin(3 * angle + 0.3) };
+  return { cos: Math.cos(angle), sin: Math.sin(angle), cos2: Math.cos(2 * angle), sin2: Math.sin(2 * angle), ridge: Math.sin(3 * angle + 0.3) };
 });
 
 /** `levelSource` wird in jedem Bild gelesen, zum Beispiel der Pegel der eigenen Stimme. */
@@ -21,6 +21,7 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const signal = useRef({ state, level, levelSource });
   signal.current = { state, level, levelSource };
+  const interactive = !!onClick;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -32,6 +33,11 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
     ctx.setTransform(density, 0, 0, density, size / 2 * density, size / 2 * density);
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const r = size * 0.31;
+    const bands = size < 100 ? 20 : 60;
+    const rows = Array.from({ length: bands - 1 }, (_, row) => {
+      const lat = -Math.PI / 2 + Math.PI * (row + 1) / bands;
+      return { lat, weight: Math.cos(lat) ** 1.6 };
+    });
     let frame = 0;
     let last = 0;
     let phase = 0;
@@ -39,11 +45,11 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
     let visible = true;
     const paint = (time: number) => {
       const { state: mode, level: fixed, levelSource: source } = signal.current;
-      const input = source ? source() : fixed;
-      const palette = colors[mode] ?? (mode === "listening" || mode === "live" ? colors.hearing : mode === "transcribing" ? colors.thinking : idle);
       const moving = !paused && !reduced.matches && !document.hidden && visible;
       if (moving) frame = requestAnimationFrame(paint);
       if (moving && last && time - last < (mode === "idle" ? 65 : 36)) return;
+      const input = source ? source() : fixed;
+      const palette = colors[mode] ?? (mode === "listening" || mode === "live" ? colors.hearing : mode === "transcribing" ? colors.thinking : idle);
       const elapsed = last ? Math.min(time - last, 100) / 1000 : 0;
       last = time;
       // Schnell anschwellen, langsamer abklingen: wirkt wie ein Atem statt wie ein Flackern.
@@ -75,15 +81,16 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
       ctx.strokeStyle = wire; ctx.lineWidth = 0.007;
       const tilt = -0.47 + Math.sin(phase * 0.4) * 0.045;
       const cos = Math.cos(tilt), sin = Math.sin(tilt);
-      const bands = size < 100 ? 20 : 60;
       ctx.beginPath();
-      for (let row = 1; row < bands; row++) {
-        const lat = -Math.PI / 2 + Math.PI * row / bands;
-        const weight = Math.cos(lat) ** 1.6 * (1 + energy * 0.9);
+      const pulse = 1 + energy * 0.9;
+      for (const { lat, weight } of rows) {
+        const amplitude = weight * pulse;
+        const twist = lat * 2.5 + phase;
+        const sinTwist = Math.sin(twist), cosTwist = Math.cos(twist);
+        const ridge = 0.14 * Math.cos(lat * 3 - phase * 0.7);
         let front = false;
         for (const lon of longitudes) {
-          const bend = weight * (0.24 * Math.sin(2 * lon.angle + lat * 2.5 + phase)
-            + 0.14 * lon.ridge * Math.cos(lat * 3 - phase * 0.7));
+          const bend = amplitude * (0.24 * (lon.sin2 * cosTwist + lon.cos2 * sinTwist) + lon.ridge * ridge);
           const phi = lat + bend;
           const width = Math.cos(phi);
           const x = width * lon.cos, y = Math.sin(phi), z = width * lon.sin;
@@ -117,7 +124,7 @@ export function Orb({ state, level, levelSource, size = 300, onClick, label = "J
       document.removeEventListener("visibilitychange", restart);
       reduced.removeEventListener("change", restart);
     };
-  }, [size, paused, state]);
+  }, [size, paused, state, interactive]);
 
   const canvas = <canvas ref={canvasRef} aria-hidden="true" />;
   return onClick

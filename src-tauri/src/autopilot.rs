@@ -1070,7 +1070,7 @@ impl Autopilot {
             (inner.run, inner.cancel.clone())
         };
         let this = self.clone();
-        tauri::async_runtime::spawn(async move { this.run(run, cancel, provider, token).await });
+        crate::runtime::spawn(async move { this.run(run, cancel, provider, token).await });
         Ok(self.status())
     }
 

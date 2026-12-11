@@ -354,7 +354,7 @@ pub async fn search_other_offers(http: &reqwest::Client, timeout: Duration) -> V
 }
 
 pub fn start_worker(db: Arc<Db>, settings: Arc<Mutex<Settings>>, http: reqwest::Client) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         loop {
             let allowed = {
                 let s = settings.lock().unwrap();

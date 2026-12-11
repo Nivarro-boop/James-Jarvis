@@ -1,10 +1,9 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, movePromptHistory, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
 import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
-import { renderMarkdown } from "./markdown";
 import { LiveVoice } from "./LiveVoice";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
@@ -25,8 +24,10 @@ import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachmen
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
 import { STANDARD_MODEL, modelTitle } from "./modelsLogic";
+import { Button } from "@/components/ui/button";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
+const AnswerText = lazy(() => import("./AnswerText"));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
 const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
 const Models = lazy(() => import("./Models").then(module => ({ default: module.Models })));
@@ -160,8 +161,6 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
     const question = sentTexts(store.messages)[0];
     if (question) void store.send(question).catch(() => {});
   };
-  // The button is added after sanitising; the model cannot produce it itself.
-  const html = useMemo(() => renderMarkdown(message.text).replaceAll("<pre>", '<pre><button type="button" class="code-copy">Kopieren</button>'), [message.text]);
   const [copied, setCopied] = useState(false);
   const copy = () => {
     const clipboard = navigator.clipboard;
@@ -174,7 +173,9 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
   return (
     <div className="answer">
       <span className="speaker-name"><AudioLines aria-hidden="true" />James</span>
-      <div className="jarvis" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />
+      {message.text && <Suspense fallback={<div className="jarvis" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>}>
+        <AnswerText text={message.text} onInteract={openLink} />
+      </Suspense>}
       {message.text && (
         <div className="answer-tools">
           <button type="button" className="copy-btn" onClick={copy} aria-label="Antwort kopieren">{copied ? <Check /> : <Copy />}{copied ? "Kopiert" : "Kopieren"}</button>
@@ -571,13 +572,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
             setSelectedCommand(-1);
           }
         }} />}
-      {!live && (text.trim() || attach.ready.length > 0) && <button type="submit" className="send-button"
+      {!live && (text.trim() || attach.ready.length > 0) && <Button type="submit" className="send-button"
         disabled={suspended || confirming || (busy && (commands[selectedCommand] ?? exactCommand)?.action !== "stop")}
-        aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
-      <button ref={menuButton} type="button" className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
+        aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></Button>}
+      <Button ref={menuButton} className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
         aria-label="Mehr Optionen" title="Weitere Funktionen" disabled={live} onClick={() => setMenu(open => !open)}>
         <Ellipsis />
-      </button>
+      </Button>
     </form>
     <div id="voice-options">
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />

@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { getBackend, type CloudStatus } from "./backend";
 import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
+import { batchAssistantDeltas } from "./assistantEvents";
 import { contextChanged, permissionsFrom } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { localVoiceStored, nativeRate } from "./localTts";
@@ -331,7 +332,9 @@ export const useStore = create<Store>((set, get) => ({
       let unsubscribe: (() => void) | undefined;
       try {
         const backend = await getBackend();
-        unsubscribe = backend.onEvent((ev) => apply(ev, set, get));
+        const events = batchAssistantDeltas(ev => apply(ev, set, get));
+        const unlisten = backend.onEvent(events.push);
+        unsubscribe = () => { unlisten(); events.dispose(); };
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         setVoiceGpu(boot.settings?.memory_mode === "normal");

@@ -2,6 +2,7 @@ import { Boxes, Brain, CircleUserRound, GraduationCap, Settings2 } from "lucide-
 import { getBackend } from "./backend";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
+import { Button } from "@/components/ui/button";
 
 export function BrandMark() {
   return <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>;
@@ -30,11 +31,11 @@ export function Navigation({ live, onSettings, onModels, onMemory, onLearn }: Pr
     <div className="wordmark" data-tauri-drag-region title="James"><BrandMark /></div>
     <div className="navigation" />
     <nav className="navigation sidebar-bottom" aria-label="Hauptnavigation">
-      <button type="button" onClick={onLearn} disabled={!ready || live} title="Lernen: erklären lassen, Quiz, Lernkarten und Schwächen" aria-label="Lernen"><GraduationCap /></button>
-      <button type="button" onClick={onModels} disabled={!ready || live} title="Modelle: auf diesem PC, ChatGPT oder API-Schlüssel" aria-label="Modelle"><Boxes /></button>
-      <button type="button" onClick={onMemory} disabled={!ready || live} title="Gedächtnis: was James über dich weiß" aria-label="Gedächtnis"><Brain /></button>
-      <button type="button" onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></button>
-      <button type="button" onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></button>
+      <Button onClick={onLearn} disabled={!ready || live} title="Lernen: erklären lassen, Quiz, Lernkarten und Schwächen" aria-label="Lernen"><GraduationCap /></Button>
+      <Button onClick={onModels} disabled={!ready || live} title="Modelle: auf diesem PC, ChatGPT oder API-Schlüssel" aria-label="Modelle"><Boxes /></Button>
+      <Button onClick={onMemory} disabled={!ready || live} title="Gedächtnis: was James über dich weiß" aria-label="Gedächtnis"><Brain /></Button>
+      <Button onClick={() => onSettings("account")} disabled={!ready || live} title="Konto und Abgleich" aria-label="Konto"><CircleUserRound /></Button>
+      <Button onClick={() => onSettings("general")} title="Einstellungen (Strg+,)" aria-label="Einstellungen"><Settings2 /></Button>
     </nav>
   </aside>;
 }

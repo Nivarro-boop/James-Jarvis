@@ -25,7 +25,7 @@ jobs:
           node-version: 22
 
       - name: Rust-Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        run: rustup toolchain install --no-self-update
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -70,7 +70,7 @@ jobs:
               ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM src-tauri/google-client.local.json
           }
       - name: App bauen (Tauri)
-        run: npm run tauri build -- --no-bundle
+        run: npm run tauri build -- --no-bundle -- --locked
 
       # --- Signieren (nur wenn Secrets gesetzt) ---
       - name: Azure-Login
@@ -88,7 +88,7 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
-          files: ${{ github.workspace }}\src-tauri\target\release\jarvis.exe
+          files: ${{ github.workspace }}\src-tauri\target\release\James.exe
           file-digest: SHA256
 
       # Tauri darf die signierte App nicht nachträglich ändern.
@@ -112,7 +112,7 @@ jobs:
         run: |
           $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe -File)
           if (!$installer.Count) { throw "Installer fehlt." }
-          foreach ($file in @((Get-Item src-tauri/target/release/jarvis.exe)) + $installer) {
+          foreach ($file in @((Get-Item src-tauri/target/release/James.exe)) + $installer) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
             if ($signature.Status -ne 'Valid') { throw "Ungültige Signatur: $($file.Name)" }
             if (!$signature.TimeStamperCertificate) { throw "Zeitstempel fehlt: $($file.Name)" }

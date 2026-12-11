@@ -190,7 +190,7 @@ impl Local {
             .ok_or_else(|| anyhow!("Keine Ausgabe vom Programm."))?;
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> = Arc::default();
         let waiting = pending.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(message) = serde_json::from_str::<Value>(&line) else {

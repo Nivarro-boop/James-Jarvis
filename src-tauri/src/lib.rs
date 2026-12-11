@@ -19,16 +19,20 @@ mod events;
 mod google;
 mod google_tts;
 mod gumroad;
+mod host;
 mod jobs;
 mod learning;
 mod local_llm;
 mod memory;
 mod models_hub;
 mod money_engine;
+#[cfg(feature = "native-ui")]
+mod native_ui;
 mod network;
 mod oauth;
 mod ocr;
 mod router;
+mod runtime;
 mod secrets;
 mod security;
 mod stripe;
@@ -36,6 +40,8 @@ mod telemetry;
 mod tools;
 mod tts;
 mod usage;
+#[cfg(feature = "native-voice")]
+mod voice;
 mod voice_server;
 mod webfetch;
 
@@ -46,11 +52,12 @@ use confirmations::PendingConfirmations;
 use db::Db;
 use events::{Emitter, UiEvent};
 use futures_util::FutureExt;
+use host::{HostRef, WindowAction};
 use secrets::Secrets;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter as _, Manager, State};
+use tauri::{Manager, State};
 
 /// Freigabe auch dann, wenn eine Hintergrundaufgabe unerwartet abbricht.
 struct BusyReset(Arc<AtomicBool>);
@@ -133,6 +140,10 @@ impl Drop for ChatTurn {
 
 /// Gemeinsamer Zustand. Alles teilbare liegt in Arc, damit Hintergrund-Aufgaben es klonen können.
 struct AppState {
+    /// Settings, secrets and job recovery must have a single owner per data directory.
+    _data_lock: std::fs::File,
+    /// Die Oberfläche (Tauri-Fenster oder native Slint-Oberfläche).
+    host: HostRef,
     settings: Arc<Mutex<Settings>>,
     settings_path: PathBuf,
     secrets: Arc<Secrets>,
@@ -187,6 +198,7 @@ struct AppServices {
     settings_path: PathBuf,
     connectors: Arc<connectors::Hub>,
     emit: Emitter,
+    host: HostRef,
     /// Konto-Abgleich; entsteht nach den Diensten und wird dann gesetzt.
     cloud: std::sync::OnceLock<Arc<cloud::Cloud>>,
 }
@@ -241,7 +253,7 @@ impl AppServices {
     }
 
     /// Im Hintergrund: alle 6 Stunden den Geld-Stand holen und bei Bedarf einen Lauf aus den Einnahmen starten.
-    async fn autopilot_tick(&self, app: &AppHandle) {
+    async fn autopilot_tick(&self) {
         let now = chrono::Utc::now().timestamp();
         let Some(token) = self.secrets.get("github_api_key") else {
             return;
@@ -266,8 +278,7 @@ impl AppServices {
             .await
             .is_ok()
         {
-            desktop::notify(
-                app,
+            self.host.notify(
                 "Autopilot startet",
                 "Bezahlt aus deinen Einnahmen: James arbeitet 2 Stunden an neuen Aufträgen.",
             );
@@ -619,7 +630,7 @@ impl AppServices {
             }
         };
         let engine = self.engine.clone();
-        tauri::async_runtime::spawn(async move {
+        crate::runtime::spawn(async move {
             engine.run_cycle(&ai, now).await;
         });
         let mut snapshot = self.engine.status();
@@ -728,9 +739,9 @@ fn set_aside(path: &Path) -> Option<PathBuf> {
 }
 
 impl AppState {
-    fn new(app: &AppHandle) -> anyhow::Result<Self> {
-        let dir = app.path().app_config_dir()?;
+    fn new(host: HostRef, dir: PathBuf) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&dir)?;
+        let data_lock = lock_data_dir(&dir)?;
         let settings_path = dir.join("settings.json");
         let mut startup_warnings = Vec::new();
         let loaded =
@@ -777,13 +788,13 @@ impl AppState {
         let secrets = Arc::new(secrets);
         let chatgpt_lock = Arc::new(tokio::sync::Mutex::new(()));
         let autopilot = {
-            let (notify_app, emit) = (app.clone(), emitter(app));
+            let (notify_host, emit) = (host.clone(), emitter(&host));
             autopilot::Autopilot::new(
                 Some(dir.join("autopilot.json")),
                 http.clone(),
                 autopilot::Hooks {
                     notify: Arc::new(move |title: &str, text: &str| {
-                        desktop::notify(&notify_app, title, text)
+                        notify_host.notify(title, text)
                     }),
                     changed: Arc::new(move |status: serde_json::Value| {
                         emit(UiEvent::Autopilot { status });
@@ -795,13 +806,13 @@ impl AppState {
         let db = Arc::new(db);
         let db_for_usage = db.clone();
         let engine = {
-            let (notify_app, emit) = (app.clone(), emitter(app));
+            let (notify_host, emit) = (host.clone(), emitter(&host));
             money_engine::MoneyEngine::new(
                 db.clone(),
                 dir.join("Money Engine"),
                 money_engine::Hooks {
                     notify: Arc::new(move |title: &str, text: &str| {
-                        desktop::notify(&notify_app, title, text)
+                        notify_host.notify(title, text)
                     }),
                     changed: Arc::new(move |status: serde_json::Value| {
                         emit(UiEvent::MoneyEngine { status });
@@ -823,7 +834,8 @@ impl AppState {
             chatgpt_lock: chatgpt_lock.clone(),
             settings_path: settings_path.clone(),
             connectors: connectors.clone(),
-            emit: emitter(app),
+            emit: emitter(&host),
+            host: host.clone(),
             cloud: std::sync::OnceLock::new(),
         });
         let conversation = Arc::new(Mutex::new(None));
@@ -835,7 +847,7 @@ impl AppState {
             settings.clone(),
             settings_path.clone(),
             conversation.clone(),
-            emitter(app),
+            emitter(&host),
         ));
         let _ = services.cloud.set(cloud.clone());
         let telemetry = telemetry::Telemetry::new(
@@ -846,6 +858,8 @@ impl AppState {
         );
         telemetry::install(telemetry.clone());
         Ok(Self {
+            _data_lock: data_lock,
+            host: host.clone(),
             settings,
             settings_path,
             secrets,
@@ -869,7 +883,7 @@ impl AppState {
             startup_warnings,
             services,
             usage: {
-                let meter = usage::UsageMeter::new(db_for_usage, emitter(app));
+                let meter = usage::UsageMeter::new(db_for_usage, emitter(&host));
                 usage::install(meter.clone());
                 meter
             },
@@ -879,22 +893,54 @@ impl AppState {
     }
 }
 
+fn lock_data_dir(dir: &Path) -> anyhow::Result<std::fs::File> {
+    let path = dir.join("james.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            anyhow::bail!("James verwendet diesen Datenordner bereits. Beende die andere James-Instanz zuerst.")
+        }
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn data_dir_lock_excludes_a_second_open_and_releases_on_drop() {
+    let dir = std::env::temp_dir();
+    let dir = dir.join(format!("james-profile-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let first = lock_data_dir(&dir).unwrap();
+    assert!(lock_data_dir(&dir).is_err());
+    drop(first);
+    drop(lock_data_dir(&dir).unwrap());
+    std::fs::remove_file(dir.join("james.lock")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 /// Baut einen Emitter, der jedes Event an die Oberfläche schickt.
-fn emitter(app: &AppHandle) -> Emitter {
-    let handle = app.clone();
+fn emitter(host: &HostRef) -> Emitter {
+    let host = host.clone();
     Arc::new(move |ev: UiEvent| {
         match &ev {
             UiEvent::Activity { tool, status, .. } => telemetry::tool_used(tool, status),
             UiEvent::Error { .. } => telemetry::record("error"),
             _ => {}
         }
-        let _ = handle.emit_to("main", "jarvis", ev);
+        host.emit(ev);
     })
 }
 
 /// Confirmer, der die Oberfläche fragt und auf deren Antwort wartet.
 struct UiConfirmer {
-    app: AppHandle,
+    host: HostRef,
+    settings: Arc<Mutex<Settings>>,
     pending: Arc<PendingConfirmations>,
     cancel: Arc<AtomicBool>,
 }
@@ -908,16 +954,7 @@ impl Confirmer for UiConfirmer {
         }
         // Selbstständig-Modus, auch wenn er erst während dieser Antwort eingeschaltet wurde
         // („Nicht mehr fragen“). `voice` = keine folgenreiche Aktion und keine verbundene App.
-        if voice
-            && self
-                .app
-                .state::<AppState>()
-                .settings
-                .lock()
-                .unwrap()
-                .tool_permissions
-                .auto
-        {
+        if voice && self.settings.lock().unwrap().tool_permissions.auto {
             return true;
         }
         self.pending
@@ -925,7 +962,7 @@ impl Confirmer for UiConfirmer {
                 title,
                 detail,
                 voice,
-                &emitter(&self.app),
+                &emitter(&self.host),
                 std::time::Duration::from_secs(120),
                 &self.cancel,
             )
@@ -958,15 +995,19 @@ async fn local_models(
 /// Lädt ein Chatmodell mit LM Studio oder Ollama herunter (mehrere GB).
 /// Ollama meldet dabei den Fortschritt (Ereignis `download`, Name `model`).
 #[tauri::command]
-async fn local_download(app: AppHandle, provider: String, model: String) -> Result<(), String> {
+async fn local_download(
+    state: State<'_, AppState>,
+    provider: String,
+    model: String,
+) -> Result<(), String> {
     if provider == "ollama" {
-        return pull_model(&app, &model).await;
+        return pull_model(&state.host, &model).await;
     }
     local_llm::download(&provider, &model).await
 }
 
-async fn pull_model(app: &AppHandle, model: &str) -> Result<(), String> {
-    let emit = emitter(app);
+async fn pull_model(host: &HostRef, model: &str) -> Result<(), String> {
+    let emit = emitter(host);
     let result = models_hub::pull(model, |progress| {
         emit(UiEvent::Download {
             name: "model".into(),
@@ -1011,8 +1052,8 @@ async fn models_installed() -> Result<models_hub::OllamaState, String> {
 }
 
 #[tauri::command]
-async fn models_pull(app: AppHandle, model: String) -> Result<(), String> {
-    pull_model(&app, &model).await
+async fn models_pull(state: State<'_, AppState>, model: String) -> Result<(), String> {
+    pull_model(&state.host, &model).await
 }
 
 #[tauri::command]
@@ -1046,7 +1087,7 @@ async fn models_compress(model: String, quant: String) -> Result<String, String>
 /// Eingebaute Engine: Modelle in James' Ordner, geladenes Modell, laufender Download, Leistung des PCs.
 #[tauri::command]
 async fn engine_models() -> Result<engine::files::EngineState, String> {
-    tauri::async_runtime::spawn_blocking(engine::files::state)
+    crate::runtime::spawn_blocking(engine::files::state)
         .await
         .map_err(|e| e.to_string())
 }
@@ -1055,12 +1096,11 @@ async fn engine_models() -> Result<engine::files::EngineState, String> {
 /// Fortschritt kommt als Ereignis `download` (Name `model`). Nur auf Knopfdruck des Nutzers.
 #[tauri::command]
 async fn engine_download(
-    app: AppHandle,
     state: State<'_, AppState>,
     repo: String,
     quant: String,
 ) -> Result<String, String> {
-    let emit = emitter(&app);
+    let emit = emitter(&state.host);
     let result = engine::files::download(&state.http, &repo, &quant, |progress| {
         emit(UiEvent::Download {
             name: "model".into(),
@@ -1320,11 +1360,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
 }
 
 #[tauri::command]
-fn save_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    mut settings: Settings,
-) -> Result<(), String> {
+fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<(), String> {
     settings.validate().map_err(|e| e.to_string())?;
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err(
@@ -1338,17 +1374,19 @@ fn save_settings(
     // Die Zustimmung zur Statistik ändert nur `telemetry_set`; ein offenes Einstellungsfenster überschreibt sie nicht.
     settings.telemetry = current.telemetry.clone();
     settings.telemetry_id = current.telemetry_id.clone();
-    desktop::update_hotkey(&app, &current.hotkey, &settings.hotkey)?;
+    state
+        .host
+        .update_hotkey(&current.hotkey, &settings.hotkey)?;
     if current.autostart != settings.autostart {
-        if let Err(e) = desktop::set_autostart(&app, settings.autostart) {
-            let _ = desktop::update_hotkey(&app, &settings.hotkey, &current.hotkey);
+        if let Err(e) = state.host.set_autostart(settings.autostart) {
+            let _ = state.host.update_hotkey(&settings.hotkey, &current.hotkey);
             return Err(e);
         }
     }
     if let Err(e) = config::save(&state.settings_path, &settings) {
-        let _ = desktop::update_hotkey(&app, &settings.hotkey, &current.hotkey);
+        let _ = state.host.update_hotkey(&settings.hotkey, &current.hotkey);
         if current.autostart != settings.autostart {
-            let _ = desktop::set_autostart(&app, current.autostart);
+            let _ = state.host.set_autostart(current.autostart);
         }
         return Err(e.to_string());
     }
@@ -1374,7 +1412,7 @@ fn save_settings(
     if research_permissions_changed {
         state.db.research_changed.notify_one();
     }
-    let _ = app.emit_to("main", "jarvis", UiEvent::SettingsChanged);
+    state.host.emit(UiEvent::SettingsChanged);
     Ok(())
 }
 
@@ -1382,7 +1420,7 @@ fn save_settings(
 fn spawn_connector_refresh(state: &AppState, list: Vec<connectors::Connector>) {
     let hub = state.connectors.clone();
     let secrets = state.secrets.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         hub.refresh(&list, &secrets).await;
     });
 }
@@ -1938,6 +1976,10 @@ fn memory_overview(state: State<'_, AppState>) -> Result<serde_json::Value, Stri
 /// Der Nutzer trägt selbst etwas ins Gedächtnis ein.
 #[tauri::command]
 fn add_memory(state: State<'_, AppState>, fact: String) -> Result<i64, String> {
+    add_memory_core(&state, fact)
+}
+
+fn add_memory_core(state: &AppState, fact: String) -> Result<i64, String> {
     let fact = memory::clean_fact(&fact)?;
     let facts = state.db.list_memory().map_err(|e| e.to_string())?;
     if facts.iter().any(|(_, f)| f.eq_ignore_ascii_case(&fact)) {
@@ -1986,6 +2028,10 @@ fn clear_episodes(state: State<'_, AppState>) -> Result<usize, String> {
 /// Löscht einen Gedächtnis-Eintrag; der Nutzer löst das selbst in den Einstellungen aus.
 #[tauri::command]
 fn delete_memory(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    delete_memory_core(&state, id)
+}
+
+fn delete_memory_core(state: &AppState, id: i64) -> Result<bool, String> {
     state
         .db
         .delete(db::Table::Memory, id)
@@ -1993,23 +2039,26 @@ fn delete_memory(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn resolve_confirm(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: String,
-    approved: bool,
-) -> Result<(), String> {
+fn resolve_confirm(state: State<'_, AppState>, id: String, approved: bool) -> Result<(), String> {
+    resolve_confirm_core(&state, id, approved)
+}
+
+fn resolve_confirm_core(state: &AppState, id: String, approved: bool) -> Result<(), String> {
     let res = state.pending.resolve(&id, approved);
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
     res
 }
 
 /// Stoppt die laufende Antwort: Offene Freigaben gelten als abgelehnt, ein
 /// wartender Modellaufruf endet. Ein bereits laufendes Werkzeug läuft zu Ende.
 #[tauri::command]
-fn cancel_turn(app: AppHandle, state: State<'_, AppState>) {
+fn cancel_turn(state: State<'_, AppState>) {
+    cancel_turn_core(&state)
+}
+
+fn cancel_turn_core(state: &AppState) {
     state.active_chat.cancel(None, &state.pending);
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
 }
 
 /// Autopilot aus der Oberfläche: start, stop, status, check oder config.
@@ -2068,7 +2117,7 @@ fn warm_local_model(state: State<'_, AppState>) {
         return;
     }
     let model = settings.model_for("ollama");
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         local_llm::warm_ollama(&model).await;
     });
 }
@@ -2292,8 +2341,15 @@ impl agent::ActionRecorder for DbJobRecorder {
 
 #[tauri::command]
 fn send_message(
-    app: AppHandle,
     state: State<'_, AppState>,
+    text: String,
+    attachments: Option<Vec<attachments::SendAttachment>>,
+) -> Result<(), String> {
+    send_message_core(&state, text, attachments)
+}
+
+fn send_message_core(
+    state: &AppState,
     text: String,
     attachments: Option<Vec<attachments::SendAttachment>>,
 ) -> Result<(), String> {
@@ -2310,8 +2366,7 @@ fn send_message(
     let history_question = attachments::history_question_text(&user_text, &attachments);
     let title = db::conversation_title(&user_text);
     start_chat_turn(
-        &app,
-        &state,
+        state,
         title,
         user_text.clone(),
         user_text,
@@ -2325,7 +2380,6 @@ fn send_message(
 
 #[allow(clippy::too_many_arguments)]
 fn start_chat_turn(
-    app: &AppHandle,
     state: &AppState,
     job_title: String,
     job_prompt: String,
@@ -2344,7 +2398,7 @@ fn start_chat_turn(
 
     // Eine laufende Selbstprüfung macht Platz: Die Antwort an den Nutzer hat Vorrang.
     state.learner.cancel.store(true, Ordering::SeqCst);
-    let emit = emitter(app);
+    let emit = emitter(&state.host);
     let base = state.settings.lock().unwrap().clone();
     // Automatik: leichte Fragen lokal, schwere in die Cloud. Klappt die Cloud nicht, antwortet das lokale Modell.
     let mut route = router::Route::Local;
@@ -2407,7 +2461,8 @@ fn start_chat_turn(
         cancel: cancel.clone(),
     };
     let confirmer = UiConfirmer {
-        app: app.clone(),
+        host: state.host.clone(),
+        settings: state.settings.clone(),
         pending,
         cancel: cancel.clone(),
     };
@@ -2447,7 +2502,7 @@ fn start_chat_turn(
     emit(UiEvent::JobsChanged);
     telemetry::record("turn");
 
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         let turn = turn_counter.fetch_add(1, Ordering::SeqCst) + 1;
         emit(UiEvent::UserText {
             text: display_text.clone(),
@@ -2488,7 +2543,7 @@ fn start_chat_turn(
             system.push_str(" Für Gmail, Kalender, Drive, Google-Aufgaben und Kontakte muss der Nutzer zuerst unter Einstellungen → Dienste sein Google-Konto verbinden. Biete bei Bedarf Anleitung an.");
         }
         if settings.tool_permissions.memory {
-            system.push_str(&memory::prompt_block(&facts));
+            system.push_str(&memory::prompt_block_for(&facts, &history_question));
             if settings.save_history {
                 // Gesprächsgedächtnis: Worüber zuletzt gesprochen wurde, ohne das laufende Gespräch.
                 let current = conversation
@@ -2501,12 +2556,14 @@ fn start_chat_turn(
                     "lmstudio" => local_llm::MemoryMode::Normal.episode_budget(),
                     _ => 3_000,
                 };
-                let episodes: Vec<(String, String)> = db
-                    .recent_episodes(&current, 6)
+                // Aus den letzten 30 Gesprächen die passendsten, sonst die neuesten.
+                let mut episodes: Vec<(String, String)> = db
+                    .recent_episodes(&current, 30)
                     .unwrap_or_default()
                     .into_iter()
                     .map(|e| (e.updated, e.summary))
                     .collect();
+                memory::rank_episodes(&mut episodes, &history_question);
                 system.push_str(&memory::episodes_block(&episodes, budget));
             }
             system.push_str(&learning::skills_prompt(
@@ -2523,11 +2580,18 @@ fn start_chat_turn(
             "lmstudio" => local_llm::MemoryMode::Normal.history_budget(),
             _ => security::MAX_HISTORY_BYTES / 2,
         };
-        if agent::compress_history(&mut local, budget) > 0 {
+        let (folded, by_model) =
+            agent::compress_history_with_model(&provider, &mut local, budget).await;
+        if folded > 0 {
             emit(UiEvent::Activity {
                 id: format!("compress-{turn}"),
                 tool: "compress_history".into(),
-                label: "Älteren Gesprächsteil zusammengefasst".into(),
+                label: if by_model {
+                    "Älteren Gesprächsteil von der KI zusammenfassen lassen"
+                } else {
+                    "Älteren Gesprächsteil zusammengefasst"
+                }
+                .into(),
                 status: "done".into(),
                 detail: None,
             });
@@ -2688,7 +2752,7 @@ fn list_jobs(state: State<'_, AppState>) -> Result<Vec<jobs::JobView>, String> {
 }
 
 #[tauri::command]
-fn cancel_job(app: AppHandle, state: State<'_, AppState>, job_id: i64) -> Result<(), String> {
+fn cancel_job(state: State<'_, AppState>, job_id: i64) -> Result<(), String> {
     match job_id {
         jobs::RESEARCH_JOB_ID => {
             let web = state.settings.lock().unwrap().tool_permissions.web;
@@ -2712,13 +2776,12 @@ fn cancel_job(app: AppHandle, state: State<'_, AppState>, job_id: i64) -> Result
         }
         _ => return Err("Unbekannter Auftrag.".into()),
     }
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
     Ok(())
 }
 
 #[tauri::command]
 async fn check_job_actions(
-    app: AppHandle,
     state: State<'_, AppState>,
     job_id: i64,
 ) -> Result<Vec<jobs::JobView>, String> {
@@ -2735,13 +2798,12 @@ async fn check_job_actions(
         .await
         .map_err(|e| e.to_string())?;
     }
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
     current_job_views(&state)
 }
 
 #[tauri::command]
 fn resolve_job_action(
-    app: AppHandle,
     state: State<'_, AppState>,
     job_id: i64,
     step_id: i64,
@@ -2749,16 +2811,12 @@ fn resolve_job_action(
 ) -> Result<Vec<jobs::JobView>, String> {
     jobs::resolve_job_action(&state.db, job_id, step_id, &decision, unix_now())
         .map_err(|e| e.to_string())?;
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
     current_job_views(&state)
 }
 
 #[tauri::command]
-async fn retry_job(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    job_id: i64,
-) -> Result<Vec<jobs::JobView>, String> {
+async fn retry_job(state: State<'_, AppState>, job_id: i64) -> Result<Vec<jobs::JobView>, String> {
     match job_id {
         jobs::RESEARCH_JOB_ID => {
             let permissions = state.settings.lock().unwrap().tool_permissions.clone();
@@ -2799,7 +2857,6 @@ async fn retry_job(
             let display_text = format!("Wiederholung: {}", plan.original_job.title);
             let history_question = attachments::history_question_text(&display_text, &attachments);
             start_chat_turn(
-                &app,
                 &state,
                 plan.original_job.title,
                 plan.original_job.prompt,
@@ -2813,14 +2870,18 @@ async fn retry_job(
         }
         _ => return Err("Dieser Auftrag unterstützt keine Wiederholung.".into()),
     }
-    let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+    state.host.emit(UiEvent::JobsChanged);
     current_job_views(&state)
 }
 
 /// Neues Gespräch geht immer: Eine laufende Antwort wird dafür abgebrochen und
 /// ihr Ende abgewartet, damit sie nichts mehr in das neue Gespräch schreibt.
 #[tauri::command]
-async fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    clear_history_core(&state).await
+}
+
+async fn clear_history_core(state: &AppState) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut cancelled = false;
     while state.busy.swap(true, Ordering::SeqCst) {
@@ -2840,9 +2901,9 @@ async fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<(),
     state.history.lock().unwrap().clear();
     *state.conversation.lock().unwrap() = None;
     // Nach dem Ende der abgebrochenen Antwort: Die Oberfläche leert sich erst jetzt.
-    let _ = app.emit_to("main", "jarvis", UiEvent::ConversationCleared);
+    state.host.emit(UiEvent::ConversationCleared);
     if cancelled {
-        let _ = app.emit_to("main", "jarvis", UiEvent::JobsChanged);
+        state.host.emit(UiEvent::JobsChanged);
     }
     Ok(())
 }
@@ -2860,6 +2921,14 @@ fn open_conversation(
     state: State<'_, AppState>,
     id: i64,
 ) -> Result<Vec<serde_json::Value>, String> {
+    Ok(open_conversation_core(&state, id)?
+        .into_iter()
+        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
+        .collect())
+}
+
+/// Wie `open_conversation`, liefert die Zeilen als (Rolle, Text).
+fn open_conversation_core(state: &AppState, id: i64) -> Result<Vec<(String, String)>, String> {
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
     }
@@ -2884,19 +2953,16 @@ fn open_conversation(
     agent::trim_history(&mut rebuilt, security::MAX_HISTORY_BYTES);
     *state.history.lock().unwrap() = rebuilt;
     *state.conversation.lock().unwrap() = Some(id);
-    Ok(lines
-        .into_iter()
-        .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
-        .collect())
+    Ok(lines)
 }
 
 /// Löscht ein gespeichertes Gespräch. Ist es das laufende, beginnt ein neues.
 #[tauri::command]
-fn delete_conversation(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    id: i64,
-) -> Result<bool, String> {
+fn delete_conversation(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
+    delete_conversation_core(&state, id)
+}
+
+fn delete_conversation_core(state: &AppState, id: i64) -> Result<bool, String> {
     if state.busy.swap(true, Ordering::SeqCst) {
         return Err("Bitte warte, bis die laufende Antwort beendet ist.".into());
     }
@@ -2909,14 +2975,19 @@ fn delete_conversation(
     if *current == Some(id) {
         *current = None;
         state.history.lock().unwrap().clear();
-        let _ = app.emit_to("main", "jarvis", UiEvent::ConversationCleared);
+        state.host.emit(UiEvent::ConversationCleared);
     }
     Ok(deleted)
 }
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(&url).map_err(|_| "Ungültige Adresse".to_string())?;
+    let parsed = parse_http_url(&url)?;
+    open::that(parsed.as_str()).map_err(|e| e.to_string())
+}
+
+fn parse_http_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Ungültige Adresse".to_string())?;
     if !["http", "https"].contains(&parsed.scheme())
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
@@ -2924,18 +2995,12 @@ fn open_url(url: String) -> Result<(), String> {
     {
         return Err("Nur HTTP(S)-Links ohne Zugangsdaten sind erlaubt.".into());
     }
-    open::that(parsed.as_str()).map_err(|e| e.to_string())
+    Ok(parsed)
 }
 
 #[tauri::command]
-fn window_toggle_maximize(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = if w.is_maximized().unwrap_or(false) {
-            w.unmaximize()
-        } else {
-            w.maximize()
-        };
-    }
+fn window_toggle_maximize(state: State<'_, AppState>) {
+    state.host.window(WindowAction::ToggleMaximize);
 }
 
 /// Das Lernkarten-Panel fragt direkt ab, ohne Modell; dieselben Rechte wie die Werkzeuge.
@@ -3148,7 +3213,7 @@ fn delete_routine(state: State<'_, AppState>, id: i64) -> Result<bool, String> {
 /// Alles, was eine Routine im Hintergrund braucht.
 #[derive(Clone)]
 struct RoutineEnv {
-    app: AppHandle,
+    host: HostRef,
     db: Arc<Db>,
     settings: Arc<Mutex<Settings>>,
     secrets: Arc<Secrets>,
@@ -3163,8 +3228,8 @@ fn start_schedule_worker(env: RoutineEnv) {
     let env = Arc::new(env);
     // Ids laufender Routinen: dieselbe Routine startet nie doppelt, Erinnerungen laufen weiter.
     let running: Arc<std::sync::Mutex<std::collections::HashSet<i64>>> = Arc::default();
-    tauri::async_runtime::spawn(async move {
-        let emit = emitter(&env.app);
+    crate::runtime::spawn(async move {
+        let emit = emitter(&env.host);
         let mut routines_checked: Option<std::time::Instant> = None;
         loop {
             let now = unix_now();
@@ -3182,7 +3247,7 @@ fn start_schedule_worker(env: RoutineEnv) {
                 } else {
                     "Erinnerung".to_string()
                 };
-                desktop::notify(&env.app, &title, &text);
+                env.host.notify(&title, &text);
             }
             if routines_checked.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(20))
             {
@@ -3194,7 +3259,7 @@ fn start_schedule_worker(env: RoutineEnv) {
                     let env = env.clone();
                     let emit = emit.clone();
                     // Eigene Aufgabe: eine lange oder abstürzende Routine hält die Erinnerungen nicht auf.
-                    tauri::async_runtime::spawn(async move {
+                    crate::runtime::spawn(async move {
                         let _slot = slot;
                         run_routine(&env, &emit, id, prompt, at, days).await;
                     });
@@ -3314,28 +3379,22 @@ async fn run_routine(
     });
     let title: String = prompt.chars().take(40).collect();
     let body: String = result.chars().take(200).collect();
-    desktop::notify(&env.app, &format!("Routine: {title}"), &body);
+    env.host.notify(&format!("Routine: {title}"), &body);
 }
 
 #[tauri::command]
-fn window_minimize(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.minimize();
-    }
+fn window_minimize(state: State<'_, AppState>) {
+    state.host.window(WindowAction::Minimize);
 }
 
 #[tauri::command]
-fn window_hide(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
+fn window_hide(state: State<'_, AppState>) {
+    state.host.window(WindowAction::Hide);
 }
 
 #[tauri::command]
-fn window_close(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.close();
-    }
+fn window_close(state: State<'_, AppState>) {
+    state.host.window(WindowAction::Close);
 }
 
 fn agent_system_prompt(settings: &Settings) -> String {
@@ -3388,7 +3447,57 @@ fn own_page(host: Option<&str>) -> bool {
     matches!(host, Some("tauri.localhost" | "localhost" | "127.0.0.1"))
 }
 
+/// Hintergrund-Aufgaben, die mit jeder Oberfläche laufen (Tauri oder nativ).
+fn start_background(state: &AppState) {
+    tools::earnings::start_worker(state.db.clone(), state.settings.clone(), state.http.clone());
+    learning::start_worker(
+        state.learner.clone(),
+        state.db.clone(),
+        state.busy.clone(),
+        emitter(&state.host),
+    );
+    start_schedule_worker(RoutineEnv {
+        host: state.host.clone(),
+        db: state.db.clone(),
+        settings: state.settings.clone(),
+        secrets: state.secrets.clone(),
+        http: state.http.clone(),
+        chatgpt_lock: state.chatgpt_lock.clone(),
+        registry: state.registry.clone(),
+    });
+    {
+        let services = state.services.clone();
+        crate::runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                services.autopilot_tick().await;
+                services.engine_tick().await;
+            }
+        });
+    }
+    let connectors = state.settings.lock().unwrap().connectors.clone();
+    if !connectors.is_empty() {
+        spawn_connector_refresh(&state, connectors);
+    }
+    crate::runtime::spawn(state.cloud.clone().run());
+    {
+        let settings = state.settings.lock().unwrap().clone();
+        telemetry::record("start");
+        telemetry::record(&format!("provider:{}", settings.provider));
+        telemetry::record(&format!("tts:{}", settings.tts_engine));
+    }
+    crate::runtime::spawn(state.telemetry.clone().run());
+}
+
+/// James mit nativer Oberfläche (Slint) statt WebView.
+#[cfg(feature = "native-ui")]
+pub fn run_native() {
+    native_ui::run()
+}
+
 pub fn run() {
+    // Tauri nutzt dieselbe Laufzeit wie der Kern (Hintergrund-Aufgaben, native Oberfläche).
+    tauri::async_runtime::set(runtime::handle());
     tauri::Builder::default()
         // Das Mikrofon für James' eigene Seite ohne Rückfrage von WebView2 erlauben. Ob James zuhört,
         // regeln die Einstellungen; Windows' Datenschutz für das Mikrofon gilt weiterhin.
@@ -3411,50 +3520,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let state = AppState::new(&app.handle().clone())?;
+            let host: HostRef = Arc::new(desktop::TauriHost(app.handle().clone()));
+            let state = AppState::new(host.clone(), app.path().app_config_dir()?)?;
             desktop::setup(app.handle(), &state.settings.lock().unwrap().hotkey)?;
-            tools::earnings::start_worker(
-                state.db.clone(),
-                state.settings.clone(),
-                state.http.clone(),
-            );
-            learning::start_worker(
-                state.learner.clone(),
-                state.db.clone(),
-                state.busy.clone(),
-                emitter(app.handle()),
-            );
-            start_schedule_worker(RoutineEnv {
-                app: app.handle().clone(),
-                db: state.db.clone(),
-                settings: state.settings.clone(),
-                secrets: state.secrets.clone(),
-                http: state.http.clone(),
-                chatgpt_lock: state.chatgpt_lock.clone(),
-                registry: state.registry.clone(),
-            });
-            {
-                let (services, handle) = (state.services.clone(), app.handle().clone());
-                tauri::async_runtime::spawn(async move {
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                        services.autopilot_tick(&handle).await;
-                        services.engine_tick().await;
-                    }
-                });
-            }
-            let connectors = state.settings.lock().unwrap().connectors.clone();
-            if !connectors.is_empty() {
-                spawn_connector_refresh(&state, connectors);
-            }
-            tauri::async_runtime::spawn(state.cloud.clone().run());
-            {
-                let settings = state.settings.lock().unwrap().clone();
-                telemetry::record("start");
-                telemetry::record(&format!("provider:{}", settings.provider));
-                telemetry::record(&format!("tts:{}", settings.tts_engine));
-            }
-            tauri::async_runtime::spawn(state.telemetry.clone().run());
+            start_background(&state);
             app.manage(state);
             Ok(())
         })

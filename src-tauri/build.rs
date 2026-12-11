@@ -60,6 +60,13 @@ fn bundle_engine_libs() {
 fn main() {
     use std::io::Write;
     bundle_engine_libs();
+    // Native Oberfläche: die .slint-Dateien werden beim Bauen zu Rust-Code.
+    #[cfg(feature = "native-ui")]
+    slint_build::compile_with_config(
+        "ui/app.slint",
+        slint_build::CompilerConfiguration::new().with_style("fluent-dark".into()),
+    )
+    .expect("Slint-Oberfläche übersetzen");
     let planner = "products/Umzugskisten-Planer.html";
     println!("cargo:rerun-if-changed={planner}");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

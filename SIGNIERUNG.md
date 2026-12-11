@@ -29,7 +29,7 @@ Das Skript sucht `signtool.exe` aus dem Windows SDK und nimmt das einzige gülti
 - Zeitstempel-Dienst des eigenen Anbieters: `-TimestampUrl <Adresse>` (Standard: DigiCert).
 - Nur den Ablauf testen, ohne Kauf: Mit `-PfxPath <Datei>` und `-AllowUntrusted` signiert das Skript mit einem selbst erstellten Zertifikat. Windows vertraut so einer Signatur nicht.
 
-Zuerst wird `src-tauri\target\release\jarvis.exe` signiert, dann der Installer ohne nachträgliche Änderung der App gepackt und zuletzt der Installer selbst signiert. Jede Änderung an der EXE nach dem Signieren macht die Signatur ungültig.
+Zuerst wird `src-tauri\target\release\James.exe` signiert, dann der Installer ohne nachträgliche Änderung der App gepackt und zuletzt der Installer selbst signiert. Jede Änderung an der EXE nach dem Signieren macht die Signatur ungültig.
 
 **Was die Signatur bringt:** Smart App Control lässt Programme mit gültiger Signatur einer anerkannten Stelle laufen, auch wenn Microsoft sie noch nicht kennt. SmartScreen zeigt bei einem neuen Herausgeber anfangs trotzdem „Der Computer wurde durch Windows geschützt“, nennt dann aber deinen Namen als Herausgeber. Die Warnung verschwindet, sobald genug Leute das Programm geladen haben. Jede Version mit demselben Zertifikat signieren, damit dieser Ruf erhalten bleibt.
 
@@ -52,7 +52,7 @@ Nach der Einrichtung müssen im Repository unter **Settings → Secrets and vari
 
 Die App-Registrierung benötigt die Rolle **Artifact Signing Certificate Profile Signer** und eine passende GitHub-OIDC-Vertrauensbeziehung für den Zweig oder Tag, von dem der Workflow ausgeführt wird. Tag-Releases brauchen alle sechs Secrets. Bei einer teilweise eingerichteten Signierung stoppt auch ein manueller Lauf und nennt die fehlenden Secrets. Ein manueller Lauf ohne Signier-Secrets liefert einen Test-Installer.
 
-Der Workflow baut zuerst `jarvis.exe`, signiert die App, packt sie ohne nachträgliche Änderung der App-Datei in den NSIS-Installer und signiert anschließend auch den Installer. Für ein signiertes Artefakt müssen beide Signaturen gültig sein und einen Zeitstempel haben. Andere Code-Signing-Zertifikate benötigen eine entsprechend angepasste Signierkonfiguration. [Tauri: Windows-Code-Signing](https://v2.tauri.app/distribute/sign/windows/)
+Der Workflow baut zuerst `James.exe`, signiert die App, packt sie ohne nachträgliche Änderung der App-Datei in den NSIS-Installer und signiert anschließend auch den Installer. Für ein signiertes Artefakt müssen beide Signaturen gültig sein und einen Zeitstempel haben. Andere Code-Signing-Zertifikate benötigen eine entsprechend angepasste Signierkonfiguration. [Tauri: Windows-Code-Signing](https://v2.tauri.app/distribute/sign/windows/)
 
 ## Build ausführen
 

@@ -3,17 +3,33 @@ name = "jarvis"
 version = "1.1.2"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
+default-run = "jarvis"
 
 [lib]
 name = "jarvis_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Native Oberfläche mit Slint statt WebView (Programm james-native), siehe docs/NATIVE-OBERFLAECHE.md.
+native-ui = ["dep:dirs", "dep:slint", "dep:slint-build"]
+native-voice = ["dep:ort", "dep:rodio", "dep:rustfft"]
+
+[[bin]]
+name = "jarvis"
+path = "src/main.rs"
+
+[[bin]]
+name = "james-native"
+path = "src/bin/james-native.rs"
+required-features = ["native-ui"]
+
 [build-dependencies]
+slint-build = { version = "1", optional = true }
 zip = { version = "4", default-features = false }
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
@@ -49,6 +65,13 @@ llama-cpp-2 = { version = "0.1.161", features = ["dynamic-backends"] }
 # Für das Komprimieren von Modellen (llama_model_quantize); dieselbe Fassung wie llama-cpp-2.
 llama-cpp-sys-2 = "0.1.161"
 minijinja = { version = "2", features = ["json", "loop_controls"] }
+# Native Stimme: Sprachausgabe (Supertonic) und Spracherkennung (Whisper) mit ONNX Runtime,
+# Wiedergabe direkt über den Lautsprecher (WASAPI) statt im WebView.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-31"] }
+rodio = { version = "0.23", optional = true, default-features = false, features = ["playback", "wav", "mp3"] }
+rustfft = { version = "6", optional = true }
+dirs = { version = "7", optional = true }
+slint = { version = "1", optional = true }
 minijinja-contrib = { version = "2", features = ["pycompat"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -59,6 +82,7 @@ windows = { version = "0.58", features = [
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",
+  "Media_SpeechSynthesis",
   "Storage_Streams",
   "Win32_Security_Cryptography",
   "Win32_System_Com",

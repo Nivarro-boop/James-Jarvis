@@ -162,6 +162,7 @@ impl ToolPermissions {
             "add_income" | "list_income" => self.business,
             "remember"
             | "forget_memory"
+            | "recall_memory"
             | "save_skill"
             | "use_skill"
             | "list_skills"

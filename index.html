@@ -18,24 +18,24 @@
       .splash-mark svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
       .splash-ring { fill: none; stroke: url(#splash-grad); stroke-width: 3; stroke-linecap: round;
         stroke-dasharray: 277; stroke-dashoffset: 277; transform-origin: 60px 60px; transform: rotate(-90deg);
-        animation: splash-draw 900ms cubic-bezier(.65,0,.35,1) forwards, splash-spin 2.4s linear 900ms infinite; }
+        animation: splash-draw 560ms cubic-bezier(.65,0,.35,1) forwards, splash-spin 2.4s linear 560ms infinite; }
       .splash-ring.slow { stroke: #ffffff14; stroke-dasharray: none; stroke-dashoffset: 0; animation: none; }
       .splash-dot { position: absolute; inset: 34px; border-radius: 50%;
         background: radial-gradient(circle at 35% 30%, #c9ceff, #5b6cff 55%, #2a2f7a);
         box-shadow: 0 0 40px #5b6cff99, 0 0 90px #5ed3c455; transform: scale(0);
-        animation: splash-pop 520ms cubic-bezier(.34,1.56,.64,1) 260ms forwards, splash-breathe 1.8s ease-in-out 800ms infinite; }
+        animation: splash-pop 300ms cubic-bezier(.34,1.56,.64,1) 60ms forwards, splash-breathe 1.8s ease-in-out 420ms infinite; }
       .splash-word { font-size: 30px; font-weight: 650; letter-spacing: .5em; margin-right: -.5em; opacity: 0;
-        transform: translateY(8px); animation: splash-rise 600ms cubic-bezier(.2,.8,.2,1) 420ms forwards; }
+        transform: translateY(8px); animation: splash-rise 220ms cubic-bezier(.2,.8,.2,1) 90ms forwards; }
       .splash-bar { width: 140px; height: 3px; border-radius: 3px; background: #ffffff12; overflow: hidden; opacity: 0;
-        animation: splash-rise 400ms ease 700ms forwards; }
+        animation: splash-rise 240ms ease 480ms forwards; }
       .splash-bar span { display: block; width: 40%; height: 100%; border-radius: inherit;
         background: linear-gradient(90deg, #5b6cff, #5ed3c4); animation: splash-load 1.1s ease-in-out infinite; }
       /* Abgang: Eine Farbwelle füllt das Fenster, dann gibt sie die App frei. */
       #splash::after { content: ""; position: absolute; inset: 0;
         background: linear-gradient(135deg, #5b6cff, #5ed3c4); clip-path: circle(0 at 50% 45%); }
-      #splash.out::after { animation: splash-wave 520ms cubic-bezier(.7,0,.3,1) forwards; }
-      #splash.out { animation: splash-fade 380ms ease 480ms forwards; }
-      #splash.out .splash-core { animation: splash-zoom 520ms cubic-bezier(.7,0,.3,1) forwards; }
+      #splash.out::after { animation: splash-wave 250ms cubic-bezier(.7,0,.3,1) forwards; }
+      #splash.out { animation: splash-fade 190ms ease 130ms forwards; }
+      #splash.out .splash-core { animation: splash-zoom 250ms cubic-bezier(.7,0,.3,1) forwards; }
       @keyframes splash-draw { to { stroke-dashoffset: 70; } }
       @keyframes splash-spin { to { transform: rotate(270deg); } }
       @keyframes splash-pop { to { transform: scale(1); } }

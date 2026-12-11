@@ -1042,26 +1042,20 @@ dialog.settings.models { width: min(880px, calc(100% - 32px)); max-height: min(9
 
 /* Start: Nach dem Startbild gleiten Leiste, Kopf, Inhalt und Eingabe gestaffelt herein. */
 html.booting .app > .sidebar, html.booting .workspace > * { opacity: 0; }
-html.entering .app > .sidebar { animation: enter-side 620ms cubic-bezier(.2,.8,.2,1) 340ms both; }
-html.entering .workspace > .titlebar { animation: enter-down 560ms cubic-bezier(.2,.8,.2,1) 420ms both; }
-html.entering .workspace > .stage { animation: enter-stage 760ms cubic-bezier(.2,.8,.2,1) 480ms both; }
-html.entering .workspace > :last-child { animation: enter-up 620ms cubic-bezier(.2,.8,.2,1) 600ms both; }
-html.entering .app > .sidebar .navigation > * { animation: enter-side 520ms cubic-bezier(.2,.8,.2,1) both; }
-html.entering .app > .sidebar .navigation > :nth-child(1) { animation-delay: 460ms; }
-html.entering .app > .sidebar .navigation > :nth-child(2) { animation-delay: 510ms; }
-html.entering .app > .sidebar .navigation > :nth-child(3) { animation-delay: 560ms; }
-html.entering .app > .sidebar .navigation > :nth-child(4) { animation-delay: 610ms; }
-html.entering .app > .sidebar .navigation > :nth-child(n+5) { animation-delay: 660ms; }
+html.entering .app > .sidebar { animation: enter-side 260ms cubic-bezier(.2,.8,.2,1) 100ms both; }
+html.entering .workspace > .titlebar { animation: enter-down 240ms cubic-bezier(.2,.8,.2,1) 130ms both; }
+html.entering .workspace > .stage { animation: enter-stage 300ms cubic-bezier(.2,.8,.2,1) 150ms both; }
+html.entering .workspace > :last-child { animation: enter-up 260ms cubic-bezier(.2,.8,.2,1) 180ms both; }
 @keyframes enter-side { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
 @keyframes enter-down { from { opacity: 0; transform: translateY(-12px); } to { opacity: 1; transform: none; } }
 @keyframes enter-up { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
-@keyframes enter-stage { from { opacity: 0; transform: scale(.965); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes enter-stage { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   html.entering .app *, html.entering .app > .sidebar, html.entering .workspace > * { animation: none !important; }
 }
 html.booting dialog { visibility: hidden; }
 html.booting dialog::backdrop { opacity: 0; }
-html.entering dialog[open] { animation: enter-up 560ms cubic-bezier(.2,.8,.2,1) 420ms both; }
+html.entering dialog[open] { animation: enter-up 260ms cubic-bezier(.2,.8,.2,1) 130ms both; }
 
 /* ---- Lernen: Erklär-Modus, Lernbereich, Schwächen ---- */
 .explain { display: grid; gap: 12px; outline: none; }

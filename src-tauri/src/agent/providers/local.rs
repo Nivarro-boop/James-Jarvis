@@ -216,7 +216,7 @@ mod tests {
         let mut text = String::new();
         let mut calls = Vec::new();
         let started = Instant::now();
-        tauri::async_runtime::block_on(async {
+        crate::runtime::block_on(async {
             let mut sink = |chunk: Chunk| match chunk {
                 Chunk::Text(piece) => text.push_str(&piece),
                 Chunk::ToolCall(call) => calls.push(call),

@@ -1,0 +1,815 @@
+// James – native Oberfläche (Slint). Ersetzt Schritt für Schritt die React-Oberfläche im WebView.
+// Farben und Abstände folgen src/styles.css, damit beide Oberflächen gleich aussehen.
+
+import { AboutSlint, Button, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+
+export global Theme {
+    out property <color> bg: #111113;
+    out property <color> surface: #18181b;
+    out property <color> raised: #1f1f23;
+    out property <color> code-bg: #0c0c0e;
+    out property <color> line: #ffffff12;
+    out property <color> line-strong: #ffffff21;
+    out property <color> text: #ededf0;
+    out property <color> muted: #9d9da8;
+    out property <color> accent: #9aa5ff;
+    out property <color> accent-solid: #5b6cff;
+    out property <color> accent-2: #5ed3c4;
+    out property <color> ok: #5fd3a3;
+    out property <color> bad: #ff7a8f;
+    out property <string> mono: "Cascadia Mono";
+}
+
+/// Ein Stück einer Antwort: Fließtext mit Markdown oder ein Codeblock.
+export struct Segment {
+    code: bool,
+    rich: styled-text,
+    plain: string,
+}
+
+export struct ChatItem {
+    user: bool,
+    segments: [Segment],
+    text: string,
+    streaming: bool,
+    note: string,
+}
+
+export struct HistoryItem {
+    id: string,
+    title: string,
+    updated: string,
+}
+
+export struct MemoryItem {
+    id: string,
+    fact: string,
+}
+
+export struct ActivityItem {
+    label: string,
+    status: string,
+}
+
+/// Der leuchtende Kreis. Bewegt sich nur, wenn James nicht ruht (sonst kein Neuzeichnen).
+component Orb inherits Rectangle {
+    in property <string> mode: "idle";
+    in property <length> size: 64px;
+    callback activated();
+    width: size;
+    height: size;
+    property <float> t: root.mode == "idle" ? 0 : animation-tick() / 1ms;
+    property <float> speed: root.mode == "thinking" ? 0.004 : root.mode == "speaking" ? 0.007 : 0.0025;
+    property <float> wave: root.mode == "idle" ? 0.35 : (sin(root.t * root.speed * 1rad) + 1) / 2;
+    property <color> tint: root.mode == "thinking" ? Theme.accent-2 : Theme.accent;
+
+    Rectangle {
+        width: parent.width * (0.9 + 0.2 * root.wave);
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, #5b6cff55 0%, #5b6cff00 70%);
+    }
+
+    Rectangle {
+        width: parent.width * (0.58 + 0.06 * root.wave);
+        height: self.width;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: @linear-gradient(135deg, root.tint 0%, Theme.accent-solid 100%);
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #5b6cff88;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.activated();
+        }
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 26px;
+    width: label.preferred-width + 20px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    border-width: 1px;
+    border-color: Theme.line;
+    label := Text {
+        text: root.text;
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// Eine Zeile in Verlauf oder Gedächtnis: Text, optional anklickbar, mit Löschen-Knopf.
+component ListRow inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> clickable;
+    callback clicked();
+    callback delete();
+    min-height: 44px;
+    border-radius: 10px;
+    background: touch.has-hover && root.clickable ? Theme.raised : transparent;
+    touch := TouchArea {
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => {
+            if (root.clickable) {
+                root.clicked();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                color: Theme.muted;
+                font-size: 11px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SmallButton {
+                text: "Löschen";
+                clicked => {
+                    root.delete();
+                }
+            }
+        }
+    }
+}
+
+component Message inherits VerticalLayout {
+    in property <ChatItem> item;
+    callback link-clicked(string);
+    callback copy-text(string);
+    spacing: 8px;
+
+    if root.item.user: HorizontalLayout {
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        Rectangle {
+            horizontal-stretch: 0;
+            max-width: 560px;
+            background: Theme.raised;
+            border-radius: 14px;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: root.item.text;
+                    color: Theme.text;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    if !root.item.user: VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: "James";
+            color: Theme.muted;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        for seg in root.item.segments: VerticalLayout {
+            if seg.code: Rectangle {
+                background: Theme.code-bg;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 12px;
+                    TextInput {
+                        text: seg.plain;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-family: Theme.mono;
+                        font-size: 13px;
+                        color: Theme.text;
+                    }
+                }
+            }
+            if !seg.code: StyledText {
+                text: seg.rich;
+                selectable: true;
+                default-color: Theme.text;
+                default-font-size: 15px;
+                link-color: Theme.accent;
+                link-clicked(link) => {
+                    root.link-clicked(link);
+                }
+            }
+        }
+
+        if root.item.note != "": Text {
+            text: root.item.note;
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        if !root.item.streaming && root.item.text != "": HorizontalLayout {
+            alignment: start;
+            SmallButton {
+                text: "Kopieren";
+                clicked => {
+                    root.copy-text(root.item.text);
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "James";
+    icon: @image-url("../icons/128x128.png");
+    preferred-width: 1040px;
+    preferred-height: 760px;
+    min-width: 520px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+
+    in property <[ChatItem]> messages;
+    in property <[ActivityItem]> activities;
+    /// idle | listening | thinking | speaking
+    in property <string> mode: "idle";
+    in property <string> status-text;
+    in property <bool> busy;
+    in property <string> model-name;
+    in property <bool> model-local;
+    in property <bool> setup-hint;
+    in property <string> error-text;
+    in property <string> notice-text;
+    in property <bool> confirm-open;
+    in property <string> confirm-title;
+    in property <string> confirm-detail;
+    in property <string> confirm-action;
+    property <bool> following-latest: true;
+    in property <string> user-name;
+    in-out property <string> draft;
+    /// Offene Seitenansicht: "" (keine), "history", "memory" oder "about".
+    in-out property <string> page;
+    in property <[HistoryItem]> history;
+    in property <[MemoryItem]> memories;
+    in property <int> max-memories;
+    in property <string> version;
+    in-out property <string> memory-draft;
+
+    callback send(string);
+    callback stop();
+    callback new-conversation();
+    callback confirm(bool);
+    callback open-link(string);
+    callback copy-text(string);
+    callback dismiss-error();
+    callback dismiss-notice();
+    callback open-page(string);
+    callback open-conversation(string);
+    callback delete-conversation(string);
+    callback add-memory(string);
+    callback delete-memory(string);
+
+    /// Nach neuem Text ganz nach unten rollen.
+    public function scroll-to-end() {
+        root.following-latest = true;
+        scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
+    }
+
+    public function follow-latest() {
+        if (root.following-latest) {
+            root.scroll-to-end();
+        }
+    }
+
+    function submit() {
+        if (!root.busy && !root.confirm-open && root.page == "") {
+            root.send(root.draft);
+        }
+    }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+
+        // Kopfzeile
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 20px;
+            padding-right: 16px;
+            spacing: 12px;
+            Text {
+                text: "James";
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            if root.model-name != "": Rectangle {
+                height: 26px;
+                width: chip.preferred-width + 20px;
+                border-radius: 13px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.line;
+                chip := Text {
+                    text: root.model-local ? root.model-name + "  · lokal" : root.model-name;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            if root.messages.length > 0: SmallButton {
+                y: 4px;
+                text: "＋ Neues Gespräch";
+                clicked => {
+                    root.new-conversation();
+                }
+            }
+
+            SmallButton {
+                y: 4px;
+                text: "Verlauf";
+                clicked => {
+                    root.open-page("history");
+                }
+            }
+
+            SmallButton {
+                y: 4px;
+                text: "Gedächtnis";
+                clicked => {
+                    root.open-page("memory");
+                }
+            }
+
+            SmallButton {
+                y: 4px;
+                text: "Über";
+                clicked => {
+                    root.open-page("about");
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // Gespräch oder Begrüßung
+        Rectangle {
+            vertical-stretch: 1;
+
+            scroller := ScrollView {
+                width: 100%;
+                height: 100%;
+                visible: root.messages.length > 0;
+                scrolled => {
+                    root.following-latest = scroller.content-y <= scroller.visible-height - scroller.content-height + 32px;
+                }
+                HorizontalLayout {
+                    width: scroller.visible-width;
+                    alignment: center;
+                    VerticalLayout {
+                        width: min(760px, scroller.visible-width - 48px);
+                        padding-top: 24px;
+                        padding-bottom: 24px;
+                        spacing: 22px;
+                        for item in root.messages: Message {
+                            item: item;
+                            link-clicked(link) => {
+                                root.open-link(link);
+                            }
+                            copy-text(text) => {
+                                root.copy-text(text);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.messages.length > 0 && !root.following-latest: SmallButton {
+                x: parent.width - self.width - 24px;
+                y: parent.height - self.height - 8px;
+                text: "↓ Neueste";
+                clicked => { root.scroll-to-end(); }
+            }
+
+            if root.messages.length == 0: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                alignment: center;
+                spacing: 18px;
+                HorizontalLayout {
+                    alignment: center;
+                    Orb {
+                        size: 220px;
+                        mode: root.mode;
+                    }
+                }
+
+                Text {
+                    text: root.user-name == "" ? "Hallo, ich bin James." : "Hallo " + root.user-name + ", ich bin James.";
+                    color: Theme.text;
+                    font-size: 26px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.setup-hint
+                        ? "Richte bei Bedarf zuerst ein Modell in der regulären James-App ein."
+                        : "Schreib unten, was ich für dich tun soll.";
+                    color: Theme.muted;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Laufende Werkzeuge
+        if root.activities.length > 0: HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: start;
+            for a in root.activities: Rectangle {
+                height: 26px;
+                width: act.preferred-width + 20px;
+                border-radius: 13px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: a.status == "error" || a.status == "denied" ? Theme.bad : Theme.line;
+                act := Text {
+                    text: (a.status == "running" ? "◌ " : a.status == "done" ? "✓ " : a.status == "error" ? "! " : "✕ ") + a.label;
+                    color: a.status == "done" ? Theme.ok : Theme.muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Eingabe
+        HorizontalLayout {
+            padding: 16px;
+            padding-top: 10px;
+            spacing: 12px;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+                Orb {
+                    size: 52px;
+                    mode: root.mode;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                max-width: 760px;
+                min-height: 64px;
+                border-radius: 16px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+
+                    keys := FocusScope {
+                        horizontal-stretch: 1;
+                        min-height: 48px;
+                        preferred-height: 72px;
+                        forward-focus: input;
+                        // Enter schickt ab, Umschalt+Enter macht eine neue Zeile.
+                        capture-key-pressed(event) => {
+                            if (event.text == Key.Return && !event.modifiers.shift) {
+                                root.submit();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        input := TextEdit {
+                            width: 100%;
+                            height: 100%;
+                            text <=> root.draft;
+                            placeholder-text: root.status-text != "" ? root.status-text : "Schreib James etwas …";
+                            wrap: word-wrap;
+                            font-size: 15px;
+                            enabled: !root.confirm-open && root.page == "";
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: root.busy ? "Stopp" : "Senden";
+                            primary: !root.busy;
+                            enabled: !root.confirm-open && root.page == "";
+                            clicked => {
+                                if (root.busy) {
+                                    root.stop();
+                                } else {
+                                    root.submit();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Seitenansicht: Verlauf, Gedächtnis, Über James
+    if root.page != "": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000066;
+        TouchArea {
+            clicked => {
+                root.page = "";
+            }
+        }
+        Rectangle {
+            x: parent.width - self.width;
+            width: min(400px, parent.width);
+            height: 100%;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.page == "history" ? "Verlauf" : root.page == "memory" ? "Gedächtnis" : "Über James";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    SmallButton {
+                        text: "Schließen";
+                        clicked => {
+                            root.page = "";
+                        }
+                    }
+                }
+
+                if root.page == "history": VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+                    if root.history.length == 0: Text {
+                        text: "Noch keine gespeicherten Gespräche.";
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for h in root.history: ListRow {
+                                text: h.title;
+                                detail: h.updated;
+                                clickable: true;
+                                clicked => {
+                                    root.open-conversation(h.id);
+                                }
+                                delete => {
+                                    root.delete-conversation(h.id);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.page == "memory": VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+                    Text {
+                        text: "Was James sich über dich merkt (" + root.memories.length + " von " + root.max-memories + ").";
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            text <=> root.memory-draft;
+                            placeholder-text: "Neuer Eintrag …";
+                            enabled: !root.confirm-open;
+                            accepted => {
+                                root.add-memory(root.memory-draft);
+                            }
+                        }
+                        Button {
+                            text: "Merken";
+                            enabled: !root.confirm-open;
+                            clicked => {
+                                root.add-memory(root.memory-draft);
+                            }
+                        }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for m in root.memories: ListRow {
+                                text: m.fact;
+                                delete => {
+                                    root.delete-memory(m.id);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.page == "about": VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: start;
+                        Orb {
+                            size: 72px;
+                            mode: root.mode;
+                        }
+                    }
+                    Text {
+                        text: "James " + root.version;
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Dein persönlicher Assistent für Windows. Diese Oberfläche läuft nativ, ohne WebView.";
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    // Pflichtangabe der Slint-Lizenz (Royalty-free License 2.0).
+                    AboutSlint {
+                        width: 200px;
+                    }
+                }
+            }
+        }
+    }
+
+    // Hinweis (z. B. Ansicht, die es nativ noch nicht gibt)
+    if root.notice-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 64px;
+        width: min(560px, parent.width - 32px);
+        height: notice.preferred-height + 24px;
+        border-radius: 12px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        notice := Text {
+            x: 14px;
+            width: parent.width - 28px;
+            text: root.notice-text;
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            clicked => {
+                root.dismiss-notice();
+            }
+        }
+    }
+
+    // Fehlermeldung
+    if root.error-text != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 110px;
+        width: min(560px, parent.width - 32px);
+        height: err.preferred-height + 24px;
+        border-radius: 12px;
+        background: #3a1820;
+        border-width: 1px;
+        border-color: Theme.bad;
+        err := Text {
+            x: 14px;
+            width: parent.width - 28px;
+            text: root.error-text;
+            color: Theme.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            clicked => {
+                root.dismiss-error();
+            }
+        }
+    }
+
+    // Freigabe
+    if root.confirm-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000aa;
+        TouchArea { }
+        Rectangle {
+            width: min(480px, parent.width - 32px);
+            height: min(card.preferred-height, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            card := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text {
+                    text: root.confirm-title;
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 48px;
+                    preferred-height: min(details.preferred-height, 220px);
+                    details := Text {
+                        width: parent.width;
+                        text: root.confirm-detail;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "Ablehnen";
+                        clicked => {
+                            root.confirm(false);
+                        }
+                    }
+
+                    Button {
+                        text: root.confirm-action;
+                        primary: true;
+                        clicked => {
+                            root.confirm(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

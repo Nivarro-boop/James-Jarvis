@@ -1775,7 +1775,7 @@ fn clipboard_text() -> Result<String> {
     }
 }
 
-fn set_clipboard_text(text: &str) -> Result<()> {
+pub(crate) fn set_clipboard_text(text: &str) -> Result<()> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
