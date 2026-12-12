@@ -38,7 +38,7 @@ export interface OllamaState { installed: boolean; running: boolean; models: Ins
 /** Modell der eingebauten Engine auf diesem PC; bei mehrteiligen Modellen der erste Teil. */
 export interface EngineFile { file: string; size: number; quant: string; incomplete: boolean }
 /** Was die eingebaute Engine gerade im Arbeitsspeicher hält. */
-export interface EngineLoaded { file: string; size: number; context: number }
+export interface EngineLoaded { file: string; size: number; context: number; gpu_layers?: number; layers?: number }
 export interface EngineState { files: EngineFile[]; loaded: EngineLoaded | null; pulling: { model: string; progress: number; kind?: "pull" | "compress" } | null; system: SystemInfo; gpu: boolean; folder: string }
 /** Ein Modell, das Ollama gerade im Speicher hält: `model` ist der Name für Ollama, `name` der installierte. */
 export interface LoadedModel { model: string; name: string; size: number; vram: number }
@@ -139,6 +139,13 @@ interface Backend {
   clearHistory(): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
+  /** Native Spracherkennung im Rust-Kern: fehlende Dateien [Datei, Adresse im Zwischenspeicher]. */
+  sttNativeMissing(): Promise<[string, string][]>;
+  sttNativeImport(file: string, data: string): Promise<boolean>;
+  sttNativePrepare(): Promise<void>;
+  /** 16-kHz-Mono als Base64 (Float32, Little Endian). */
+  sttNativeRecognize(audio: string, quick?: boolean): Promise<string>;
+  sttNativeKeep(on: boolean): Promise<void>;
   previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
   /** Lokaler Stimm-Server (Qwen3-TTS auf der Grafikkarte). */
@@ -148,7 +155,8 @@ interface Backend {
   /** WAV als Base64. */
   voiceServerSpeak(text: string, gender?: string): Promise<string>;
   /** Fällige Lernkarten eines Stapels (leer = alle) samt Übersicht; `weak` = Schwächen statt fälliger Karten. */
-  flashcardsSession(deck?: string, weak?: boolean): Promise<FlashcardSession>;
+  flashcardsSession(deck?: string, weak?: boolean, practice?: boolean): Promise<FlashcardSession>;
+  flashcardsCreate(deck: string, cards: { front: string; back: string }[]): Promise<MistakeResult>;
   /** Falsche Antworten aus Quiz und Erklär-Modus als Schwächen (Lernkarten) merken. */
   learnMistakes(deck: string, cards: { front: string; back: string }[]): Promise<MistakeResult>;
   telemetryStatus(): Promise<TelemetryStatus>;
@@ -255,13 +263,19 @@ async function realBackend(): Promise<Backend> {
     clearHistory: () => invoke("clear_history"),
     startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
+    sttNativeMissing: () => invoke("stt_native_missing"),
+    sttNativeImport: (file, data) => invoke("stt_native_import", { file, data }),
+    sttNativePrepare: () => invoke("stt_native_prepare"),
+    sttNativeRecognize: (audio, quick = false) => invoke("stt_native_recognize", { audio, quick }),
+    sttNativeKeep: on => invoke("stt_native_keep", { on }),
     previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
     voiceServerStatus: () => invoke("voice_server_status"),
     voiceServerInstall: () => invoke("voice_server_install"),
     voiceServerStart: () => invoke("voice_server_start"),
     voiceServerSpeak: (text, gender) => invoke("voice_server_speak", { text, gender: gender ?? null }),
-    flashcardsSession: (deck, weak) => invoke("flashcards_session", { deck: deck ?? "", weak: !!weak }),
+    flashcardsSession: (deck, weak, practice) => invoke("flashcards_session", { deck: deck ?? "", weak: !!weak, practice: !!practice }),
+    flashcardsCreate: (deck, cards) => invoke("flashcards_create", { deck, cards }),
     learnMistakes: (deck, cards) => invoke("learn_mistakes", { deck, cards }),
     telemetryStatus: () => invoke("telemetry_status"),
     telemetrySet: consent => invoke("telemetry_set", { consent }),

@@ -18,6 +18,8 @@ test("schedule matches the native plan", () => {
   assert.deepEqual([card.interval, card.reps, card.lapses, card.due], [0, 0, 1, 112]);
   assert.ok(Math.abs(card.ease - 2.3) < 1e-9);
   assert.equal(schedule({ ease: 2.5, interval: 0, reps: 0, lapses: 0, due: 0 }, "easy", 0).interval, 4);
+  const easy = schedule({ ease: 2.5, interval: 0, reps: 0, lapses: 0, due: 0 }, "easy", 0);
+  assert.equal(schedule(easy, "good", easy.due).interval, 11);
   const hard = schedule({ ease: 1.35, interval: 10, reps: 3, lapses: 0, due: 0 }, "hard", 0);
   assert.deepEqual([hard.interval, hard.ease], [12, 1.3]);
   assert.equal(schedule({ ease: 3, interval: 3000, reps: 9, lapses: 0, due: 0 }, "easy", 0).interval, 3650);

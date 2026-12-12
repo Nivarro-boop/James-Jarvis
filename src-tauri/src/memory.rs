@@ -255,6 +255,10 @@ mod tests {
         rank_episodes(&mut episodes, "Wie ging das Marillenknödel Rezept?");
         let order: Vec<&str> = episodes.iter().map(|(when, _)| when.as_str()).collect();
         assert_eq!(order, ["mittel", "alt", "neu"]);
+        // Ohne Frage (lokale KI) bleibt die Reihenfolge gleich, damit der Prompt-Anfang gleich bleibt.
+        let before = episodes.clone();
+        rank_episodes(&mut episodes, "");
+        assert_eq!(episodes, before);
     }
 
     #[test]

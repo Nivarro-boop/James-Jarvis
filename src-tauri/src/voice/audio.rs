@@ -85,7 +85,7 @@ pub fn envelope(samples: &[f32], rate: u32, channels: u16) -> Vec<f32> {
 
 /// Pegel an Stelle `time` (Sekunden), linear zwischen den Messpunkten.
 pub fn level_at(values: &[f32], time: f32) -> f32 {
-    if values.is_empty() || !(time >= 0.0) {
+    if values.is_empty() || !time.is_finite() || time < 0.0 {
         return 0.0;
     }
     let position = time / ENVELOPE_STEP;

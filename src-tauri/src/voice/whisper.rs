@@ -1,8 +1,8 @@
-//! Spracherkennung nativ: Whisper Base (8-Bit) mit ONNX Runtime auf der CPU.
+//! Spracherkennung nativ: Whisper (Base oder Small, 8-Bit) mit ONNX Runtime auf der CPU.
 //! Ablauf wie bei Whisper: 30-Sekunden-Fenster als Log-Mel-Spektrogramm, Encoder, dann der Decoder
 //! Token für Token (gierig) mit Zwischenspeicher. Sprache fest Deutsch, ohne Zeitmarken.
 
-use super::files::{self, WHISPER};
+use super::files::{self, ModelFiles};
 use super::supertonic::{ort_err, session};
 use anyhow::{anyhow, bail, Context, Result};
 use ort::session::{Session, SessionInputValue};
@@ -64,35 +64,55 @@ fn mel_filters() -> Vec<Vec<f32>> {
 
 /// Log-Mel-Spektrogramm eines 30-Sekunden-Fensters: [80 × 3000], wie Whispers Merkmalsextraktion.
 pub fn log_mel(audio: &[f32]) -> Vec<f32> {
-    let mut padded = vec![0.0f32; WINDOW_SAMPLES];
     let n = audio.len().min(WINDOW_SAMPLES);
-    padded[..n].copy_from_slice(&audio[..n]);
-    // Zentrierte Rahmen: an beiden Enden gespiegelt um N_FFT/2 verlängert.
     let half = N_FFT / 2;
-    let mut signal = Vec::with_capacity(WINDOW_SAMPLES + N_FFT);
-    signal.extend((1..=half).rev().map(|i| padded[i]));
-    signal.extend_from_slice(&padded);
-    signal.extend((0..half).map(|i| padded[WINDOW_SAMPLES - 2 - i]));
+    // Das Modell erwartet immer 3000 Rahmen. Hinter dem letzten überlappenden
+    // Fenster ist nur Stille, deren logarithmische Energie bereits feststeht.
+    let frames = (n + half).div_ceil(HOP).min(FRAMES);
+    let mut signal = vec![0.0; (frames - 1) * HOP + N_FFT];
+    signal[half..half + n].copy_from_slice(&audio[..n]);
+    // Am 30-Sekunden-Fenster spiegeln, nicht am Ende einer kürzeren Aufnahme.
+    for i in 0..half {
+        signal[half - i - 1] = signal[half + i + 1];
+    }
+    for i in half + WINDOW_SAMPLES..signal.len() {
+        signal[i] = signal[2 * (half + WINDOW_SAMPLES - 1) - i];
+    }
     let window: Vec<f32> = (0..N_FFT)
         .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())
         .collect();
-    let filters = mel_filters();
+    // Nur die tatsächlich belegten Frequenzbereiche der Dreiecksfilter multiplizieren.
+    static FILTERS: std::sync::LazyLock<Vec<(usize, Vec<f32>)>> = std::sync::LazyLock::new(|| {
+        mel_filters()
+            .into_iter()
+            .map(|weights| {
+                let start = weights.iter().position(|&w| w > 0.0).unwrap();
+                let end = weights.iter().rposition(|&w| w > 0.0).unwrap();
+                (start, weights[start..=end].to_vec())
+            })
+            .collect()
+    });
     let fft = FftPlanner::<f32>::new().plan_fft_forward(N_FFT);
     let bins = N_FFT / 2 + 1;
-    let mut mel = vec![0.0f32; N_MELS * FRAMES];
+    let mut mel = vec![1e-10f32.log10(); N_MELS * FRAMES];
     let mut buffer = vec![Complex::new(0.0f32, 0.0); N_FFT];
     let mut power = vec![0.0f32; bins];
-    for frame in 0..FRAMES {
+    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+    for frame in 0..frames {
         let start = frame * HOP;
         for i in 0..N_FFT {
             buffer[i] = Complex::new(signal[start + i] * window[i], 0.0);
         }
-        fft.process(&mut buffer);
+        fft.process_with_scratch(&mut buffer, &mut scratch);
         for k in 0..bins {
             power[k] = buffer[k].norm_sqr();
         }
-        for (m, filter) in filters.iter().enumerate() {
-            let energy: f32 = filter.iter().zip(&power).map(|(w, p)| w * p).sum();
+        for (m, (first, filter)) in FILTERS.iter().enumerate() {
+            let energy: f32 = filter
+                .iter()
+                .zip(&power[*first..])
+                .map(|(w, p)| w * p)
+                .sum();
             mel[m * FRAMES + frame] = energy.max(1e-10).log10();
         }
     }
@@ -140,8 +160,8 @@ pub struct Model {
     head_dim: usize,
 }
 
-fn read_json(file: &str) -> Result<Value> {
-    let path = files::path(&WHISPER, file);
+fn read_json(model: &ModelFiles, file: &str) -> Result<Value> {
+    let path = files::path(model, file);
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("{} lesen", path.display()))?;
     Ok(serde_json::from_str(&text)?)
@@ -161,11 +181,11 @@ fn id_list(config: &Value, key: &str) -> Vec<usize> {
 }
 
 impl Model {
-    pub fn load(threads: usize) -> Result<Model> {
-        if !files::stored(&WHISPER) {
+    pub fn load(model: &ModelFiles, threads: usize) -> Result<Model> {
+        if !files::stored(model) {
             bail!("Die Spracherkennung ist noch nicht geladen.");
         }
-        let generation = read_json("generation_config.json")?;
+        let generation = read_json(model, "generation_config.json")?;
         let id = |path: &[&str]| {
             path.iter()
                 .try_fold(&generation, |v, key| v.get(key))
@@ -188,7 +208,7 @@ impl Model {
             tokens[id] = text.to_string();
         };
         for file in ["vocab.json", "added_tokens.json"] {
-            if let Some(map) = read_json(file)?.as_object() {
+            if let Some(map) = read_json(model, file)?.as_object() {
                 for (text, id) in map {
                     if let Some(id) = id.as_u64() {
                         put(text, id);
@@ -197,11 +217,11 @@ impl Model {
             }
         }
         let encoder = session(
-            &files::path(&WHISPER, "onnx/encoder_model_quantized.onnx"),
+            &files::path(model, "onnx/encoder_model_quantized.onnx"),
             threads,
         )?;
         let decoder = session(
-            &files::path(&WHISPER, "onnx/decoder_model_merged_quantized.onnx"),
+            &files::path(model, "onnx/decoder_model_merged_quantized.onnx"),
             threads,
         )?;
         let past: Vec<&ort::value::Outlet> = decoder
@@ -227,6 +247,16 @@ impl Model {
                 .map(|v| *v as usize)
                 .unwrap_or(default)
         };
+        // Breite des Modells aus dem Encoder (Base 512, Small 768); Whisper rechnet mit 64 je Kopf.
+        let width = encoder
+            .outputs()
+            .iter()
+            .find(|o| o.name() == "last_hidden_state")
+            .and_then(|o| o.dtype().tensor_shape().map(|s| s.to_vec()))
+            .and_then(|s| s.last().copied())
+            .filter(|v| *v > 0)
+            .map(|v| v as usize)
+            .unwrap_or(512);
         Ok(Model {
             encoder,
             decoder,
@@ -238,7 +268,7 @@ impl Model {
             suppress: id_list(&generation, "suppress_tokens"),
             begin_suppress: id_list(&generation, "begin_suppress_tokens"),
             layers,
-            heads: dim(1, 8),
+            heads: dim(1, width / 64),
             head_dim: dim(3, 64),
         })
     }
@@ -415,6 +445,22 @@ mod tests {
     }
 
     #[test]
+    fn short_audio_matches_explicit_padding() {
+        let mut audio = vec![0.0; 121];
+        assert!(log_mel(&[]).iter().all(|&v| v == -1.5));
+        audio[1] = 0.75;
+        audio[120] = -0.5;
+        let short = log_mel(&audio);
+        audio.resize(WINDOW_SAMPLES, 0.0);
+        assert_eq!(short, log_mel(&audio));
+        audio[WINDOW_SAMPLES - 1] = 0.9;
+        let full = log_mel(&audio);
+        assert_ne!(short, full);
+        audio.push(1.0);
+        assert_eq!(full, log_mel(&audio));
+    }
+
+    #[test]
     fn byte_level_tokens_decode_umlauts() {
         let decoder = byte_decoder();
         // „ä“ ist UTF-8 C3 A4 und steht im Vokabular als „Ã¤“.
@@ -435,19 +481,45 @@ mod tests {
     #[ignore]
     #[cfg(windows)]
     fn recognizes_windows_voice() {
-        let wav = super::super::windows_tts::synthesize(
-            "Wie wird das Wetter morgen in Wien?",
-            "",
-            "",
-            1.0,
-        )
-        .unwrap();
-        let pcm = super::super::audio::decode(wav).unwrap();
-        let mono = super::super::audio::resample_mono(&pcm, SAMPLE_RATE as u32);
-        let mut model = Model::load(4).unwrap();
-        let start = std::time::Instant::now();
-        let text = model.recognize(&mono).unwrap();
-        println!("{text:?} in {:?}", start.elapsed());
-        assert!(text.to_lowercase().contains("wetter"), "{text}");
+        // Satz und Wörter, die das beste Modell sicher erkennen muss.
+        let sentences = [
+            ("Wie wird das Wetter morgen in Wien?", &["wetter"][..]),
+            ("Wie geht's dir, James?", &["geht", "dir"][..]),
+            (
+                "Hey James, mach das Licht im Wohnzimmer an.",
+                &["licht"][..],
+            ),
+            (
+                "Erinnere mich morgen um acht an den Zahnarzt.",
+                &["zahnarzt"][..],
+            ),
+        ];
+        let audio: Vec<_> = sentences
+            .iter()
+            .map(|(sentence, _)| {
+                let wav = super::super::windows_tts::synthesize(sentence, "", "", 1.0).unwrap();
+                let pcm = super::super::audio::decode(wav).unwrap();
+                super::super::audio::resample_mono(&pcm, SAMPLE_RATE as u32)
+            })
+            .collect();
+        for files in [&files::WHISPER, &files::WHISPER_SMALL] {
+            if !files::stored(files) {
+                println!("{} fehlt", files.name);
+                continue;
+            }
+            let start = std::time::Instant::now();
+            let mut model = Model::load(files, 4).unwrap();
+            println!("{} geladen in {:?}", files.name, start.elapsed());
+            for ((sentence, words), mono) in sentences.iter().zip(&audio) {
+                let start = std::time::Instant::now();
+                let text = model.recognize(mono).unwrap();
+                println!("  {sentence:?} -> {text:?} in {:?}", start.elapsed());
+                // Base versteht Deutsch schwächer; nur der erste Satz muss dort sitzen.
+                if files.name == files::WHISPER_SMALL.name || words == &["wetter"] {
+                    let lower = text.to_lowercase();
+                    assert!(words.iter().all(|word| lower.contains(word)), "{text}");
+                }
+            }
+        }
     }
 }

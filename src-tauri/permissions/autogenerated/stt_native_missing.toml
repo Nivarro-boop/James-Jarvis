@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stt-native-missing"
+description = "Enables the stt_native_missing command without any pre-configured scope."
+commands.allow = ["stt_native_missing"]
+
+[[permission]]
+identifier = "deny-stt-native-missing"
+description = "Denies the stt_native_missing command without any pre-configured scope."
+commands.deny = ["stt_native_missing"]

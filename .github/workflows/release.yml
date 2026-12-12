@@ -20,6 +20,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Vulkan lässt die eingebaute KI auf der Grafikkarte rechnen; llama.cpp braucht dafür
+      # beim Bauen die Shader-Werkzeuge aus dem SDK.
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.1
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

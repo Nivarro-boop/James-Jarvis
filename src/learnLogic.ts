@@ -32,7 +32,7 @@ export interface StudyStats {
 }
 
 /** `weak` = Schwächen üben statt fälliger Karten. */
-export interface FlashcardSession { deck: string; mode: "due" | "weak"; cards: Flashcard[]; stats: StudyStats }
+export interface FlashcardSession { deck: string; mode: "due" | "weak" | "practice"; cards: Flashcard[]; stats: StudyStats }
 
 export const GRADES: { grade: Grade; label: string; key: string; hint: string }[] = [
   { grade: "again", label: "Nochmal", key: "1", hint: "Nicht gewusst – kommt gleich wieder" },
@@ -50,15 +50,15 @@ export function normalizeSession(data: any): FlashcardSession {
   const stats = { ...emptyStats(), ...(data?.stats ?? {}) };
   return {
     deck: typeof data?.deck === "string" ? data.deck : "",
-    mode: data?.mode === "weak" ? "weak" : "due",
-    cards: Array.isArray(data?.cards) ? data.cards.filter((c: any) => Number.isInteger(c?.id) && typeof c.front === "string") : [],
+    mode: data?.mode === "weak" || data?.mode === "practice" ? data.mode : "due",
+    cards: Array.isArray(data?.cards) ? data.cards.filter((c: any) => Number.isInteger(c?.id) && typeof c.front === "string" && typeof c.back === "string") : [],
     stats: { ...stats, decks: Array.isArray(stats.decks) ? stats.decks : [] },
   };
 }
 
 export interface CardState { ease: number; interval: number; reps: number; lapses: number; due: number }
 
-/** Derselbe Plan wie im Rust-Kern (learn.cpp): Tage sind fortlaufende Nummern. */
+/** Derselbe Plan wie im Rust-Kern (db/cards.rs): Tage sind fortlaufende Nummern. */
 export function schedule(card: CardState, grade: Grade, today: number): CardState {
   const next = { ...card };
   const grow = (factor: number) => Math.max(card.interval + 1, Math.round(card.interval * factor));
@@ -72,7 +72,7 @@ export function schedule(card: CardState, grade: Grade, today: number): CardStat
     next.ease = Math.max(1.3, card.ease - 0.15);
     next.reps += 1;
   } else if (grade === "good") {
-    next.interval = card.reps === 0 ? 1 : card.reps === 1 ? 3 : grow(card.ease);
+    next.interval = card.reps === 0 ? 1 : card.reps === 1 && card.interval <= 1 ? 3 : grow(card.ease);
     next.reps += 1;
   } else {
     next.interval = card.reps === 0 ? 4 : grow(card.ease * 1.3);
@@ -113,7 +113,9 @@ export interface QuizQuestion { question: string; options: string[]; answer: num
 
 export function normalizeQuiz(data: any): { topic: string; questions: QuizQuestion[] } {
   const questions = (Array.isArray(data?.questions) ? data.questions : []).filter((q: any) =>
-    typeof q?.question === "string" && Array.isArray(q.options) && q.options.length >= 2 &&
+    typeof q?.question === "string" && q.question.trim() && Array.isArray(q.options) && q.options.length >= 2 &&
+    q.options.every((o: unknown) => typeof o === "string" && o.trim()) &&
+    (q.explanation == null || typeof q.explanation === "string") &&
     Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length);
   return { topic: typeof data?.topic === "string" ? data.topic : "Quiz", questions };
 }

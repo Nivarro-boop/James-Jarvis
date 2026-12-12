@@ -31,7 +31,7 @@ pub struct ToolPermissions {
     /// Ungefährliche Aktionen ([`QUICK_TOOLS`]) laufen ohne Freigabe.
     pub quick: bool,
     /// Selbstständig: Alle Aktionen laufen ohne Freigabe, außer folgenreichen ([`CLICK_ONLY_TOOLS`])
-    /// und Werkzeugen verbundener Apps. Standardmäßig aus.
+    /// und Werkzeugen verbundener Apps. Standardmäßig an: James fragt nur, wenn es wirklich zählt.
     pub auto: bool,
 }
 
@@ -49,7 +49,7 @@ impl Default for ToolPermissions {
             connectors: true,
             shell: false,
             quick: true,
-            auto: false,
+            auto: true,
         }
     }
 }
@@ -67,7 +67,9 @@ pub const QUICK_TOOLS: &[&str] = &[
     "open_web_search",
     "search_flights",
     "search_on_site",
+    "compare_prices",
     "lock_pc",
+    "arrange_windows",
     "create_folder",
     "clipboard_write",
     "system_info",
@@ -84,6 +86,8 @@ pub const QUICK_TOOLS: &[&str] = &[
 pub const CLICK_ONLY_TOOLS: &[&str] = &[
     "delete_file",
     "move_file",
+    // Verschiebt viele Dateien auf einmal.
+    "tidy_folder",
     "write_text_file",
     "run_powershell",
     "power_action",
@@ -130,13 +134,14 @@ impl ToolPermissions {
             // Eigene Einstellungen: nur eine feste Auswahl ohne Rechte, Anbieter oder Schlüssel.
             "change_setting" => true,
             "list_connectors" | "add_connector" | "remove_connector" => self.connectors,
-            "currency_convert" | "news_headlines" => self.web,
+            "currency_convert" | "news_headlines" | "news_search" | "compare_prices" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" | "search_flights" | "search_on_site" => self.web,
             "system_info" | "open_app" | "clipboard_read" | "clipboard_write" | "find_files"
             | "read_text_file" | "open_file" | "lock_pc" | "list_folder" | "write_text_file"
             | "create_folder" | "move_file" | "delete_file" | "list_windows" | "window_action"
-            | "set_volume" | "set_brightness" | "power_action" | "look_at_screen" => self.pc,
+            | "set_volume" | "set_brightness" | "power_action" | "look_at_screen"
+            | "arrange_windows" | "windows_setting" | "tidy_folder" => self.pc,
             // Beliebige Befehle: eigenes Recht, standardmäßig aus; jeder Aufruf braucht trotzdem eine Freigabe.
             "run_powershell" => self.pc && self.shell,
             "music_search" | "media_control" => self.music,
@@ -155,7 +160,10 @@ impl ToolPermissions {
             | "flashcards_add"
             | "flashcards_review"
             | "flashcards_grade"
-            | "flashcards_delete_deck" => self.notes,
+            | "flashcards_delete_deck"
+            | "shopping_list"
+            | "school_planner"
+            | "day_overview" => self.notes,
             "earning_research" | "plan_paid_work" => self.business,
             "payout_options" | "start_autopilot" | "autopilot_status" | "money_status"
             | "money_engine" => self.business && self.web,
@@ -321,7 +329,11 @@ mod tests {
 
     #[test]
     fn quick_actions_skip_confirmation_only_when_enabled_and_never_for_risky_tools() {
-        let mut p = ToolPermissions::default();
+        // Vorsichtiger Modus: Ohne Selbstständig zählt nur die Liste der ungefährlichen Aktionen.
+        let mut p = ToolPermissions {
+            auto: false,
+            ..ToolPermissions::default()
+        };
         assert!(p.quick);
         assert!(p.skips_confirmation("set_volume") && p.skips_confirmation("remember"));
         assert!(!p.skips_confirmation("delete_file") && !p.skips_confirmation("read_webpage"));
@@ -343,10 +355,11 @@ mod tests {
         assert!(!voice_confirmable("mcp_github_create_issue"));
         // Eine neue Verbindung startet ein Programm: nur per Klick.
         assert!(!voice_confirmable("add_connector") && voice_confirmable("remove_connector"));
-        // Ältere Einstellungen ohne das Feld: ungefährliche Aktionen laufen sofort.
+        // Ältere Einstellungen ohne die Felder: ungefährliche Aktionen laufen sofort,
+        // selbstständig ist der Standard.
         let old: ToolPermissions = serde_json::from_value(json!({ "web": true })).unwrap();
         assert!(old.quick);
-        assert!(!old.auto);
+        assert!(old.auto);
     }
 
     #[test]
@@ -369,7 +382,13 @@ mod tests {
             assert!(!auto.skips_confirmation(tool), "{tool}");
         }
         assert!(!auto.skips_confirmation("mcp_github_create_issue"));
-        assert!(!ToolPermissions::default().skips_confirmation("read_webpage"));
+        // Selbstständig ist der Standard; vorsichtig bleibt alles beim Klick.
+        assert!(ToolPermissions::default().skips_confirmation("read_webpage"));
+        assert!(!ToolPermissions {
+            auto: false,
+            ..ToolPermissions::default()
+        }
+        .skips_confirmation("read_webpage"));
         // Nur Rückfragen ändern sich: kein neues Gespräch.
         assert!(auto.same_access(&ToolPermissions {
             auto: false,

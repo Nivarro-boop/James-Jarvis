@@ -11,10 +11,24 @@ const WAKE_WINDOW_MS = 12_000;
 // Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich. Whisper hört „Hey James“
 // auf Deutsch auch als „Hey Games“ oder „Hey Chames“; diese Formen zählen nur mit Anrede davor.
 const GREETING = "(?:hey|hei|hi|hej|he|ey|hallo|okay|ok|o\\.k\\.)";
-const NAME = "(?:james|jems|jäms|jeims|jaims|jaimes|jaymes|jamez|dschejms|dschäims|tschejms|tschäms)";
-const HEARD = "(?:games|gaims|chames|schems|jamie|jim'?s)";
+const NAME = "(?:james|jame|jems|jäms|jeims|jeyms|jaims|jaimes|jaymes|jamez|dschejms|dschems|dschäims|tschejms|tschäms)";
+const HEARD = "(?:games|gaims|gems|chames|schems|jamie|jams|jens|jim'?s)";
 const WAKE = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:(?:${GREETING}[\\s,!.]+)?${NAME}|${GREETING}[\\s,!.]+${HEARD})(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+
+const LOOSE_GREETING = new RegExp(`(?<![\\p{L}\\p{N}])${GREETING}(?![\\p{L}\\p{N}])`, "iu");
+const LOOSE_NAME = /(?<![\p{L}\p{N}])(?:j|dsch|tsch|sch|ch|g)\p{L}{1,4}s(?![\p{L}\p{N}])/iu;
+
+/**
+ * Könnte die schnelle, ungenauere Erkennung „Hey James“ gehört haben? Dann erkennt James dieselbe
+ * Aufnahme noch einmal genau. Lieber einmal zu oft als ein überhörtes „Hey James“.
+ */
+export function mightBeWake(text: string): boolean {
+  return WAKE.test(text) || LOOSE_GREETING.test(text) || LOOSE_NAME.test(text);
+}
+
+/** Kürzer gesprochen (ms) kann es kein „Hey James“ sein: Klopfen, Husten, ein Klick. */
+export const MIN_WAKE_SPEECH_MS = 200;
 
 /** Accept a command after the wake word, or during the short follow-up window. */
 export function interpretWake(text: string, armedUntil: number, now: number, captureStart = now): { command: string; armedUntil: number } {
@@ -22,12 +36,19 @@ export function interpretWake(text: string, armedUntil: number, now: number, cap
   const cleaned = text.trim().replace(/^[„"'»«…\s]+|[“"'»«\s]+$/gu, "");
   const match = WAKE.exec(cleaned);
   if (match) {
-    const command = cleaned.slice(match.index + match[0].length).trim();
+    let command = cleaned.slice(match.index + match[0].length).trim();
+    // Name am Satzende („Wie geht's dir, James?“): der Befehl steht davor.
+    const before = cleaned.slice(0, match.index).replace(/[\s,;:–-]+$/u, "");
+    if (!command && before) command = before + (match[0].includes("?") && !/[?!.]$/u.test(before) ? "?" : "");
     return { command, armedUntil: command ? 0 : now + WAKE_WINDOW_MS };
   }
   if (captureStart < armedUntil && cleaned) return { command: cleaned, armedUntil: 0 };
   return { command: "", armedUntil: now < armedUntil ? armedUntil : 0 };
 }
+
+/** Grundrauschen ohne Messung; und höchstens so laut, damit lautes Sprechen immer durchkommt. */
+const MIN_FLOOR = 0.0035;
+const MAX_FLOOR = 0.03;
 
 /** So schnell klingt der gemerkte Sprechpegel ab: nach dieser Zeit ist er halb so hoch. */
 const VOICE_LEVEL_HALF_LIFE_MS = 4000;
@@ -40,7 +61,8 @@ const VOICE_LEVEL_SHARE = 0.3;
  * steady background noise (fan, automatic gain of laptop microphones) never counts as a pause
  * and the recording would only end at its hard time limit. */
 export class SpeechActivity {
-  private floor = 0.0035;
+  private floor: number;
+  private quietest = Infinity;
   private frames = 0;
   private consecutive = 0;
   private lastSpeech: number | null = null;
@@ -51,6 +73,17 @@ export class SpeechActivity {
   /** Recent speech level: follows loud frames at once, decays slowly in between. */
   private voiceLevel = 0;
 
+  /** `floor`: Grundrauschen aus der vorigen Aufnahme, damit ein Lüfter nicht jedes Mal als Sprache zählt. */
+  constructor(floor = MIN_FLOOR) {
+    this.floor = Math.min(MAX_FLOOR, Math.max(MIN_FLOOR, floor));
+  }
+
+  /** Grundrauschen für die nächste Aufnahme: der leiseste Moment dieser Aufnahme. */
+  get noiseFloor(): number {
+    if (this.frames < 3) return this.floor;
+    return Math.min(MAX_FLOOR, Math.max(MIN_FLOOR, this.quietest));
+  }
+
   observe(rms: number, time: number): void {
     // The UI normally samples every 80–100 ms. A stalled or suspended meter
     // cannot vouch for what happened during the gap.
@@ -58,6 +91,7 @@ export class SpeechActivity {
     if (this.previousFrame !== null) this.meteredMs += Math.min(120, gap);
     this.previousFrame = time;
     this.peakRms = Math.max(this.peakRms, rms);
+    if (Number.isFinite(rms)) this.quietest = Math.min(this.quietest, rms);
     this.frames++;
     this.voiceLevel *= Math.pow(0.5, gap / VOICE_LEVEL_HALF_LIFE_MS);
     const threshold = this.lastSpeech === null

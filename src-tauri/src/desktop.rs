@@ -54,7 +54,8 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
     let show_item = MenuItem::with_id(app, "show", "James öffnen", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-    let mut tray = TrayIconBuilder::new()
+    TrayIconBuilder::new()
+        .icon(tauri::include_image!("icons/tray.png"))
         .tooltip("James")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -72,11 +73,8 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
             {
                 show(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+        })
+        .build(app)?;
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(windows)]
         let _ = window_vibrancy::apply_acrylic(&window, Some((16, 22, 32, 190)));

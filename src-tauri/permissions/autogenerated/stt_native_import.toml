@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stt-native-import"
+description = "Enables the stt_native_import command without any pre-configured scope."
+commands.allow = ["stt_native_import"]
+
+[[permission]]
+identifier = "deny-stt-native-import"
+description = "Denies the stt_native_import command without any pre-configured scope."
+commands.deny = ["stt_native_import"]

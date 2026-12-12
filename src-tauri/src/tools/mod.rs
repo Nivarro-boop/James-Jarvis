@@ -3,6 +3,7 @@
 
 pub mod autopilot;
 pub mod basic;
+pub mod daily;
 pub mod delegate;
 pub mod earnings;
 pub mod everyday;
@@ -13,9 +14,11 @@ pub mod google_more;
 pub mod google_tools;
 pub mod learn;
 pub mod memory;
+pub mod news;
 pub mod own;
 pub mod paid_work;
 pub mod schedule;
+pub mod school;
 pub mod skills;
 pub mod system;
 pub mod travel;
@@ -112,6 +115,11 @@ pub trait Tool: Send + Sync {
     fn label(&self, _args: &Value) -> String {
         self.name().to_string()
     }
+    /// Bringt typische Fehler kleiner Modelle in die erwartete Form, bevor James die Argumente prüft
+    /// (etwa eine einzelne Karte statt einer Liste). Ändert nichts, was schon passt.
+    /// `request` ist die letzte Nachricht des Nutzers: Daraus darf nur ergänzt werden, was der
+    /// Nutzer selbst wörtlich gesagt hat und dem Modell fehlt.
+    fn repair(&self, _args: &mut Value, _request: &str) {}
     async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome>;
 }
 
@@ -133,6 +141,9 @@ impl Registry {
             Arc::new(basic::ListNotes),
             Arc::new(basic::Calc),
             Arc::new(weather::GetWeather),
+            Arc::new(daily::ShoppingList),
+            Arc::new(daily::DayOverview),
+            Arc::new(school::SchoolPlanner),
             Arc::new(extended::SystemInfo),
             Arc::new(extended::OpenApp),
             Arc::new(extended::OpenWebSearch),
@@ -171,6 +182,8 @@ impl Registry {
             Arc::new(everyday::Quiz),
             Arc::new(everyday::CurrencyConvert),
             Arc::new(everyday::NewsHeadlines),
+            Arc::new(news::NewsSearch),
+            Arc::new(news::ComparePrices),
         ];
         let mut tools = tools;
         tools.extend(system::all());
@@ -293,8 +306,8 @@ pub fn find_tools_spec() -> ToolSpec {
     ToolSpec {
         name: FIND_TOOLS.into(),
         description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Dateien, \
-                      Fenster, Lautstärke, Lernkarten, Routinen, Erinnerungen, Notizen, Verbindungen zu Apps oder \
-                      Fähigkeiten. Liefert passende Werkzeuge mit Parametern; rufe sie danach direkt auf."
+                      Fenster, Lautstärke, Lernkarten, Routinen, Erinnerungen, Notizen, MCP-Verbindungen zu Apps \
+                      (add_connector) oder Fähigkeiten. Liefert passende Werkzeuge mit Parametern; rufe sie danach direkt auf."
             .into(),
         parameters: json!({"type":"object","properties":{
             "query":{"type":"string","description":"Stichwort, etwa „Mail“, „Lautstärke“ oder „Lernkarten“."}

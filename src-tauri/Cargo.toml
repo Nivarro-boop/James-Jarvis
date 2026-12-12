@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "1.1.2"
+version = "1.2.3"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
 default-run = "jarvis"
@@ -10,6 +10,11 @@ name = "jarvis_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
+# Native Spracherkennung (Whisper über ONNX Runtime) ist Teil der normalen App.
+# Vulkan lässt die eingebaute KI auf der Grafikkarte rechnen (Grafikspeicher statt nur Prozessor).
+# Beim Bauen wird dafür das Vulkan SDK benötigt (VULKAN_SDK); zur Laufzeit genügt der Grafiktreiber.
+default = ["native-voice", "vulkan"]
+vulkan = ["llama-cpp-2/vulkan"]
 # Native Oberfläche mit Slint statt WebView (Programm james-native), siehe docs/NATIVE-OBERFLAECHE.md.
 native-ui = ["dep:dirs", "dep:slint", "dep:slint-build"]
 native-voice = ["dep:ort", "dep:rodio", "dep:rustfft"]
@@ -77,6 +82,7 @@ minijinja-contrib = { version = "2", features = ["pycompat"] }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",
+  "Devices_Radios",
   "Foundation_Collections",
   "Data_Pdf",
   "Globalization",
@@ -98,12 +104,25 @@ windows = { version = "0.58", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Power",
+  "Win32_System_Registry",
   "Win32_System_Shutdown",
   "Win32_System_Threading",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Entwicklungs-Builds klein halten: Ohne volle Debug-Infos für fremde Crates wuchs target/ auf
+# fast 100 GB. Eigener Code behält Zeilennummern für Backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# llama.cpp auch in Tests optimiert bauen: kleinere Objektdateien und echte Modelltests laufen schneller.
+[profile.dev.package.llama-cpp-sys-2]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

@@ -5,7 +5,7 @@ import { useStore } from "./store";
 import { Button } from "@/components/ui/button";
 
 export function BrandMark() {
-  return <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>;
+  return <img className="brand-mark" src="/james.svg" alt="" draggable={false} />;
 }
 
 /** Öffnet die Money Engine mit ihrem aktuellen Stand (Menü „Mehr“ und Sprachbefehl). */

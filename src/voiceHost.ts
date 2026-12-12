@@ -1,8 +1,10 @@
-// Spracherkennung und lokale Stimmen rechnen je in einem eigenen Worker (voiceWorker.ts), nicht im Fenster.
-// Nach drei Minuten ohne Aufgabe beendet James den Worker; so geben die Modelle ihren Speicher (mehrere
+// Spracherkennung rechnet in der Desktop-App nativ im Rust-Kern (nativeStt); nur ohne ihn, wie lokale Stimmen,
+// in einem eigenen Worker (voiceWorker.ts), nicht im Fenster.
+// Nach ein bis drei Minuten ohne Aufgabe beendet James den Worker; so geben die Modelle ihren Speicher (mehrere
 // hundert MB) wirklich frei. Die nächste Aufgabe startet ihn neu und lädt das Modell aus dem Cache.
 
 import { cleanTranscript } from "./localStt";
+import { getBackend, isDesktop } from "./backend";
 import { localVoiceRemove as removeVoiceFiles } from "./localTts";
 import type { LocalVoice } from "./voiceChoice";
 import type { VoiceReply } from "./voiceWorker";
@@ -33,6 +35,15 @@ class VoiceWorker {
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   /** true = der Worker funktioniert auf diesem PC nicht; bis zum nächsten Start rechnet James im Fenster. */
   private failed = false;
+  /** true = nicht nach einer Pause beenden (James hört gerade auf „Hey James“ oder Klatschen). */
+  private keep = false;
+  private idleMs = IDLE_MS;
+
+  setIdleMs(ms: number): void {
+    if (this.idleMs === ms) return;
+    this.idleMs = ms;
+    this.idle();
+  }
 
   constructor(private readonly name: string) {}
 
@@ -46,6 +57,20 @@ class VoiceWorker {
       console.warn(`${this.name}: ${error.message} James rechnet jetzt im Fenster.`);
       return await inWindow(op, args, progress) as T;
     }
+  }
+
+  /** Läuft der Worker (Modell vermutlich geladen)? Dann die Pause neu beginnen lassen, statt neu zu rechnen. */
+  touch(): boolean {
+    if (!this.worker || this.failed) return false;
+    this.idle();
+    return true;
+  }
+
+  /** Hält das Modell geladen, solange James im Hintergrund zuhört; sonst gilt wieder die Pause. */
+  keepLoaded(on: boolean): void {
+    this.keep = on;
+    if (on) clearTimeout(this.timer);
+    else this.idle();
   }
 
   /** Grafikkarte erlaubt oder nicht; ein laufender Worker übernimmt es sofort. */
@@ -111,16 +136,20 @@ class VoiceWorker {
     clearTimeout(this.timer);
     if (this.jobs.size === 0) {
       clearTimeout(this.watchdog);
-      this.timer = setTimeout(() => this.stop(), IDLE_MS);
+      if (!this.keep && this.worker) this.timer = setTimeout(() => this.stop(), this.idleMs);
     }
   }
 }
 
+let keepRequest = 0;
 const stt = new VoiceWorker("Spracherkennung");
 const tts = new VoiceWorker("Stimme");
 
 /** Grafikkarte für Stimme und Spracherkennung nur im Speichermodus „Normal“. */
-export function setVoiceGpu(allowed: boolean): void {
+export function setVoiceMemoryMode(mode: string | undefined): void {
+  tts.setIdleMs(mode === "extra" ? 60_000 : IDLE_MS);
+  const allowed = mode === "normal";
+  if (gpuAllowed === allowed) return;
   gpuAllowed = allowed;
   stt.gpu();
   tts.gpu();
@@ -130,6 +159,81 @@ export function setVoiceGpu(allowed: boolean): void {
 export function loadLocalStt(onProgress?: (part: number) => void): Promise<void> {
   return stt.call<void>("stt.load", [], onProgress);
 }
+
+/**
+ * Während „Hey James“ oder Klatschen zuhört, bleibt die Spracherkennung geladen und wird sofort vorgeladen.
+ * Sonst müsste nach drei Minuten Ruhe jedes „Hey James“ erst das Modell neu laden (mehrere Sekunden).
+ */
+export function keepSttLoaded(on: boolean): void {
+  const request = ++keepRequest;
+  // Freigeben braucht keine Einrichtung: Ohne gestartete native Erkennung lädt sie hier nichts herunter.
+  if (!on && !native) { stt.keepLoaded(false); return; }
+  void (async () => {
+    const useNative = await nativeStt();
+    // Während der Vorbereitung kann das Mikrofon bereits wieder aus sein.
+    if (request !== keepRequest) return;
+    if (useNative) {
+      const backend = await getBackend();
+      if (request === keepRequest) await backend.sttNativeKeep(on).catch(() => {});
+      return;
+    }
+    stt.keepLoaded(on);
+    if (on) void stt.call<void>("stt.load").catch(() => {});
+  })();
+}
+
+/** Base64 beliebiger Bytes; in Stücken, damit große Dateien den Aufrufstapel nicht sprengen. */
+export function bytesBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+/** Base64 der rohen Float32-Werte (Little Endian, wie auf jedem Windows-PC). */
+function pcmBase64(audio: Float32Array): string {
+  return bytesBase64(new Uint8Array(audio.buffer, audio.byteOffset, audio.byteLength));
+}
+
+let native: Promise<boolean> | null = null;
+/** Nach einem Fehler (etwa offline) erst nach dieser Zeit erneut versuchen; bis dahin rechnet der Sprach-Worker. */
+const NATIVE_RETRY_MS = 60_000;
+let nativeFailedAt = -Infinity;
+/**
+ * Native Erkennung im Rust-Kern (rund zehnmal schneller als im Fenster, ohne das Fenster zu bremsen). Beim ersten
+ * Mal übernimmt sie Whisper Base aus dem Zwischenspeicher der Oberfläche; das genauere Small lädt der Kern danach
+ * im Hintergrund und nutzt es, sobald es da ist.
+ * false = nicht verfügbar; dann rechnet der Sprach-Worker wie bisher.
+ */
+export function nativeStt(): Promise<boolean> {
+  if (!isDesktop) return Promise.resolve(false);
+  if (!native && Date.now() - nativeFailedAt < NATIVE_RETRY_MS) return Promise.resolve(false);
+  if (!native) native = (async () => {
+    const backend = await getBackend();
+    const missing = await backend.sttNativeMissing();
+    if (missing.length && typeof caches !== "undefined") {
+      // Der Web-Cache spart nur Downloads. Fehlende Dateien besorgt der Rust-Kern.
+      const cache = await caches.open("transformers-cache").catch(() => null);
+      if (cache) for (const [file, url] of missing) {
+        try {
+          const hit = await cache.match(url);
+          if (hit) await backend.sttNativeImport(file, bytesBase64(new Uint8Array(await hit.arrayBuffer())));
+        } catch {
+          // Weitere Dateien können trotzdem noch verwendbar sein.
+        }
+      }
+    }
+    await backend.sttNativePrepare();
+    return true;
+  })().catch(error => {
+    console.warn(`Native Spracherkennung: ${String(error)} James erkennt im Fenster.`);
+    // Nicht für immer aufgeben: Nach der Wartezeit versucht James es erneut (z. B. wieder online).
+    native = null;
+    nativeFailedAt = Date.now();
+    return false;
+  });
+  return native;
+}
+
 
 /** Aufnahme als 16-kHz-Mono, wie Whisper sie erwartet. */
 async function decode(blob: Blob): Promise<Float32Array> {
@@ -146,8 +250,13 @@ async function decode(blob: Blob): Promise<Float32Array> {
   } finally { void context.close(); }
 }
 
-export async function transcribeLocally(blob: Blob): Promise<string> {
+/** `quick`: im Rust-Kern das leichtere Whisper Base (zum Erkennen von „Hey James“). Der Sprach-Worker hat nur ein Modell. */
+export async function transcribeLocally(blob: Blob, quick = false): Promise<string> {
   const audio = await decode(blob);
+  if (await nativeStt()) {
+    try { return cleanTranscript(await (await getBackend()).sttNativeRecognize(pcmBase64(audio), quick)); }
+    catch (error) { console.warn(`Native Spracherkennung: ${String(error)} Diese Aufnahme erkennt James im Fenster.`); }
+  }
   return cleanTranscript(await stt.call<string>("stt.recognize", [audio]));
 }
 
@@ -161,6 +270,8 @@ export function localVoiceSynthesize(text: string, voice: LocalVoice, rate = 1):
 
 /** Lädt die Stimme im Hintergrund, damit die erste Antwort nicht warten muss. */
 export function localVoiceWarmUp(voice: LocalVoice): void {
+  // Läuft die Stimme schon, kein Probesatz: Er würde den ersten echten Satz nur aufhalten.
+  if (tts.touch()) return;
   void tts.call("tts.warm", [voice]).catch(() => {});
 }
 

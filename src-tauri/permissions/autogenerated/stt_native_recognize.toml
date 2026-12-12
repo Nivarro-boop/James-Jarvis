@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-stt-native-recognize"
+description = "Enables the stt_native_recognize command without any pre-configured scope."
+commands.allow = ["stt_native_recognize"]
+
+[[permission]]
+identifier = "deny-stt-native-recognize"
+description = "Denies the stt_native_recognize command without any pre-configured scope."
+commands.deny = ["stt_native_recognize"]

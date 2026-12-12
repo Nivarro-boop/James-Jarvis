@@ -114,7 +114,7 @@ pub fn schedule(mut card: CardState, grade: Grade, today: i64) -> CardState {
         Grade::Good => {
             card.interval = match card.reps {
                 0 => 1,
-                1 => 3,
+                1 if card.interval <= 1 => 3,
                 _ => grow(&card, card.ease),
             };
             card.reps += 1;
@@ -394,6 +394,21 @@ impl Db {
         )
     }
 
+    /// Freie Runde ohne Bewertung, auch mit noch nicht fälligen Karten.
+    pub fn practice_session(&self, deck: &str, today: i64) -> Result<Value> {
+        let cards = {
+            let conn = self.conn.lock().unwrap();
+            let mut query = conn.prepare(&format!(
+                "SELECT {CARD_COLUMNS} FROM cards WHERE (?1 = '' OR deck = ?1) ORDER BY random() LIMIT ?2"
+            ))?;
+            let rows = query.query_map(params![deck, SESSION_CARDS], |r| card_json(r, today))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(json!({
+            "deck": deck, "mode": "practice", "cards": cards, "stats": self.study_stats(today)?
+        }))
+    }
+
     /// Wie [`Self::flashcard_session`], aber mit den Schwächen statt der fälligen Karten.
     pub fn weak_session(&self, deck: &str, today: i64) -> Result<Value> {
         Ok(json!({
@@ -406,6 +421,34 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practice_samples_a_deck_without_changing_reviews() {
+        let db = Db::memory().unwrap();
+        let today = today_number();
+        let cards = (0..35)
+            .map(|i| (i.to_string(), "Antwort".to_string()))
+            .collect::<Vec<_>>();
+        db.add_cards("A", &cards, today + 3).unwrap();
+        db.add_cards("B", &cards, today).unwrap();
+        let before = db.study_stats(today).unwrap();
+        let session = db.practice_session("A", today).unwrap();
+        assert_eq!(session["mode"], "practice");
+        let sample = session["cards"].as_array().unwrap();
+        assert_eq!(sample.len(), 30);
+        assert!(sample
+            .iter()
+            .all(|c| c["deck"] == "A" && c["overdue"] == -3));
+        assert_eq!(session["stats"], before);
+        assert_eq!(db.practice_session("C", today).unwrap()["cards"], json!([]));
+        assert_eq!(
+            db.practice_session("", today).unwrap()["cards"]
+                .as_array()
+                .unwrap()
+                .len(),
+            30
+        );
+    }
 
     #[test]
     fn schedule_follows_simplified_sm2() {
@@ -424,6 +467,8 @@ mod tests {
         assert!((again.ease - 2.3).abs() < 1e-9);
         let easy = schedule(CardState::default(), Grade::Easy, today);
         assert_eq!(easy.interval, 4);
+        // Nach einem leichten Einstieg darf „Gut“ den Abstand nicht von 4 auf 3 verkürzen.
+        assert_eq!(schedule(easy, Grade::Good, easy.due).interval, 11);
         let mut hard = CardState {
             ease: 1.35,
             ..CardState::default()

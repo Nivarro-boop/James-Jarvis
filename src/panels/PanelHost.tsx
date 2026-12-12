@@ -26,6 +26,12 @@ export function PanelHost() {
   const focusId = useStore(s => s.focusedPanel);
   const setFocusId = useStore(s => s.focusPanel);
   const focused = panels.find(p => p.id === focusId);
+  const first = panels[0];
+  useEffect(() => {
+    if (first && ["learn", "quiz", "flashcards", "explain", "study_timer"].includes(first.kind)) {
+      document.querySelector(".panels > .panel:first-child")?.scrollIntoView({ block: "start" });
+    }
+  }, [first?.id]);
   if (panels.length === 0) return null;
   return (
     <div className={focused ? "panels panel-focus" : "panels"}>
@@ -94,6 +100,7 @@ function Body({ panel }: { panel: Panel }) {
       return <ExplainPanel initial={d} />;
     case "learn":
       return <LearnHub initial={d} />;
+    case "study_timer":
     case "timer":
       return <StudyTimer initial={d} />;
     case "agents":
@@ -122,6 +129,13 @@ function Body({ panel }: { panel: Panel }) {
             <div><dt>Wind</dt><dd>{num(d.wind)} km/h</dd></div>
             <div><dt>Feuchte</dt><dd>{num(d.humidity)} %</dd></div>
           </dl>
+          {Array.isArray(d.tips) && d.tips.length > 0 && <p className="weather-tips">{d.tips.join(" · ")}</p>}
+          {Array.isArray(d.days) && d.days.length > 1 && <ul className="weather-days">
+            {d.days.map((day: any) => <li key={day.date}>
+              <span>{day.weekday}</span><span aria-hidden="true">{day.icon}</span>
+              <span>{num(day.min)}° / {num(day.max)}°</span><small className="muted">{num(day.rain_chance)} % Regen</small>
+            </li>)}
+          </ul>}
         </div>
       );
     case "clock":
@@ -160,6 +174,47 @@ function Body({ panel }: { panel: Panel }) {
               </li>
             ))}
             {tasks.length === 0 && <li className="muted">Keine Aufgaben.</li>}
+          </ul>
+        </>
+      );
+    }
+    case "shopping": {
+      const items: any[] = d.items ?? [];
+      const open = items.filter((t) => !t.done).length;
+      return (
+        <>
+          {items.length > 0 && <p className="panel-note">{open} offen · {items.length - open} im Wagen</p>}
+          <ul className="list">
+            {items.map((t) => (
+              <li key={t.id} className={t.done ? "task done" : "task"}>
+                <span className="task-mark" aria-hidden="true">{t.done ? "✓" : ""}</span>
+                <span className="task-text">{t.text}</span>
+              </li>
+            ))}
+            {items.length === 0 && <li className="muted">Die Einkaufsliste ist leer.</li>}
+          </ul>
+        </>
+      );
+    }
+    case "school": {
+      const items: any[] = d.items ?? [];
+      const open = items.filter((t) => !t.done);
+      const exams = open.filter((t) => t.kind === "exam").length;
+      return (
+        <>
+          {items.length > 0 && <p className="panel-note">{open.length - exams} Hausaufgaben · {exams} Prüfungen offen</p>}
+          <ul className="list school-list">
+            {items.map((t) => (
+              <li key={t.id} className={`task${t.done ? " done" : ""}${t.kind === "exam" ? " exam" : ""}`}>
+                <span className="task-mark" aria-hidden="true">{t.done ? "✓" : t.kind === "exam" ? "!" : ""}</span>
+                <span className="task-text">
+                  <strong>{t.subject}</strong> {t.kind === "exam" ? "Prüfung" : ""} {t.text}
+                  <small className={t.late && !t.done ? "late" : "muted"}>{t.when} · {t.countdown}</small>
+                  {t.study && <small>Heute lernen: {t.study}</small>}
+                </span>
+              </li>
+            ))}
+            {items.length === 0 && <li className="muted">Keine Hausaufgaben oder Prüfungen.</li>}
           </ul>
         </>
       );
@@ -203,7 +258,7 @@ function Body({ panel }: { panel: Panel }) {
       const hits: any[] = d.hits ?? [];
       return (
         <>
-          <p className="panel-note">{hits.length} Treffer für „{d.query}“ · im Hintergrund gesucht</p>
+          <p className="panel-note">{typeof d.note === "string" ? d.note : `${hits.length} Treffer für „${d.query}“ · im Hintergrund gesucht`}</p>
           <ul className="list web-hits">
             {hits.map((h, i) => (
               <li key={i}>

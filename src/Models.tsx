@@ -164,7 +164,10 @@ export function Models({ onClose }: { onClose: () => void }) {
   }, `Schlüssel für ${keyProvider(provider)?.name} entfernt.`);
 
   const realSystem = engine?.system ?? null;
-  // Die Engine rechnet derzeit auf dem Prozessor: Für die Einschätzung zählt nur der Arbeitsspeicher.
+  // Ist gerade ein Modell geladen, zählt seine tatsächliche Aufteilung; sonst die Fähigkeit des PCs.
+  const loadedModel = engine?.loaded ?? null;
+  const onGpu = loadedModel ? (loadedModel.gpu_layers ?? 0) > 0 : !!engine?.gpu;
+  // Mit Grafikbeschleunigung zählt der Grafikspeicher bei der Einschätzung mit.
   const system = engineSystem(realSystem, engine?.gpu ?? false);
   const files = engine?.files ?? [];
   const installedNames = new Set(files.filter(f => !f.incomplete).map(f => f.file));
@@ -179,7 +182,7 @@ export function Models({ onClose }: { onClose: () => void }) {
     <div className="settings-scroll models-scroll">
       {realSystem && realSystem.ram > 0 && <dl className="models-system" aria-label="Dieser PC">
         <div><dt>Arbeitsspeicher</dt><dd>{formatBytes(realSystem.ram)}</dd></div>
-        <div><dt>Rechnet auf</dt><dd>{engine?.gpu ? "Grafikkarte" : "Prozessor"}</dd></div>
+        <div><dt>Rechnet auf</dt><dd>{onGpu ? "Grafikkarte und Prozessor" : "Prozessor"}</dd></div>
         {realSystem.disk_free > 0 && <div><dt>Frei für Modelle</dt><dd>{formatBytes(realSystem.disk_free)}</dd></div>}
       </dl>}
 
@@ -320,7 +323,8 @@ export function Models({ onClose }: { onClose: () => void }) {
       <div className="loaded-card">
         <MemoryStick aria-hidden="true" />
         {!loaded ? <span className="muted">Gerade ist kein Modell geladen. Der Arbeitsspeicher ist frei; James lädt das Modell erst bei der nächsten Frage.</span>
-          : <span className="loaded-list"><span><strong>{modelTitle(loaded.file)}</strong> belegt rund {formatBytes(loaded.size)} Arbeitsspeicher</span></span>}
+          : <span className="loaded-list"><span><strong>{modelTitle(loaded.file)}</strong> belegt rund {formatBytes(loaded.size)} Speicher</span>
+            <span>{loaded.gpu_layers ? `rechnet mit ${loaded.gpu_layers} von ${loaded.layers ?? loaded.gpu_layers} Schichten auf der Grafikkarte` : "rechnet auf dem Prozessor"}</span></span>}
         {loaded && <button type="button" disabled={busy} onClick={() => void unload()}>Jetzt freigeben</button>}
       </div>
     </section>;

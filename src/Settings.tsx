@@ -692,10 +692,10 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             <option value={800}>Kurz · 0,8 Sekunden</option><option value={1300}>Normal · 1,3 Sekunden</option><option value={2000}>Lang · 2 Sekunden</option></select></label>
           <label className="check"><input type="checkbox" checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> „Hey James“ – freihändig zuhören</label>
           <p>{sttEngine === "local"
-            ? "James hört zu, solange das Fenster offen ist, und startet das von selbst. Die Aufnahmen bleiben auf diesem PC. Sag zum Beispiel: „Hey James, wie wird das Wetter?“"
+            ? "Wenn „Hey James“ oder Doppelklatschen aktiviert ist, hört James automatisch zu – auch bei minimiertem oder geschlossenem Fenster, solange James läuft. Die Aufnahmen bleiben auf diesem PC."
             : "Starten unter „Sprachoptionen“. Hörbare Aufnahmen gehen dann zur Erkennung an OpenAI."}</p>
           <details><summary>Weitere Freihand-Optionen</summary>
-            <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> Doppelklatschen anbieten</label>
+            <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> {sttEngine === "local" ? "Doppelklatschen aktivieren" : "Doppelklatschen anbieten"}</label>
             <p>James erkennt die Klatscher auf diesem PC. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Beide Modi findest du im Hauptfenster unter „Sprachoptionen“.</p>
             {connected.openai && <div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai", true)}>OpenAI-Schlüssel entfernen</button></div>}
           </details>

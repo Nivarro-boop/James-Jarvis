@@ -134,7 +134,7 @@ export function standardModel(_system?: SystemLike | null, _mode: MemoryMode = "
   return STANDARD_MODEL;
 }
 
-/** Rechnet die Engine nur auf dem Prozessor, zählt die Grafikkarte nicht mit. */
+/** Ohne Grafikbeschleunigung zählt die Grafikkarte beim Abschätzen nicht mit. */
 export function engineSystem<T extends SystemLike>(system: T | null | undefined, gpu: boolean): T | null {
   if (!system) return null;
   return gpu ? system : { ...system, vram: 0 };

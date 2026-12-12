@@ -1,5 +1,6 @@
 // Zentraler UI-Zustand. Events vom Rust-Kern landen hier.
 
+import { splitAlarm } from "./alarmLogic";
 import { create } from "zustand";
 import { getBackend, type CloudStatus } from "./backend";
 import { canListen } from "./localStt";
@@ -8,7 +9,7 @@ import { batchAssistantDeltas } from "./assistantEvents";
 import { contextChanged, permissionsFrom } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
 import { localVoiceStored, nativeRate } from "./localTts";
-import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceGpu } from "./voiceHost";
+import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceMemoryMode } from "./voiceHost";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
 import type { SendAttachment } from "./attachmentLogic";
@@ -25,7 +26,7 @@ let clearing = false;
 let panelSeq = 0;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
+const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines", "shopping", "school"]);
 
 interface Store {
   ready: boolean;
@@ -81,7 +82,7 @@ interface Store {
   dismissError: () => void;
   /** Fällige Erinnerungen, bis der Nutzer sie wegklickt. */
   /** Banner oben rechts: fällige Erinnerungen, Routinen-Ergebnisse und was James dazugelernt hat. */
-  alerts: { id: number; text: string; late: boolean; label?: string; kind?: "reminder" | "routine" | "learned" }[];
+  alerts: { id: number; text: string; late: boolean; label?: string; kind?: "reminder" | "routine" | "learned" | "alarm" }[];
   /** Nummern bereits gemeldeter Erinnerungen; das Panel blendet sie aus. */
   firedReminders: number[];
   dismissAlert: (id: number) => void;
@@ -275,9 +276,21 @@ export function readAnswer(text: string, firstPassage = 280) {
   }
 }
 
+/**
+ * Lädt die lokale Stimme vor, sobald eine Antwort absehbar ist. Im Sparmodus gibt James sie nach
+ * kurzer Ruhe frei; ohne Vorladen müsste der erste Satz dann erst auf das Stimmmodell warten.
+ */
+function warmVoice(): void {
+  const { settings } = useStore.getState();
+  if (settings.speak === false) return;
+  const voice = localVoice(settings);
+  if (voice !== null && localReady.get(voice) === true) localVoiceWarmUp(voice);
+}
+
 let lastWarm = 0;
 /** Lädt das lokale Modell vor, höchstens einmal pro Minute (beim Klick ins Eingabefeld und beim Mikrofon, nie beim Start). */
 export function warmLocalModel(): void {
+  warmVoice();
   const now = Date.now();
   if (now - lastWarm < 60_000) return;
   lastWarm = now;
@@ -321,9 +334,12 @@ export const useStore = create<Store>((set, get) => ({
       stopReading();
       set({ messages: [], activities: [], panels: [], focusedPanel: null, confirms: [], conversationVersion: get().conversationVersion + 1 });
     }
+    const previous = get().settings;
     set({ settings });
-    setVoiceGpu(settings.memory_mode === "normal");
-    void prepareLocalVoice(settings);
+    setVoiceMemoryMode(settings.memory_mode);
+    // Andere Einstellungen sollen kein bereits freigegebenes Sprachmodell neu laden.
+    if (previous.speak !== settings.speak || previous.tts_engine !== settings.tts_engine
+        || localVoice(previous) !== localVoice(settings)) void prepareLocalVoice(settings);
   },
 
   init: async () => {
@@ -337,7 +353,7 @@ export const useStore = create<Store>((set, get) => ({
         unsubscribe = () => { unlisten(); events.dispose(); };
         const boot = await backend.bootstrap();
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
-        setVoiceGpu(boot.settings?.memory_mode === "normal");
+        setVoiceMemoryMode(boot.settings?.memory_mode);
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
         // Die Stimme lädt erst beim ersten Vorlesen: Der Start bleibt schnell und braucht wenig Arbeitsspeicher.
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
@@ -462,6 +478,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     case "user_text":
       narration = new AnswerNarration(SPOKEN_BUDGET);
+      warmVoice();
       set({ messages: appendMessage(get().messages, { role: "user", text: ev.text, attachments: ev.attachments }), focusedPanel: null });
       break;
     case "assistant_delta": {
@@ -490,7 +507,10 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       break;
     }
     case "panel": {
-      const rest = get().panels.filter((p) => p.id !== ev.id && !(SINGLETON.has(ev.kind) && p.kind === ev.kind));
+      const rest = get().panels
+        .filter((p) => p.id !== ev.id && !(SINGLETON.has(ev.kind) && p.kind === ev.kind))
+        .map(p => ev.kind === "flashcards" && ev.data?.stats && p.kind === "learn"
+          ? { ...p, data: { stats: ev.data.stats } } : p);
       const id = ev.kind === "earning_research" || ev.kind === "money_engine" ? ev.kind : ev.id;
       const panels = [{ id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8);
       // Ein neues Werkzeugergebnis soll auch aus der Großansicht sichtbar sein.
@@ -518,12 +538,15 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       set({ error: ev.message });
       break;
     case "reminder": {
+      // Ein Wecker klingelt im Banner weiter, bis der Nutzer ihn ausschaltet (ReminderAlerts).
+      const { alarm, text } = splitAlarm(ev.text);
+      const label = alarm ? (ev.late ? "Verpasster Wecker" : "Wecker") : undefined;
       set({
-        alerts: [...get().alerts.filter(a => a.id !== ev.id), { id: ev.id, text: ev.text, late: ev.late }].slice(-5),
+        alerts: [...get().alerts.filter(a => a.id !== ev.id), { id: ev.id, text, late: ev.late, ...(alarm ? { label, kind: "alarm" as const } : {}) }].slice(-5),
         firedReminders: [...get().firedReminders, ev.id].slice(-200),
       });
       chime(true, 4);
-      if (get().settings.speak !== false) readAnswer(`${ev.late ? "Verpasste Erinnerung" : "Erinnerung"}: ${ev.text}`);
+      if (get().settings.speak !== false) readAnswer(alarm ? `${label}: ${text}` : `${ev.late ? "Verpasste Erinnerung" : "Erinnerung"}: ${text}`);
       break;
     }
     case "local_usage":

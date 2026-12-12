@@ -11,7 +11,7 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// Startbild (steht in index.html): kurz zeigen, dann mit einer Farbwelle ausblenden,
+// Startbild (steht in index.html): kurz zeigen, dann ausblenden,
 // sobald James bereit ist. Danach gleiten Leiste, Kopf und Inhalt gestaffelt herein.
 const SHOW_AT_LEAST_MS = 240;
 const SHOW_AT_MOST_MS = 6000;

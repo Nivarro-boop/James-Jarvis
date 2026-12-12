@@ -8,6 +8,10 @@ use std::{collections::HashMap, fs, path::Path};
 #[serde(default)]
 pub struct Settings {
     pub tool_permissions: crate::security::ToolPermissions,
+    /// Einmalige Umstellung auf selbstständiges Arbeiten. Fehlt das Feld (ältere Einstellungen),
+    /// schaltet `load` den Selbstständig-Modus einmalig ein. Danach gilt die eigene Wahl.
+    #[serde(default)]
+    pub proactive: bool,
     pub user_name: String,
     pub city: String,
     /// local (eingebaute Engine) | ollama | lmstudio | chatgpt | anthropic | openai | gemini | mock
@@ -85,6 +89,7 @@ impl Default for Settings {
         models.insert("gemini".to_string(), "gemini-2.5-flash".to_string());
         Self {
             tool_permissions: crate::security::ToolPermissions::default(),
+            proactive: true,
             user_name: String::new(),
             city: String::new(),
             provider: "local".into(),
@@ -241,9 +246,11 @@ impl Settings {
 
 pub fn load(path: &Path) -> Result<Settings> {
     match fs::read_to_string(path) {
-        Ok(contents) => serde_json::from_str(&contents)
+        // Editoren unter Windows schreiben oft eine BOM an den Anfang; sie gehört nicht zum JSON.
+        Ok(contents) => serde_json::from_str(contents.trim_start_matches('\u{feff}'))
             .map(voice_first)
             .map(voice_james)
+            .map(proactive_agent)
             .with_context(|| {
                 format!(
                     "Einstellungsdatei {} ist ungültig und wurde nicht überschrieben",
@@ -276,6 +283,16 @@ fn voice_james(mut settings: Settings) -> Settings {
             settings.tts_engine = "james".into();
         }
         settings.voice_james = true;
+    }
+    settings
+}
+
+/// Einmalig: Wer noch den alten, vorsichtigen Standard hatte, bekommt den Selbstständig-Modus
+/// (kein Freigabe-Klick für harmlose Aktionen). Danach gilt die eigene Wahl.
+fn proactive_agent(mut settings: Settings) -> Settings {
+    if !settings.proactive {
+        settings.tool_permissions.auto = true;
+        settings.proactive = true;
     }
     settings
 }
@@ -335,6 +352,25 @@ mod tests {
     }
 
     #[test]
+    fn older_settings_become_proactive_once() {
+        let old: Settings = serde_json::from_str(r#"{"tool_permissions":{"auto":false}}"#).unwrap();
+        assert!(!old.proactive && !old.tool_permissions.auto);
+        let migrated = proactive_agent(old);
+        assert!(migrated.proactive && migrated.tool_permissions.auto);
+        // Danach bleibt ein bewusst ausgeschalteter Selbstständig-Modus aus.
+        let chosen = Settings {
+            tool_permissions: crate::security::ToolPermissions {
+                auto: false,
+                ..Default::default()
+            },
+            ..migrated
+        };
+        assert!(!proactive_agent(chosen).tool_permissions.auto);
+        // Neue Installationen starten selbstständig.
+        assert!(Settings::default().proactive && Settings::default().tool_permissions.auto);
+    }
+
+    #[test]
     fn unknown_or_missing_fields_fall_back_to_defaults() {
         let s: Settings = serde_json::from_str(r#"{"city":"Wien","gibt_es_nicht":1}"#).unwrap();
         assert_eq!(s.city, "Wien");
@@ -375,5 +411,13 @@ mod tests {
         save(&path, &s).unwrap();
         assert_eq!(load(&path).unwrap(), s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settings_with_a_windows_bom_still_load() {
+        let path = std::env::temp_dir().join(format!("jarvis-bom-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "\u{feff}{\"user_name\":\"Test\"}").unwrap();
+        assert_eq!(load(&path).unwrap().user_name, "Test");
+        let _ = std::fs::remove_file(path);
     }
 }

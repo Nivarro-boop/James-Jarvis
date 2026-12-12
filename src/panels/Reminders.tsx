@@ -1,9 +1,11 @@
 // Offene Erinnerungen mit Live-Countdown und Löschen; fällige Erinnerungen erscheinen als Banner (ReminderAlerts).
 
 import { useEffect, useState } from "react";
-import { BellRing, Repeat, Sparkles, X } from "lucide-react";
+import { AlarmClock, BellRing, Repeat, Sparkles, X } from "lucide-react";
 import { getBackend } from "../backend";
 import { useStore } from "../store";
+import { chime } from "../chime";
+import { ALARM_MAX_MS, ALARM_REPEAT_MS } from "../alarmLogic";
 
 export interface Reminder { id: number; text: string; due: number }
 
@@ -49,13 +51,23 @@ export function RemindersPanel({ data }: { data: any }) {
 export function ReminderAlerts() {
   const alerts = useStore(s => s.alerts);
   const dismiss = useStore(s => s.dismissAlert);
+  const ringing = alerts.some(a => a.kind === "alarm" && !a.late);
+  useEffect(() => {
+    if (!ringing) return;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > ALARM_MAX_MS) { clearInterval(timer); return; }
+      chime(true, 4);
+    }, ALARM_REPEAT_MS);
+    return () => clearInterval(timer);
+  }, [ringing]);
   if (alerts.length === 0) return null;
   return <div className="reminder-alerts" role="status" aria-live="assertive">
     {alerts.map(alert => <div key={alert.id} className={`reminder-alert alert-${alert.kind ?? "reminder"}`}>
       <span className={alert.kind === "learned" ? "reminder-bell" : "reminder-bell ringing"} aria-hidden="true">
-        {alert.kind === "learned" ? <Sparkles /> : alert.kind === "routine" ? <Repeat /> : <BellRing />}</span>
+        {alert.kind === "learned" ? <Sparkles /> : alert.kind === "routine" ? <Repeat /> : alert.kind === "alarm" ? <AlarmClock /> : <BellRing />}</span>
       <span><small>{alert.label ?? (alert.late ? "Verpasste Erinnerung" : "Erinnerung")}</small><strong>{alert.text}</strong></span>
-      <button type="button" className="primary" onClick={() => dismiss(alert.id)}>{alert.kind && alert.kind !== "reminder" ? "OK" : "Erledigt"}</button>
+      <button type="button" className="primary" onClick={() => dismiss(alert.id)}>{alert.kind === "alarm" ? "Aus" : alert.kind && alert.kind !== "reminder" ? "OK" : "Erledigt"}</button>
     </div>)}
   </div>;
 }

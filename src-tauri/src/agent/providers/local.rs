@@ -204,14 +204,25 @@ mod tests {
         assert_eq!(rendered[3]["role"], "tool");
     }
 
-    /// Eine Runde mit dem echten Standardmodell über denselben Weg wie in James.
+    /// Dateiname für die echten Tests: `JAMES_TEST_GGUF` oder das Standardmodell.
+    fn real_model_file() -> String {
+        std::env::var_os("JAMES_TEST_GGUF")
+            .and_then(|path| {
+                std::path::Path::new(&path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| engine::STANDARD_FILE.into())
+    }
+
+    /// Eine Runde mit dem echten Modell über denselben Weg wie in James.
     fn run_real(
         system: &str,
         messages: &[Msg],
         specs: &[super::super::ToolSpec],
     ) -> (String, Vec<ToolCall>) {
         let provider = LocalProvider {
-            file: engine::STANDARD_FILE.into(),
+            file: real_model_file(),
         };
         let mut text = String::new();
         let mut calls = Vec::new();
@@ -267,6 +278,7 @@ mod tests {
                 let tool = registry
                     .get(&call.name)
                     .unwrap_or_else(|| panic!("Unbekanntes Werkzeug: {call:?}"));
+                tool.repair(&mut call.arguments, question);
                 crate::security::drop_unknown_fields(&mut call.arguments, &tool.parameters());
                 let checked =
                     crate::security::validate_arguments(&call.arguments, &tool.parameters());
@@ -291,9 +303,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "lädt das echte Modell (rund 2 GB Arbeitsspeicher)"]
+    #[ignore = "lädt das echte Modell; JAMES_TEST_GGUF oder das Standardmodell"]
     fn real_model_finds_tools_outside_the_core_in_extra_mode() {
-        let path = engine::model_path(engine::STANDARD_FILE).unwrap();
+        let path = engine::model_path(&real_model_file()).unwrap();
         assert!(path.is_file(), "Modell fehlt: {}", path.display());
         // Wenigster Arbeitsspeicher: Der Prompt mit allen Werkzeugen passte hier nicht hinein.
         crate::local_llm::set_memory_mode("extra");
@@ -320,6 +332,11 @@ mod tests {
             &specs,
         );
         assert_eq!(call.name, "flashcards_add", "{call:?}");
+        assert_eq!(
+            call.arguments["cards"],
+            serde_json::json!([{"front": "Hund", "back": "dog"}]),
+            "{call:?}"
+        );
 
         let call = call_after_search(
             &system,
@@ -327,7 +344,13 @@ mod tests {
             &specs,
         );
         assert_eq!(call.name, "add_connector", "{call:?}");
-        assert_eq!(call.arguments["command"], "npx", "{call:?}");
+        let connector = crate::tools::own::connector_from(&call.arguments, &[]).unwrap();
+        assert_eq!(connector.command, "npx", "{call:?}");
+        assert_eq!(
+            connector.args.last().map(String::as_str),
+            Some("C:\\Temp"),
+            "{call:?}"
+        );
 
         engine::unload();
     }

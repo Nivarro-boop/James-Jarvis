@@ -14,7 +14,7 @@ export const permissionGroups = [
 ] as const;
 
 export type ToolPermissions = Record<typeof permissionGroups[number]["key"], boolean>;
-export const defaultPermissions: ToolPermissions = { auto: false, quick: true, web: true, pc: true, music: true, notes: true, business: true, memory: true, google_read: true, google_write: false, connectors: true, shell: false };
+export const defaultPermissions: ToolPermissions = { auto: true, quick: true, web: true, pc: true, music: true, notes: true, business: true, memory: true, google_read: true, google_write: false, connectors: true, shell: false };
 
 export function permissionsFrom(value: Partial<ToolPermissions> | undefined): ToolPermissions {
   return Object.fromEntries(permissionGroups.map(({ key }) => [key, typeof value?.[key] === "boolean" ? value[key] : defaultPermissions[key]])) as ToolPermissions;

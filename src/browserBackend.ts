@@ -3,6 +3,7 @@ import { contextChanged } from "./security";
 import type { Backend, CloudStatus, Connector, ConversationInfo, EngineFile, EngineLoaded, EpisodeEntry, HubModel, InstalledModel, LoadedModel, MemoryEntry, StoredLine, TelemetryStatus } from "./backend";
 import type { UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
+import { shuffled } from "./studyOptions";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type StudyStats } from "./learnLogic";
 import { earningIntent, previewBudget, moneyQuestion, type ResearchAction, type ResearchStatus } from "./earnings";
 import { detectAttachmentKind, localRoutePreview, validateAttachmentFile, type AttachmentSummary, type SendAttachment } from "./attachmentLogic";
@@ -74,7 +75,7 @@ export function mockBackend(): Backend {
     { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, quant: "Q4_K_M", incomplete: false },
     { file: "Chat-9B-Instruct-F16.gguf", size: 17.9 * 1024 ** 3, quant: "F16", incomplete: false },
   ];
-  let demoEngineLoaded: EngineLoaded | null = { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, context: 12288 };
+  let demoEngineLoaded: EngineLoaded | null = { file: "Qwen3.5-2B-Q4_K_M.gguf", size: 1_280_835_840, context: 12288, gpu_layers: 0, layers: 25 };
   let demoCloud: CloudStatus = { configured: true, builtin: true, url: "https://demo.supabase.co", signed_in: false, email: "", auto: true, syncing: false, last_sync: 0, error: "", summary: "", pending: 0, stored: {} };
   const cloudView = (): CloudStatus => ({ ...demoCloud, stored: { conversation: conversations.length, memory: memory.length, note: 0, task: 0, skill: 0 } });
   let memoryId = 1;
@@ -144,8 +145,12 @@ export function mockBackend(): Backend {
     const todayRow = studyDays.get(now) ?? { reviews: 0, correct: 0 };
     return { decks, total: cards.length, due: decks.reduce((sum, d) => sum + d.due, 0), weak: cards.filter(c => c.weak > 0).length, reviewed_today: todayRow.reviews, correct_today: todayRow.correct, streak };
   };
-  const flashcardsSession = async (deck = "", weak = false): Promise<FlashcardSession> => {
+  const flashcardsSession = async (deck = "", weak = false, practice = false): Promise<FlashcardSession> => {
     if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+    if (practice) {
+      const list = shuffled(cards.filter(c => !deck || c.deck === deck));
+      return { deck, mode: "practice", cards: list.slice(0, 30).map(cardView), stats: studyStats() };
+    }
     if (weak) {
       const list = cards.filter(c => c.weak > 0 && (!deck || c.deck === deck)).sort((a, b) => b.weak - a.weak || a.ease - b.ease || a.id - b.id);
       return { deck, mode: "weak", cards: list.slice(0, 30).map(cardView), stats: studyStats() };
@@ -818,6 +823,14 @@ export function mockBackend(): Backend {
       return conversations.length < before;
     },
     flashcardsSession,
+    flashcardsCreate: async (name, list) => {
+      if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
+      const deck = name.replace(/\s+/g, " ").trim();
+      const before = cards.length;
+      addCards(deck, list.map(c => [c.front.replace(/\s+/g, " ").trim(), c.back.trim()]));
+      const added = cards.length - before;
+      return { deck, added, known: list.length - added, stats: studyStats() };
+    },
     learnMistakes: async (deck, list) => {
       if (settings.tool_permissions?.notes === false) throw new Error("Aktiviere „Notizen, Aufgaben & Lernkarten“ in den Einstellungen.");
       let added = 0, known = 0;
@@ -881,6 +894,11 @@ export function mockBackend(): Backend {
     voiceServerSpeak: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },
     startLive: async () => { throw new Error("James Live ist in der Windows-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
+    sttNativeMissing: async () => { throw new Error("Native Spracherkennung gibt es nur in der Desktop-App."); },
+    sttNativeImport: async () => false,
+    sttNativePrepare: async () => {},
+    sttNativeRecognize: async () => { throw new Error("Native Spracherkennung gibt es nur in der Desktop-App."); },
+    sttNativeKeep: async () => {},
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     screenshotText: async () => { throw new Error("Die lokale Texterkennung ist in der Windows-App verfügbar."); },
     disconnectChatgpt: async () => {},

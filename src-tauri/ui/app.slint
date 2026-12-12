@@ -507,8 +507,11 @@ export component AppWindow inherits Window {
                 }
             }
 
+            // Die Zeile ist zentriert: Ohne eigene Breite schrumpft das Feld auf die Schaltfläche.
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 260px;
+                preferred-width: 760px;
                 max-width: 760px;
                 min-height: 64px;
                 border-radius: 16px;
@@ -522,6 +525,7 @@ export component AppWindow inherits Window {
 
                     keys := FocusScope {
                         horizontal-stretch: 1;
+                        min-width: 120px;
                         min-height: 48px;
                         preferred-height: 72px;
                         forward-focus: input;

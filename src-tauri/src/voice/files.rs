@@ -54,10 +54,27 @@ pub const WHISPER: ModelFiles = ModelFiles {
     web_cache: ("transformers-cache", "main"),
 };
 
+/// Genauere Spracherkennung: Whisper Small, 8-Bit (rund 250 MB). Versteht Deutsch deutlich besser als Base;
+/// James lädt es im Hintergrund und erkennt bis dahin mit Base.
+pub const WHISPER_SMALL: ModelFiles = ModelFiles {
+    name: "whisper-small",
+    repo: "onnx-community/whisper-small",
+    revision: "36050c46d777d46dc4b5f43f6d90574fc38f8732",
+    files: &[
+        ("onnx/encoder_model_quantized.onnx", 92_326_160),
+        ("onnx/decoder_model_merged_quantized.onnx", 156_750_845),
+        ("vocab.json", 1_036_584),
+        ("added_tokens.json", 34_604),
+        ("generation_config.json", 3_893),
+    ],
+    web_cache: ("transformers-cache", "main"),
+};
+
 pub fn model(name: &str) -> Result<&'static ModelFiles> {
     match name {
         "james" => Ok(&JAMES),
         "whisper" => Ok(&WHISPER),
+        "whisper-small" => Ok(&WHISPER_SMALL),
         _ => bail!("Unbekanntes Stimmmodell: {name}"),
     }
 }
@@ -118,7 +135,14 @@ fn write_atomic(target: &PathBuf, bytes: &[u8]) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let part = target.with_extension("part");
-    std::fs::write(&part, bytes)?;
+    {
+        use std::io::Write as _;
+        let mut out = std::fs::File::create(&part)?;
+        out.write_all(bytes)?;
+        // Erst auf der Platte, dann umbenennen: Sonst kann nach einem Absturz eine Datei mit
+        // richtiger Größe, aber ohne Inhalt liegen bleiben, die James für vollständig hält.
+        out.sync_all()?;
+    }
     std::fs::rename(&part, target)?;
     Ok(())
 }
@@ -143,12 +167,23 @@ pub fn remove(model: &ModelFiles) -> Result<()> {
     Ok(())
 }
 
+/// Ohne neue Daten so lange bricht ein Download ab. Eine feste Gesamtzeit gibt es nicht:
+/// Auf langsamen Leitungen dauern 250 MB eben länger.
+const SILENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Eigener Client: Hugging Face leitet Modelldateien auf sein CDN weiter (HTTP 302), und der
+/// gemeinsame Client von James folgt absichtlich keiner Weiterleitung und bricht nach 120 s ab.
+fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent("James (lokaler Assistent)")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .https_only(true)
+        .build()?)
+}
+
 /// Lädt alle fehlenden Dateien. `progress` erhält 0 bis 1 über alle Dateien.
-pub async fn download(
-    http: &reqwest::Client,
-    model: &ModelFiles,
-    progress: impl Fn(f32),
-) -> Result<()> {
+pub async fn download(model: &ModelFiles, progress: impl Fn(f32)) -> Result<()> {
     let total: u64 = model.files.iter().map(|(_, size)| size).sum();
     let mut done: u64 = model
         .files
@@ -157,6 +192,16 @@ pub async fn download(
         .map(|(_, size)| size)
         .sum();
     progress(done as f32 / total as f32);
+    if done == total {
+        return Ok(());
+    }
+    let folder = dir(model);
+    tokio::fs::create_dir_all(&folder).await?;
+    let free = crate::models_hub::free_space(&folder);
+    if free > 0 && total - done + (256 << 20) > free {
+        bail!("Auf der Festplatte ist zu wenig Platz für die Spracherkennung.");
+    }
+    let http = client()?;
     for (file, expected) in model.files {
         if present(model, file, *expected) {
             continue;
@@ -165,44 +210,74 @@ pub async fn download(
             "https://huggingface.co/{}/resolve/{}/{file}",
             model.repo, model.revision
         );
-        let response = http
-            .get(&url)
-            .send()
-            .await
-            .with_context(|| format!("{file} laden"))?;
-        if !response.status().is_success() {
-            bail!(
-                "Download von {file} fehlgeschlagen (HTTP {}).",
-                response.status().as_u16()
-            );
-        }
         let target = path(model, file);
         if let Some(parent) = target.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let part = target.with_extension("part");
-        let mut out = tokio::fs::File::create(&part).await?;
-        let mut stream = response.bytes_stream();
-        let mut loaded: u64 = 0;
-        let mut last = std::time::Instant::now();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|e| anyhow!("Download von {file} abgebrochen: {e}"))?;
-            out.write_all(&chunk).await?;
-            loaded += chunk.len() as u64;
-            if last.elapsed().as_millis() > 150 {
-                last = std::time::Instant::now();
-                progress(((done + loaded) as f32 / total as f32).min(1.0));
-            }
-        }
-        out.flush().await?;
-        drop(out);
-        if loaded != *expected {
+        let result = fetch(&http, &url, file, &part, *expected, |loaded| {
+            progress(((done + loaded) as f32 / total as f32).min(1.0))
+        })
+        .await;
+        if let Err(error) = result {
+            // Kein halber Rest bleibt liegen.
             let _ = tokio::fs::remove_file(&part).await;
-            bail!("{file} ist unvollständig ({loaded} von {expected} Bytes).");
+            return Err(error);
         }
         tokio::fs::rename(&part, &target).await?;
         done += expected;
         progress(done as f32 / total as f32);
+    }
+    Ok(())
+}
+
+/// Eine Datei nach `part`; prüft die Größe und schreibt sie fest auf die Platte.
+async fn fetch(
+    http: &reqwest::Client,
+    url: &str,
+    file: &str,
+    part: &std::path::Path,
+    expected: u64,
+    progress: impl Fn(u64),
+) -> Result<()> {
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("{file} laden"))?;
+    if !response.status().is_success() {
+        bail!(
+            "Download von {file} fehlgeschlagen (HTTP {}).",
+            response.status().as_u16()
+        );
+    }
+    let mut out = tokio::fs::File::create(part).await?;
+    let mut stream = response.bytes_stream();
+    let mut loaded: u64 = 0;
+    let mut last = std::time::Instant::now();
+    loop {
+        let chunk = match tokio::time::timeout(SILENCE, stream.next()).await {
+            Err(_) => bail!("Download von {file} abgebrochen: keine Daten mehr."),
+            Ok(None) => break,
+            Ok(Some(chunk)) => {
+                chunk.map_err(|e| anyhow!("Download von {file} abgebrochen: {e}"))?
+            }
+        };
+        loaded += chunk.len() as u64;
+        if loaded > expected {
+            bail!("{file} ist größer als erwartet.");
+        }
+        out.write_all(&chunk).await?;
+        if last.elapsed().as_millis() > 150 {
+            last = std::time::Instant::now();
+            progress(loaded);
+        }
+    }
+    out.flush().await?;
+    out.sync_all().await?;
+    drop(out);
+    if loaded != expected {
+        bail!("{file} ist unvollständig ({loaded} von {expected} Bytes).");
     }
     Ok(())
 }

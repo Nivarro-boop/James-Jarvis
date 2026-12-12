@@ -1,6 +1,8 @@
 //! Eingebaute KI-Engine: GGUF-Modelle laufen direkt in James (llama.cpp über `llama-cpp-2`).
 //! Kein Ollama, kein Server, kein Fenster. Das Modell lädt erst bei der ersten Frage und wird
 //! nach einer Pause wieder freigegeben, damit Arbeits- und Grafikspeicher frei bleiben.
+//! Die Grafikkarte übernimmt so viele Schichten, wie sicher hineinpassen; der Rest rechnet
+//! auf dem Prozessor.
 //!
 //! Ein eigener Thread besitzt Modell und Kontext; Aufträge kommen über einen Kanal. So kann der
 //! Kontext (mit dem schon gelesenen Prompt) zwischen den Runden einer Antwort erhalten bleiben.
@@ -13,12 +15,13 @@ use crate::local_llm::MemoryMode;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::params::{LlamaModelParams, LLAMA_CPP_MAX_DEVICES};
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use llama_cpp_2::{LlamaStateSeqFlags, SeqState};
 use serde::Serialize;
+use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,6 +86,10 @@ pub struct Loaded {
     pub file: String,
     pub size: u64,
     pub context: u32,
+    /// Wie viele Schichten auf der Grafikkarte rechnen (0 = nur Prozessor).
+    pub gpu_layers: u32,
+    /// Wie viele Schichten das Modell insgesamt hat (samt Ausgabeschicht).
+    pub layers: u32,
 }
 
 enum Command {
@@ -144,10 +151,9 @@ fn idle_time(mode: MemoryMode) -> Duration {
     }
 }
 
-/// Rechenkerne für die Antwort: die echten Kerne, damit der PC bedienbar bleibt.
+/// Rechenkerne für die Antwort: drei Viertel der echten Kerne, damit der PC bedienbar bleibt.
 fn threads() -> i32 {
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    (logical / 2).clamp(1, 16) as i32
+    crate::priority::compute_threads() as i32
 }
 
 /// Liegt neben `dir` ein Rechenbaustein von llama.cpp (`ggml-cpu-*.dll`)?
@@ -186,6 +192,12 @@ fn backend() -> Result<&'static LlamaBackend, String> {
         .map_err(|e| format!("Die KI-Engine startet nicht: {e}"))
 }
 
+/// Rechnet die Engine auf einer Grafikkarte? Das gilt nur, wenn ein passendes Gerät (Vulkan)
+/// gefunden wurde; sonst übernimmt der Prozessor.
+pub fn gpu_available() -> bool {
+    backend().is_ok_and(|backend| backend.supports_gpu_offload())
+}
+
 fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>) {
     let mut pending: Option<Job> = None;
     loop {
@@ -205,13 +217,15 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
             }
         };
         let path = job.path.clone();
-        let model = match load_model(backend, &path) {
+        let loading = crate::priority::background();
+        let (model, gpu_layers) = match load_model(backend, &path, job.mode) {
             Ok(model) => model,
             Err(e) => {
                 let _ = job.events.send(Event::Error(e));
                 continue;
             }
         };
+        drop(loading);
         let mut session: Option<Session> = None;
         let mut idle = idle_time(job.mode);
         let mut next = Some(job);
@@ -229,7 +243,8 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
                 break;
             }
             idle = idle_time(job.mode);
-            let context = job.mode.context();
+            // Während der Rechnung bleibt der übrige PC bevorzugt.
+            let _computing = crate::priority::background();
             if session.as_ref().is_some_and(|s| s.mode != job.mode) {
                 session = None;
             }
@@ -243,13 +258,16 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
                 }
             }
             let s = session.as_mut().unwrap();
+            let layers = model.n_layer() + 1;
             *loaded.lock().unwrap() = Some(Loaded {
                 file: path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 size: model.size(),
-                context,
+                context: s.ctx.n_ctx(),
+                gpu_layers: gpu_layers.min(layers),
+                layers,
             });
             let result = s.run(&model, &job);
             match result {
@@ -269,7 +287,11 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
     }
 }
 
-fn load_model(backend: &LlamaBackend, path: &Path) -> Result<LlamaModel, String> {
+fn load_model(
+    backend: &LlamaBackend,
+    path: &Path,
+    mode: MemoryMode,
+) -> Result<(LlamaModel, u32), String> {
     if !path.is_file() {
         return Err(format!(
             "Das Modell „{}“ ist nicht auf diesem PC. Öffne „Modelle“ und lade es.",
@@ -278,11 +300,40 @@ fn load_model(backend: &LlamaBackend, path: &Path) -> Result<LlamaModel, String>
                 .unwrap_or_default()
         ));
     }
-    check_memory(path)?;
-    // Nur Prozessor: läuft auf jedem PC. Die Datei wird eingeblendet statt kopiert.
-    let params = LlamaModelParams::default().with_n_gpu_layers(0);
-    LlamaModel::load_from_file(backend, path, &params)
-        .map_err(|e| format!("Das Modell ließ sich nicht laden: {e}"))
+    // Die Grafikkarte übernimmt so viele Schichten, wie sicher in ihren Speicher passen.
+    // Das erledigt llama.cpp selbst (`fit_params`); es achtet dabei auch auf den
+    // Arbeitsspeicher. Große Modelle werden so nicht abgelehnt, nur weil sie allein nicht
+    // in den RAM passen.
+    let mut params = LlamaModelParams::default();
+    let mut fitted = false;
+    if let Ok(path_c) = CString::new(path.to_string_lossy().as_bytes()) {
+        let mut cparams = context_params(mode, cache_type(mode));
+        let mut margins = [WORK_MEMORY as usize; LLAMA_CPP_MAX_DEVICES];
+        fitted = std::pin::Pin::new(&mut params)
+            .fit_params(
+                &path_c,
+                &mut cparams,
+                &mut margins,
+                mode.context(),
+                llama_cpp_sys_2::GGML_LOG_LEVEL_ERROR,
+            )
+            .is_ok();
+    }
+    if !fitted {
+        // Ohne Grafikbeschleunigung muss das Modell komplett in den Arbeitsspeicher passen;
+        // sonst lagert Windows dauerhaft aus und der PC friert ein.
+        check_memory(path)?;
+        params = params.with_n_gpu_layers(0);
+    }
+    let model = LlamaModel::load_from_file(backend, path, &params)
+        .map_err(|e| format!("Das Modell ließ sich nicht laden: {e}"))?;
+    // -1 heißt bei llama.cpp „alle Schichten“; die Ausgabeschicht zählt mit.
+    let layers = model.n_layer() + 1;
+    let gpu_layers = match params.n_gpu_layers() {
+        n if n < 0 => layers,
+        n => (n as u32).min(layers),
+    };
+    Ok((model, gpu_layers))
 }
 
 /// Platz für Kontext und Rechenpuffer zusätzlich zum Modell.
@@ -471,6 +522,18 @@ fn cache_type(mode: MemoryMode) -> KvCacheType {
     }
 }
 
+/// Einstellungen für den Gesprächsspeicher; auch beim Abschätzen des Grafikspeichers benutzt.
+fn context_params(mode: MemoryMode, kv: KvCacheType) -> LlamaContextParams {
+    LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(mode.context()))
+        .with_n_batch(BATCH as u32)
+        .with_n_ubatch(BATCH as u32)
+        .with_n_threads(threads())
+        .with_n_threads_batch(threads())
+        .with_type_k(kv)
+        .with_type_v(kv)
+}
+
 impl<'m> Session<'m> {
     fn new(
         model: &'m LlamaModel,
@@ -478,23 +541,13 @@ impl<'m> Session<'m> {
         mode: MemoryMode,
         path: &Path,
     ) -> Result<Self, String> {
-        let params = |kv: KvCacheType| {
-            LlamaContextParams::default()
-                .with_n_ctx(NonZeroU32::new(mode.context()))
-                .with_n_batch(BATCH as u32)
-                .with_n_ubatch(BATCH as u32)
-                .with_n_threads(threads())
-                .with_n_threads_batch(threads())
-                .with_type_k(kv)
-                .with_type_v(kv)
-        };
         // Sparmodi komprimieren den Gesprächsspeicher; geht das nicht, ungepackt weiter.
         let kv = cache_type(mode);
         let ctx = model
-            .new_context(backend, params(kv))
+            .new_context(backend, context_params(mode, kv))
             .or_else(|e| match kv {
                 KvCacheType::F16 => Err(e),
-                _ => model.new_context(backend, params(KvCacheType::F16)),
+                _ => model.new_context(backend, context_params(mode, KvCacheType::F16)),
             })
             .map_err(|e| format!("Zu wenig Speicher für das Modell: {e}"))?;
         Ok(Self {
@@ -768,6 +821,126 @@ mod tests {
         }
     }
 
+    /// Prüft mit einem echten Modell, ob die Grafikkarte Schichten übernimmt.
+    /// Aufruf: `JAMES_TEST_GGUF=<Pfad> cargo test --lib gpu -- --ignored --nocapture`
+    #[test]
+    #[ignore = "lädt ein echtes Modell; JAMES_TEST_GGUF setzen"]
+    fn gpu_offloads_layers_of_an_installed_model() {
+        let path = std::env::var_os("JAMES_TEST_GGUF")
+            .map(PathBuf::from)
+            .expect("JAMES_TEST_GGUF setzen");
+        let backend = backend().unwrap();
+        let (model, gpu_layers) = load_model(backend, &path, MemoryMode::Spar).unwrap();
+        let layers = model.n_layer() + 1;
+        println!("Grafikkarte: {gpu_layers} von {layers} Schichten");
+        if gpu_available() {
+            assert!(
+                gpu_layers > 0,
+                "Vulkan ist verfügbar, aber keine Schicht wurde ausgelagert"
+            );
+        }
+        // Wirklich einen Token rechnen lassen: Das prüft Rechnen und Speicher auf dem Gerät,
+        // nicht nur das Laden der Gewichte.
+        let tokens = model.vocab().tokenize(b"Hallo", true, true);
+        let mut session = Session::new(&model, backend, MemoryMode::Extra, &path).unwrap();
+        let mut batch = LlamaBatch::new(tokens.len().max(1) + 1, 1);
+        batch.add_sequence(&tokens, 0, false).unwrap();
+        session.ctx.decode(&mut batch).unwrap();
+        let mut sampler = LlamaSampler::greedy();
+        let token = sampler.sample(&session.ctx, batch.n_tokens() - 1);
+        println!("Nächster Token: {token}");
+        assert!(token.0 >= 0, "keine gültige Antwort vom Modell");
+    }
+
+    /// Misst Prompt und Antwort in Tokens pro Sekunde, mit und ohne Grafikkarte.
+    /// Aufruf: `JAMES_TEST_GGUF=<Pfad> cargo test --lib measures_tokens_per_second -- --ignored --nocapture`
+    /// Für den Prozessorlauf zusätzlich `JAMES_BENCH_CPU=1` setzen, für mehr Tokens `JAMES_BENCH_TOKENS`.
+    #[test]
+    #[ignore = "lädt ein echtes Modell; JAMES_TEST_GGUF setzen"]
+    fn measures_tokens_per_second() {
+        use std::time::Instant;
+
+        let path = std::env::var_os("JAMES_TEST_GGUF")
+            .map(PathBuf::from)
+            .expect("JAMES_TEST_GGUF setzen");
+        let wanted: usize = std::env::var("JAMES_BENCH_TOKENS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(48);
+        let backend = backend().unwrap();
+        let (model, gpu_layers) = if std::env::var_os("JAMES_BENCH_CPU").is_some() {
+            // Gewollt ohne Grafikbeschleunigung: reine Prozessormessung.
+            let params = LlamaModelParams::default().with_n_gpu_layers(0);
+            let model = LlamaModel::load_from_file(backend, &path, &params).unwrap();
+            (model, 0)
+        } else {
+            load_model(backend, &path, MemoryMode::Spar).unwrap()
+        };
+        println!(
+            "Schichten auf der Grafikkarte: {gpu_layers} von {}",
+            model.n_layer() + 1
+        );
+
+        let prompt =
+            "James ist ein persönlicher Assistent auf diesem PC und beantwortet Fragen auf Deutsch. "
+                .repeat(12)
+                + "\nSchreibe eine ausführliche Erklärung, wie ein Verbrennungsmotor funktioniert.";
+        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+
+        // Ein voller Lauf vorweg: Der erste Decode mit dieser Stapelgröße kompiliert sonst
+        // die Grafik-Shader und würde die Messung um viele Sekunden verzerren.
+        let mut warm = LlamaBatch::new(tokens.len().max(1), 1);
+        warm.add_sequence(&tokens, 0, false).unwrap();
+        let mut warm_ctx = model
+            .new_context(
+                backend,
+                context_params(MemoryMode::Spar, cache_type(MemoryMode::Spar)),
+            )
+            .unwrap();
+        warm_ctx.decode(&mut warm).unwrap();
+        drop(warm_ctx);
+
+        let mut ctx = model
+            .new_context(
+                backend,
+                context_params(MemoryMode::Spar, cache_type(MemoryMode::Spar)),
+            )
+            .unwrap();
+        let mut batch = LlamaBatch::new(tokens.len().max(1), 1);
+        batch.add_sequence(&tokens, 0, false).unwrap();
+        let start = Instant::now();
+        ctx.decode(&mut batch).unwrap();
+        let prompt_seconds = start.elapsed().as_secs_f64();
+
+        let mut sampler = LlamaSampler::greedy();
+        let mut step = LlamaBatch::new(1, 1);
+        let start = Instant::now();
+        let mut produced = 0usize;
+        for _ in 0..wanted {
+            let token = sampler.sample(&ctx, -1);
+            if model.vocab().is_eog(token) {
+                break;
+            }
+            step.clear();
+            step.add(token, (tokens.len() + produced) as i32, &[0], true)
+                .unwrap();
+            ctx.decode(&mut step).unwrap();
+            produced += 1;
+        }
+        let answer_seconds = start.elapsed().as_secs_f64();
+        println!(
+            "Prompt: {} Tokens in {prompt_seconds:.2} s ({:.1} Tokens/s)",
+            tokens.len(),
+            tokens.len() as f64 / prompt_seconds
+        );
+        println!(
+            "Antwort: {produced} Tokens in {answer_seconds:.2} s ({:.1} Tokens/s)",
+            produced as f64 / answer_seconds
+        );
+        assert!(tokens.len() > 50, "Testprompt zu kurz");
+        assert!(produced > 0, "keine Antwort erzeugt");
+    }
+
     #[test]
     fn models_that_do_not_fit_into_memory_are_refused() {
         const GB: u64 = 1_000_000_000;
@@ -866,15 +1039,23 @@ mod tests {
         (text, first.unwrap_or_default())
     }
 
+    /// Modell für die echten Tests: `JAMES_TEST_GGUF` oder das Standardmodell.
+    fn real_model_path() -> PathBuf {
+        std::env::var_os("JAMES_TEST_GGUF")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| model_path(STANDARD_FILE).expect("Standardmodell fehlt"))
+    }
+
     #[test]
-    #[ignore = "lädt das echte Modell (rund 2 GB Arbeitsspeicher)"]
+    #[ignore = "lädt das echte Modell; JAMES_TEST_GGUF oder das Standardmodell"]
     fn real_model_answers_and_calls_tools() {
         use serde_json::json;
-        let path = model_path(STANDARD_FILE).unwrap();
+        let path = real_model_path();
         assert!(path.is_file(), "Modell fehlt: {}", path.display());
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
         // Ohne gespeicherte Anfänge beginnen, damit die erste Runde wirklich alles liest.
         for index in 0..2 {
-            let _ = std::fs::remove_file(prefix_file(STANDARD_FILE, MemoryMode::Spar, index));
+            let _ = std::fs::remove_file(prefix_file(&file, MemoryMode::Spar, index));
         }
 
         let (text, _) = ask(
@@ -886,7 +1067,7 @@ mod tests {
             &json!([]),
         );
         assert!(toolcall::strip_thinking(&text).contains("Wien"), "{text}");
-        assert_eq!(loaded().map(|l| l.file), Some(STANDARD_FILE.to_string()));
+        assert_eq!(loaded().map(|l| l.file), Some(file.clone()));
 
         let schema = json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]});
         // Viele Werkzeuge wie in James: ein langer Prompt, der nur einmal gelesen werden soll.
@@ -937,7 +1118,7 @@ mod tests {
         while loaded().is_some() {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(prefix_file(STANDARD_FILE, MemoryMode::Spar, 1).is_file());
+        assert!(prefix_file(&file, MemoryMode::Spar, 1).is_file());
         let fresh_messages = json!([
             {"role": "system", "content": "Du bist James. Nutze Werkzeuge, wenn sie helfen."},
             {"role": "user", "content": "Wie ist das Wetter in Linz?"}

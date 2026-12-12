@@ -111,7 +111,7 @@ impl Tool for RecallMemory {
             })
             .collect();
         // Stabil sortiert: bei gleicher Passung bleiben die neuesten vorn.
-        episodes.sort_by(|a, b| b.0.cmp(&a.0));
+        episodes.sort_by_key(|item| std::cmp::Reverse(item.0));
         if facts.is_empty() && episodes.is_empty() {
             return Ok(Outcome::text("Im Gedächtnis nichts dazu gefunden."));
         }

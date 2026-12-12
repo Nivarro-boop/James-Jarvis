@@ -39,6 +39,22 @@ Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit ei
 
 Wähle die Karte **Nur ausprobieren** und klicke auf **James starten**. Dafür brauchst du kein Konto. Die Demo zeigt die Oberfläche und einige vorbereitete Antworten; sie ist kein vollständiger KI-Assistent. Später kannst du über das Zahnrad oben rechts einen Anbieter verbinden.
 
+## Eigene Lernkarten ausprobieren
+
+1. Klicke links auf **Lernen → Eigene Karten erstellen**. Gib als Stapelnamen **Spanisch** ein.
+2. Aktiviere **Mehrere Karten einfügen** und füge diese drei Zeilen ein.
+
+   ```text
+   hola;hallo
+   gracias;danke
+   la casa;das Haus
+   ```
+
+3. Klicke auf **3 Karten speichern**. Der neue Stapel ist jetzt unter **Üben** ausgewählt.
+4. Starte das **Kartenquiz**. Damit kannst du dich testen, ohne den Lernplan zu ändern. Für geplante Wiederholungen klickst du auf die Anzahl der fälligen Karten.
+
+[Weitere Lernoptionen und Tastenkürzel](README.md#lernen)
+
 ## Live mit James sprechen
 
 Öffne **Sprachoptionen → James Live starten**, wenn dein Mikrofon aktiviert ist und dein OpenAI-API-Projekt Zugriff auf GPT-Live-1 hat. James antwortet mit Live-Audio. Du kannst beim Antworten dazwischenreden. **James Live beenden** oder **Escape** gibt das Mikrofon frei. Die Sitzung wird über dein API-Projekt abgerechnet.

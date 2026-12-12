@@ -10,7 +10,8 @@ import type { SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { ReminderAlerts } from "./panels/Reminders";
-import { readAnswer, runAppCommand, stopReading, useStore, warmLocalModel } from "./store";
+import { readAnswer, runAppCommand, setAutoMode, stopReading, useStore, warmLocalModel } from "./store";
+import { permissionsFrom } from "./security";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
@@ -19,7 +20,7 @@ import { FILE_CARDS_PROMPT } from "./learnLogic";
 import { track } from "./telemetry";
 import { TelemetryConsent } from "./TelemetryConsent";
 
-import { AudioLines, Check, Copy, Cpu, Ellipsis, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
@@ -81,14 +82,15 @@ function activateVoice(onSetup: () => void) {
   }
 }
 
-// Only the canvas subscribes to the live meter.
+// Den aktuellen Pegel erst beim Zeichnen lesen, auch wenn das Fenster länger verdeckt ist.
+const microphoneLevel = () => useStore.getState().micLevel;
 function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onActivate: () => void; live: boolean; paused?: boolean }) {
-  const level = useStore(s => s.micLevel);
   const state = useDisplayState();
   const action = useStore(voiceAction);
   const available = !live && !paused && !["wait", "opening", "transcribing"].includes(action);
   // Beim Vorlesen folgt die Kugel der Lautstärke der Stimme, sonst dem Mikrofon.
-  return <Orb state={live ? "live" : state} level={level} levelSource={!live && state === "speaking" ? outputLevel : undefined} size={size} paused={paused}
+  const orbState = action === "opening" || action === "wait" ? "loading" : state;
+  return <Orb state={live ? "live" : orbState} level={0} levelSource={!live && state === "speaking" ? outputLevel : microphoneLevel} size={size} paused={paused}
     label={live ? "James Live" : VOICE_ACTION[action]} onClick={available ? onActivate : undefined} />;
 }
 
@@ -335,6 +337,22 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   </button>;
 }
 
+/** Selbstständig-Modus auf einen Blick: an = James fragt nur noch bei folgenreichen Aktionen. */
+function AutoChip({ disabled }: { disabled: boolean }) {
+  const on = useStore(s => permissionsFrom(s.settings.tool_permissions).auto);
+  const [saving, setSaving] = useState(false);
+  const toggle = async () => {
+    setSaving(true);
+    try { await setAutoMode(!on); } finally { setSaving(false); }
+  };
+  return <button type="button" className={`auto-chip${on ? " on" : ""}`} aria-pressed={on} disabled={disabled || saving} onClick={() => void toggle()}
+    title={on
+      ? "Selbstständig: James handelt ohne Rückfrage. Löschen, Überschreiben, Senden, Termine, Herunterfahren, PowerShell und verbundene Apps fragen weiter. Klicken zum Ausschalten."
+      : "James fragt vor jeder Aktion. Klicken, damit er Harmloses selbstständig erledigt."}>
+    <Zap aria-hidden="true" /><span>{on ? "Selbstständig" : "Fragt nach"}</span>
+  </button>;
+}
+
 function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
   onSetup: () => void; onHistory: () => void; onJobs: () => void;
@@ -476,7 +494,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       menuButton.current?.focus();
     }
   }}>
-    {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
+    {download !== null && <p className="composer-note" role="status">Stimme wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
@@ -513,10 +531,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
           const chosen = Array.from(event.target.files ?? []);
           event.target.value = "";
           attach.add(chosen);
-          if (learnFiles.current && chosen.length > 0) { updateText(FILE_CARDS_PROMPT); startTyping(); }
+          if (learnFiles.current && chosen.length > 0) {
+            if (!text.includes(FILE_CARDS_PROMPT)) updateText([FILE_CARDS_PROMPT, text.trim()].filter(Boolean).join("\n\n"));
+            startTyping();
+          }
           learnFiles.current = false;
         }} />
-        <button type="button" className="attach-button" disabled={!canAttach} onClick={() => picker.current?.click()}
+        <button type="button" className="attach-button" disabled={!canAttach} onClick={() => { learnFiles.current = false; picker.current?.click(); }}
           aria-label="Dateien anhängen" title="Dateien anhängen: PDF, Word, Excel, Text, Bilder (auch per Ziehen oder Einfügen)">
           <Paperclip />
         </button>
@@ -733,6 +754,7 @@ export function App() {
             <span className={`status status-${live ? "hearing" : ready ? status : "loading"}`} role="status" data-tauri-drag-region>
               {live ? "James Live" : ready ? STATE_LABEL[status] ?? status : "Startet …"}</span>
             {ready && <ModelChip disabled={live} onOpen={() => setOverlay("models")} />}
+            {ready && <AutoChip disabled={live} />}
           </div>
           <div className="win-btns">
             {speaking && <button className="icon-btn" onClick={stopReading} aria-label="Vorlesen stoppen" title="Vorlesen stoppen (Esc)"><VolumeX /></button>}
