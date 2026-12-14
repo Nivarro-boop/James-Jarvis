@@ -36,12 +36,16 @@ const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
 /// limits (429) are not repeated: they often mean an exhausted quota.
 fn is_transient(error: &anyhow::Error) -> bool {
     if let Some(network) = error.downcast_ref::<reqwest::Error>() {
-        return network.is_connect() || network.is_timeout();
+        return network.is_connect()
+            || network.is_timeout()
+            || matches!(
+                network.status().map(|status| status.as_u16()),
+                Some(500 | 502 | 503 | 504 | 529)
+            );
     }
     let text = error.to_string();
-    ["(500 ", "(502 ", "(503 ", "(504 ", "(529 "]
-        .iter()
-        .any(|code| text.contains(code))
+    let status = text.split_once('(').and_then(|(_, tail)| tail.get(..3));
+    matches!(status, Some("500" | "502" | "503" | "504" | "529"))
 }
 
 /// Antwort auf ungültige Argumente. Mit falschen Feldern hat das Modell das Werkzeug meist nur
@@ -552,12 +556,18 @@ async fn run_turn_at(
                     if attempt < MAX_RETRIES
                         && buffer.is_empty()
                         && calls.is_empty()
+                        && limited.is_none()
                         && is_transient(&error) =>
                 {
                     attempt += 1;
-                    limited = None;
                     provider_data = None;
+                    if confirm.cancelled() {
+                        anyhow::bail!(CANCELLED);
+                    }
                     tokio::time::sleep(RETRY_DELAY * attempt).await;
+                    if confirm.cancelled() {
+                        anyhow::bail!(CANCELLED);
+                    }
                 }
                 Err(error) => return Err(error),
             }
@@ -1485,6 +1495,9 @@ mod tests {
         )));
         assert!(!is_transient(&anyhow::anyhow!(
             "OpenAI (429 Too Many Requests): x"
+        )));
+        assert!(!is_transient(&anyhow::anyhow!(
+            "API (429 Too Many Requests): upstream (503 Service Unavailable)"
         )));
         assert!(!is_transient(&anyhow::anyhow!(CANCELLED)));
     }
