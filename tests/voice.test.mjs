@@ -326,3 +326,11 @@ test("speech span measures only the spoken part of a recording", () => {
   for (let i = 0; i < 5; i++) speech.observe(0.001, t += 100);
   assert.ok(speech.spokenMs >= 800 && speech.spokenMs <= 1000, String(speech.spokenMs));
 });
+
+test("bei überlappender Sprachausgabe sind nur Abbruchbefehle erlaubt", async () => {
+  const { safeDuringPlayback } = await import("../src/voiceLogic.ts");
+  for (const phrase of ["Stopp!", "Hey James, hör auf!", "Mikrofon aus"]) assert.equal(safeDuringPlayback(phrase), true, phrase);
+  for (const phrase of ["Ja", "Nein", "Hey James, neues Gespräch", "Einstellungen", "Erklär mir das"]) {
+    assert.equal(safeDuringPlayback(phrase), false, phrase);
+  }
+});
