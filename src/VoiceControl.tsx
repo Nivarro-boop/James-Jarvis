@@ -4,7 +4,7 @@ import { transcribeLocally } from "./voiceHost";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
-import { CaptureEpoch, DoubleClap, SpeechActivity, appCommand, confirmAnswer, interpretWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { WAKE_WINDOW_MS, safeDuringPlayback, CaptureEpoch, DoubleClap, SpeechActivity, appCommand, confirmAnswer, interpretWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
 
 /** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
 const FOLLOW_UP_MS = 8000;
@@ -58,6 +58,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const micToggle = useStore(s => s.micToggle);
   const lastMicToggle = useRef(micToggle);
   const clapEnabled = useStore(s => !!s.settings.clap_activation);
+  const combined = useStore(s => !!s.settings.clap_with_wake) && localStt && clapEnabled;
   const wakeEnabled = useStore(s => !!s.settings.wake_word);
   const pauseMs = useStore(s => s.settings.speech_pause_ms ?? 1300);
 
@@ -125,6 +126,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   async function handleSpoken(said: string, echo = false): Promise<string> {
     const store = useStore.getState();
     const pending = store.confirms[0];
+    if (echo && !safeDuringPlayback(said)) return "";
     if (pending && !echo) {
       const answer = confirmAnswer(said);
       if (answer === null) return "Sag „ja“ oder „nein“.";
@@ -167,11 +169,14 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     const active = () => epoch.current.isCurrent(id) && current.current !== "off";
     current.current = nextMode; useStore.setState({ captureMode: nextMode }); setPhase("opening"); setStatus("Mikrofon wird geöffnet …");
     try {
-      const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, autoGainControl: nextMode !== "clap", noiseSuppression: nextMode !== "clap" } });
+      const clapInWake = nextMode === "wake" && combined;
+      const detectClaps = nextMode === "clap" || clapInWake;
+      const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, autoGainControl: !detectClaps, noiseSuppression: !detectClaps } });
       if (!active()) { input.getTracks().forEach(t => t.stop()); return; }
       stream.current = input;
       input.getAudioTracks().forEach(track => { track.onended = () => { if (active()) { stop(); setError("Das Mikrofon wurde getrennt. Bitte erneut starten."); } }; });
       let waitingForClap = false;
+      let restartAfterClap = false;
       let claps = new DoubleClap();
       let speech = new SpeechActivity();
       /** James sprach während der laufenden Aufnahme. */
@@ -191,19 +196,27 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         const measure = (now: number) => {
           if (!active()) return;
           analyser.getFloatTimeDomainData(samples);
-          if (waitingForClap) {
-            if (responsePending()) claps = new DoubleClap();
+          if (waitingForClap || clapInWake) {
+            const blocked = responsePending() || confirmPending() ||
+              (clapInWake && (speech.detected || recorder.current?.state !== "recording" || Date.now() < armedUntil.current));
+            if (blocked) claps = new DoubleClap();
             else if (claps.sample(samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0), now)) {
-              waitingForClap = false;
-              cycle();
+              if (clapInWake) {
+                // Impulse und alles davor verwerfen. Erst die nächste Aufnahme ist der Auftrag.
+                restartAfterClap = true;
+                recorder.current?.stop();
+              } else {
+                waitingForClap = false;
+                cycle();
+              }
             }
           }
-          if (isSpeaking()) echo = true;
           if (now - previous > 80) {
             const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
             const recording = recorder.current?.state === "recording";
             if (recording && context.state === "running") {
               speech.observe(rms, now);
+              if (speech.detected && isSpeaking()) echo = true;
               if (speech.finished(now, pauseMs)) recorder.current?.stop();
             }
             const value = recording ? Math.min(1, rms * 5) : 0;
@@ -214,7 +227,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         meterFrame.current = requestAnimationFrame(measure);
       } catch {
         if (!active()) return;
-        if (nextMode === "clap") throw new Error("Klatscherkennung benötigt einen aktiven Mikrofonpegel.");
+        if (detectClaps) throw new Error("Klatscherkennung benötigt einen aktiven Mikrofonpegel.");
       }
       const cycle = () => {
         try { startRecording(); }
@@ -229,7 +242,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         const recording = new MediaRecorder(stream.current);
         recorder.current = recording;
         speech = new SpeechActivity();
-        echo = isSpeaking();
+        echo = false;
         const captureStart = Date.now();
         const meterStart = performance.now();
         const chunks: Blob[] = [];
@@ -239,6 +252,15 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           if (!active()) return;
           if (timer.current) clearTimeout(timer.current);
           timer.current = null;
+          if (restartAfterClap) {
+            restartAfterClap = false;
+            if (!responsePending() && !confirmPending()) {
+              armedUntil.current = Date.now() + WAKE_WINDOW_MS;
+              setStatus("Klatschen erkannt · jetzt sprechen");
+            }
+            cycle();
+            return;
+          }
           if (nextMode === "once") {
             if (speech.measuredSilence(performance.now() - meterStart)) {
               stop();
@@ -257,7 +279,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           if (nextMode === "clap" && (!speech.detected || (responsePending() && !confirmPending()))) { standby(); return; }
           // Wake-word mode: a recording without speech is discarded here and never uploaded.
           // During an answer only short commands count; a long recording is most likely James himself.
-          const heardEcho = echo;
+          const heardEcho = echo || isSpeaking();
           if (nextMode === "wake" && (speech.detected === false || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
             setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : (localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
@@ -275,6 +297,10 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               if (!active()) return;
               const text = await recognize(blob);
               if (!active()) return;
+              if (heardEcho) {
+                if (safeDuringPlayback(text)) await handleSpoken(text, true);
+                return;
+              }
               const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
               armedUntil.current = result.armedUntil;
               // Offene Freigabe oder laufende Antwort: „ja“, „nein“ und „Stopp“ zählen auch ohne „Hey James“.
@@ -381,7 +407,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     {showMenu && <div className="voice-buttons">
       {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={toggleWake}
         disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? "Hey James beenden" : "„Hey James“ starten"}</button>}
-      {recognitionAvailable && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
+      {mode === "wake" && combined && <small>Doppelklatschen aktiv</small>}
+      {recognitionAvailable && clapEnabled && !(mode === "wake" && combined) && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}
     </div>}
     {mode === "once" && <button type="button" className="chip" onClick={stop}>Aufnahme verwerfen</button>}

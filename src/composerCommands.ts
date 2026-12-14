@@ -11,6 +11,7 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "help", description: "Befehle anzeigen", action: "help" },
   { name: "new", description: "Neues Gespräch beginnen", action: "new_chat" },
   { name: "stop", description: "Antwort oder Sprachausgabe stoppen", action: "stop" },
+  { name: "qr", description: "Link als QR-Code aufs Handy holen", action: "qr" },
   { name: "jobs", description: "Aufträge und Freigaben öffnen", action: "jobs", desktopOnly: true },
   { name: "history", description: "Gespeicherte Gespräche öffnen", action: "history" },
   { name: "status", description: "Verbrauch und Kosten öffnen", action: "usage" },
@@ -25,14 +26,29 @@ const COMMANDS: readonly ComposerCommand[] = [
 /** Nur eine eigene Zeile ohne Argumente kann ein App-Befehl sein. */
 export function commandQuery(text: string): string | null {
   if (/[\r\n]/.test(text)) return null;
-  return /^[\t ]*\/([a-z]*)[\t ]*$/i.exec(text)?.[1].toLowerCase() ?? null;
+  return /^[\t ]*\/([a-zäöüß]*)[\t ]*$/i.exec(text)?.[1].toLowerCase() ?? null;
 }
+
+/** Auch fehlerhafte QR-Eingaben bleiben lokal, damit kein Ticketlink im Chat landet. */
+export function qrArgument(text: string): string | null {
+  const value = text.trim();
+  return /^\/qr(?:\s|$)/i.test(value) ? value.slice(3).trim() : null;
+}
+
+const aliases = new Map([
+  ["hilfe", "help"], ["neu", "new"], ["stopp", "stop"], ["verlauf", "history"],
+  ["aufträge", "jobs"], ["verbrauch", "status"], ["modell", "model"], ["modelle", "models"],
+  ["gedächtnis", "memory"], ["lernen", "learn"], ["konto", "account"], ["vorlesen", "repeat"],
+]);
 
 export function findComposerCommand(text: string): ComposerCommand | undefined {
   const query = commandQuery(text);
-  return COMMANDS.find(command => command.name === query);
+  if (query === null) return;
+  return COMMANDS.find(command => command.name === (aliases.get(query) ?? query));
 }
 
 export function matchingComposerCommands(query: string, desktop: boolean): ComposerCommand[] {
-  return COMMANDS.filter(command => (!command.desktopOnly || desktop) && command.name.startsWith(query));
+  const translated = [...aliases].filter(([alias]) => alias.startsWith(query)).map(([, name]) => name);
+  return COMMANDS.filter(command => (!command.desktopOnly || desktop) &&
+    (command.name.startsWith(query) || translated.includes(command.name)));
 }

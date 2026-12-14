@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getBackend } from "./backend";
-import { stopVoice } from "./voiceOutput";
+import { stopReading } from "./store";
 
 type LiveSession = {
   peer: RTCPeerConnection;
@@ -35,6 +35,7 @@ export function LiveVoice({ available, suspended, onActive }: {
   const [phase, setPhase] = useState<"off" | "connecting" | "live" | "closing">("off");
   const [error, setError] = useState("");
   const [captions, setCaptions] = useState({ user: "", james: "" });
+  const [muted, setMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
   function release(session: LiveSession, message = "") {
@@ -87,6 +88,7 @@ export function LiveVoice({ available, suspended, onActive }: {
   async function start() {
     if (current.current || suspended || !available) return;
     setError("");
+    setMuted(false);
     setAutoplayBlocked(false);
     if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
       setError("Dieses Fenster unterstützt kein Live-Audio.");
@@ -105,7 +107,7 @@ export function LiveVoice({ available, suspended, onActive }: {
       setCaptions({ user: "", james: "" });
       setPhase("connecting");
       onActive(true);
-      stopVoice();
+      stopReading();
 
       peer.ontrack = ({ track, streams }) => {
         if (!connected() || live.closing) return;
@@ -169,9 +171,17 @@ export function LiveVoice({ available, suspended, onActive }: {
       onClick={() => phase === "off" ? void start() : end()}>
       {phase === "off" ? "James Live starten" : phase === "closing" ? "Live wird beendet …" : "James Live beenden"}
     </button>
-    {phase === "off" && !error && <small>Mikrofon-Audio an OpenAI · Abrechnung über dein API-Projekt</small>}
+    {phase === "off" && !error && <small>GPT-Live-1.1 · Mikrofon an OpenAI · kostenpflichtig über die API</small>}
     {phase === "connecting" && <p role="status">Live-Verbindung wird aufgebaut …</p>}
-    {phase === "live" && <p role="status">Live · Mikrofon an. Sprich jederzeit, auch während James antwortet.</p>}
+    {phase === "live" && <>
+      <button type="button" className="chip" onClick={() => {
+        const stream = current.current?.mic;
+        if (!stream) return;
+        for (const track of stream.getAudioTracks()) track.enabled = muted;
+        setMuted(!muted);
+      }}>{muted ? "Mikrofon einschalten" : "Stummschalten"}</button>
+      <p role="status">{muted ? "Live · Mikrofon stumm. Die Sitzung läuft weiter." : "Live · Du kannst James jederzeit unterbrechen."}</p>
+    </>}
     {autoplayBlocked && phase === "live" && <button type="button" className="chip" onClick={() => {
       void current.current?.audio.play().then(() => setAutoplayBlocked(false)).catch(() => setError("Audioausgabe konnte nicht gestartet werden."));
     }}>Live-Audio abspielen</button>}

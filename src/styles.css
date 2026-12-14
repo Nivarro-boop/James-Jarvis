@@ -238,6 +238,7 @@ button.voice-primary.recording { background: var(--bad); color: #2a0a14; }
 [role=alert], .settings-error { color: var(--bad); }
 /* Unten über dem Eingabefeld: oben rechts verdeckte die Meldung Kopf und Knöpfe offener Fenster. */
 .toast { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 8; box-shadow: 0 10px 30px #0008; display: flex; align-items: center; gap: 10px; max-width: min(460px,91vw); padding: 12px 14px; border: 1px solid #a3475a; color: #ffe0e6; background: #2a121bf2; backdrop-filter: blur(10px); border-radius: 12px; font-size: 13px; }
+.app:has(.consent-card, .composer-commands) .toast { top: 54px; bottom: auto; max-height: 28dvh; overflow-y: auto; }
 .toast span { overflow-wrap: anywhere; }
 
 /* Tool panels */
@@ -1109,3 +1110,12 @@ button.learn-chip { min-height: 0; cursor: pointer; }
 .online-add svg { width: 15px; height: 15px; }
 .online-add button { display: inline-flex; align-items: center; gap: 5px; }
 .online-key { display: grid; gap: 8px; }
+
+dialog.link-code { width: min(440px, calc(100% - 24px)); }
+.link-code h2 { display: flex; align-items: center; gap: 10px; }
+.link-code h2 svg { color: var(--accent); flex: none; }
+.link-code form { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.link-code p { margin: 0; color: var(--muted); font-size: 14px; }
+.link-code [role=alert] { color: var(--bad); }
+.link-code strong { text-align: center; overflow-wrap: anywhere; color: var(--accent-2); }
+.link-code img { width: min(100%, 340px, 46dvh); height: auto; flex: none; align-self: center; image-rendering: pixelated; }
