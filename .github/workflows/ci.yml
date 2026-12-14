@@ -58,3 +58,15 @@ jobs:
       - name: cargo build
         working-directory: src-tauri
         run: cargo build
+
+      - name: Windows-Testinstaller bauen
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/james-1.1.2'
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Testinstaller speichern
+        if: github.event_name == 'pull_request' && github.head_ref == 'codex/james-1.1.2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: James-1.1.2-Windows-Test
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
