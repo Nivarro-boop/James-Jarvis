@@ -119,11 +119,14 @@ impl Tool for CalendarEvents {
         .bounded_json()
         .await?;
         let events: Vec<Value> = body["items"].as_array().into_iter().flatten().map(|e| json!({"title":e["summary"],"start":e["start"],"end":e["end"],"location":e["location"],"meet":e["hangoutLink"]})).collect();
-        Ok(Outcome::text(if events.is_empty() {
-            "Keine anstehenden Termine gefunden.".into()
-        } else {
-            serde_json::to_string(&events)?
-        }))
+        if events.is_empty() {
+            return Ok(Outcome::text("Keine anstehenden Termine gefunden."));
+        }
+        Ok(Outcome::text(serde_json::to_string(&events)?).with_panel(
+            "calendar",
+            "Google Kalender",
+            json!({"events":events}),
+        ))
     }
 }
 

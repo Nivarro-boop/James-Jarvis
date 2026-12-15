@@ -5,6 +5,11 @@ public/whisper/
 src-tauri/target/
 src-tauri/engine-libs/
 src-tauri/google-client.local.json
+client_secret_*.json
+*.p12
+*.pfx
+*.pkpass
+*.key
 src-tauri/supabase.local.json
 src-tauri/gen/schemas/
 *.log

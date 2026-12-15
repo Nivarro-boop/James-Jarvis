@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wallet-transfer-status"
+description = "Enables the wallet_transfer_status command without any pre-configured scope."
+commands.allow = ["wallet_transfer_status"]
+
+[[permission]]
+identifier = "deny-wallet-transfer-status"
+description = "Denies the wallet_transfer_status command without any pre-configured scope."
+commands.deny = ["wallet_transfer_status"]

@@ -18,6 +18,7 @@ pub mod paid_work;
 pub mod schedule;
 pub mod skills;
 pub mod system;
+pub mod wallet;
 pub mod weather;
 pub mod web;
 pub mod workspace;
@@ -126,6 +127,7 @@ impl Registry {
     pub fn standard() -> Self {
         let tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(basic::Clock),
+            Arc::new(wallet::WalletDraft),
             Arc::new(earnings::Research),
             Arc::new(paid_work::Plan),
             Arc::new(paid_work::PayoutOptions),
@@ -306,7 +308,7 @@ const FOUND_TOOLS_MAX: usize = 5;
 pub fn find_tools_spec() -> ToolSpec {
     ToolSpec {
         name: FIND_TOOLS.into(),
-        description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Dateien, \
+        description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Apple Wallet, Dateien, \
                       Fenster, Lautstärke, Lernkarten, Routinen, Erinnerungen, Notizen, Verbindungen zu Apps oder \
                       Fähigkeiten. Liefert passende Werkzeuge mit Parametern; rufe sie danach direkt auf."
             .into(),
