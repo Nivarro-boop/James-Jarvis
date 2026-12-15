@@ -1,4 +1,5 @@
 use super::{Outcome, Tool, ToolCtx};
+use crate::google::{ensure_ok, Access};
 use crate::network::ResponseExt;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -26,17 +27,18 @@ impl Tool for SearchMail {
         if q.len() > 1000 {
             anyhow::bail!("Suchausdruck zu lang");
         }
-        let token = crate::google::token(&ctx.http, &ctx.secrets).await?;
-        let body: Value = ctx
-            .http
-            .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
-            .bearer_auth(&token)
-            .query(&[("q", q), ("maxResults", "5")])
-            .send()
-            .await?
-            .error_for_status()?
-            .bounded_json()
-            .await?;
+        let token = crate::google::token(&ctx.http, &ctx.secrets, Access::Gmail).await?;
+        let body: Value = ensure_ok(
+            ctx.http
+                .get("https://gmail.googleapis.com/gmail/v1/users/me/messages")
+                .bearer_auth(&token)
+                .query(&[("q", q), ("maxResults", "5")])
+                .send()
+                .await?,
+        )
+        .await?
+        .bounded_json()
+        .await?;
         let mut result = Vec::new();
         if let Some(messages) = body["messages"].as_array() {
             for m in messages {
@@ -44,23 +46,24 @@ impl Tool for SearchMail {
                 if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
                     continue;
                 }
-                let detail: Value = ctx
-                    .http
-                    .get(format!(
-                        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
-                    ))
-                    .bearer_auth(&token)
-                    .query(&[
-                        ("format", "metadata"),
-                        ("metadataHeaders", "From"),
-                        ("metadataHeaders", "Subject"),
-                        ("metadataHeaders", "Date"),
-                    ])
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .bounded_json()
-                    .await?;
+                let detail: Value = ensure_ok(
+                    ctx.http
+                        .get(format!(
+                            "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}"
+                        ))
+                        .bearer_auth(&token)
+                        .query(&[
+                            ("format", "metadata"),
+                            ("metadataHeaders", "From"),
+                            ("metadataHeaders", "Subject"),
+                            ("metadataHeaders", "Date"),
+                        ])
+                        .send()
+                        .await?,
+                )
+                .await?
+                .bounded_json()
+                .await?;
                 let mut headers = serde_json::Map::new();
                 if let Some(hs) = detail.pointer("/payload/headers").and_then(Value::as_array) {
                     for h in hs {
@@ -97,24 +100,25 @@ impl Tool for CalendarEvents {
         "Kalendertermine abrufen und an den KI-Anbieter übermitteln".into()
     }
     async fn run(&self, _: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
-        let token = crate::google::token(&ctx.http, &ctx.secrets).await?;
+        let token = crate::google::token(&ctx.http, &ctx.secrets, Access::Calendar).await?;
         let now = chrono::Utc::now().to_rfc3339();
-        let body: Value = ctx
-            .http
-            .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
-            .bearer_auth(token)
-            .query(&[
-                ("timeMin", now.as_str()),
-                ("maxResults", "10"),
-                ("singleEvents", "true"),
-                ("orderBy", "startTime"),
-            ])
-            .send()
-            .await?
-            .error_for_status()?
-            .bounded_json()
-            .await?;
-        let events: Vec<Value> = body["items"].as_array().into_iter().flatten().map(|e| json!({"title":e["summary"],"start":e["start"],"end":e["end"],"location":e["location"]})).collect();
+        let body: Value = ensure_ok(
+            ctx.http
+                .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
+                .bearer_auth(token)
+                .query(&[
+                    ("timeMin", now.as_str()),
+                    ("maxResults", "10"),
+                    ("singleEvents", "true"),
+                    ("orderBy", "startTime"),
+                ])
+                .send()
+                .await?,
+        )
+        .await?
+        .bounded_json()
+        .await?;
+        let events: Vec<Value> = body["items"].as_array().into_iter().flatten().map(|e| json!({"title":e["summary"],"start":e["start"],"end":e["end"],"location":e["location"],"meet":e["hangoutLink"]})).collect();
         Ok(Outcome::text(if events.is_empty() {
             "Keine anstehenden Termine gefunden.".into()
         } else {
@@ -185,7 +189,7 @@ impl Tool for SendMail {
         }
         let subject = encode_mail_subject(subject);
         let mime=format!("To: {to}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", STANDARD.encode(body.as_bytes()).as_bytes().chunks(76).map(|line| String::from_utf8_lossy(line).to_string()).collect::<Vec<_>>().join("\r\n"));
-        let token = crate::google::token(&ctx.http, &ctx.secrets).await?;
+        let token = crate::google::token(&ctx.http, &ctx.secrets, Access::Send).await?;
         let response = ctx
             .http
             .post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
@@ -197,13 +201,28 @@ impl Tool for SendMail {
         if response.status().is_server_error() {
             anyhow::bail!("Gmail meldet einen Serverfehler ({}). Versandstatus unklar; bitte vor einem erneuten Versuch in Gmail prüfen.", response.status());
         }
-        let response = response.error_for_status()?;
+        let response = ensure_ok(response).await?;
         let sent: Value = response.bounded_json().await.map_err(|error| anyhow::anyhow!("Gmail meldete Erfolg, aber die Bestätigung konnte nicht gelesen werden: {error}. Bitte vor einem erneuten Versuch in Gmail prüfen."))?;
         Ok(Outcome::text(format!(
             "E-Mail an {to} gesendet (ID {}).",
             sent["id"].as_str().unwrap_or("unbekannt")
         )))
     }
+}
+
+fn calendar_event(
+    title: &str,
+    description: &str,
+    location: &str,
+    start: &str,
+    end: &str,
+    meet: bool,
+) -> Value {
+    let mut event = json!({"summary":title,"description":description,"location":location,"start":{"dateTime":start},"end":{"dateTime":end}});
+    if meet {
+        event["conferenceData"] = json!({"createRequest":{"requestId":uuid::Uuid::new_v4().to_string(), "conferenceSolutionKey":{"type":"hangoutsMeet"}}});
+    }
+    event
 }
 
 pub struct CreateEvent;
@@ -213,16 +232,20 @@ impl Tool for CreateEvent {
         "create_calendar_event"
     }
     fn description(&self) -> &'static str {
-        "Erstellt nach ausdrücklicher Bestätigung einen Termin im primären Google-Kalender. Start und Ende als RFC3339 mit Zeitzonenoffset angeben. Keine Teilnehmer einladen."
+        "Erstellt nach ausdrücklicher Bestätigung einen Termin im primären Google-Kalender. Start und Ende als RFC3339 mit Zeitzonenoffset angeben. Optional mit Google Meet. Keine Teilnehmer einladen."
     }
     fn parameters(&self) -> Value {
-        json!({"type":"object","properties":{"title":{"type":"string"},"start":{"type":"string","description":"RFC3339 mit Zeitzonenoffset"},"end":{"type":"string","description":"RFC3339 mit Zeitzonenoffset"},"description":{"type":"string"},"location":{"type":"string"}},"required":["title","start","end"]})
+        json!({"type":"object","properties":{"title":{"type":"string"},"start":{"type":"string","description":"RFC3339 mit Zeitzonenoffset"},"end":{"type":"string","description":"RFC3339 mit Zeitzonenoffset"},"description":{"type":"string"},"location":{"type":"string"},"meet":{"type":"boolean","description":"Nur auf Wunsch eine Google-Meet-Videokonferenz hinzufügen"}},"required":["title","start","end"]})
     }
     fn risk(&self) -> super::Risk {
         super::Risk::Confirm
     }
-    fn label(&self, _: &Value) -> String {
-        "Kalendertermin erstellen".into()
+    fn label(&self, args: &Value) -> String {
+        if args["meet"] == true {
+            "Kalendertermin mit Google Meet erstellen".into()
+        } else {
+            "Kalendertermin erstellen".into()
+        }
     }
     async fn run(&self, args: Value, ctx: &ToolCtx) -> anyhow::Result<Outcome> {
         let title = args["title"].as_str().unwrap_or("").trim();
@@ -242,19 +265,39 @@ impl Tool for CreateEvent {
         if to <= from {
             anyhow::bail!("Das Terminende muss nach dem Beginn liegen.");
         }
-        let token = crate::google::token(&ctx.http, &ctx.secrets).await?;
+        let token = crate::google::token(&ctx.http, &ctx.secrets, Access::Events).await?;
+        let meet = args["meet"].as_bool().unwrap_or(false);
         let response = ctx.http.post("https://www.googleapis.com/calendar/v3/calendars/primary/events")
             .bearer_auth(token)
-            .json(&json!({"summary":title,"description":description,"location":location,"start":{"dateTime":start},"end":{"dateTime":end}}))
+            .query(&[("conferenceDataVersion", if meet { "1" } else { "0" }), ("sendUpdates","none")])
+            .json(&calendar_event(title, description, location, start, end, meet))
             .send().await.map_err(|error| anyhow::anyhow!("Terminstatus unklar: {error}. Bitte vor einem erneuten Versuch im Kalender prüfen."))?;
         if response.status().is_server_error() {
             anyhow::bail!("Google Kalender meldet einen Serverfehler ({}). Terminstatus unklar; bitte vor einem erneuten Versuch im Kalender prüfen.", response.status());
         }
-        let event: Value = response.error_for_status()?.bounded_json().await.map_err(|error| anyhow::anyhow!("Google Kalender meldete Erfolg, aber die Bestätigung konnte nicht gelesen werden: {error}. Bitte vor einem erneuten Versuch im Kalender prüfen."))?;
-        Ok(Outcome::text(format!(
+        let event: Value = ensure_ok(response).await?.bounded_json().await.map_err(|error| anyhow::anyhow!("Google Kalender meldete Erfolg, aber die Bestätigung konnte nicht gelesen werden: {error}. Bitte vor einem erneuten Versuch im Kalender prüfen."))?;
+        let mut summary = format!(
             "Termin {title} erstellt: {}",
             event["htmlLink"].as_str().unwrap_or("")
-        )))
+        );
+        if meet {
+            match event["hangoutLink"].as_str() {
+                Some(link) => summary.push_str(&format!("\nGoogle Meet: {link}")),
+                None if event
+                    .pointer("/conferenceData/createRequest/status/statusCode")
+                    .and_then(Value::as_str)
+                    == Some("failure") =>
+                {
+                    summary.push_str(
+                        "\nGoogle konnte keinen Meet-Link erstellen. Der Termin besteht bereits.",
+                    )
+                }
+                None => summary.push_str(
+                    "\nMeet-Link noch nicht bestätigt. Bitte im bestehenden Termin nachsehen.",
+                ),
+            }
+        }
+        Ok(Outcome::text(summary))
     }
 }
 
@@ -262,6 +305,21 @@ impl Tool for CreateEvent {
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn only_adds_meet_on_request_without_inviting_anyone() {
+        let plain = calendar_event("Training", "", "", "start", "end", false);
+        assert!(plain.get("conferenceData").is_none());
+        let meeting = || calendar_event("Training", "", "", "start", "end", true);
+        let data = meeting();
+        let request = &data["conferenceData"]["createRequest"];
+        assert_eq!(request["conferenceSolutionKey"]["type"], "hangoutsMeet");
+        assert_ne!(
+            request["requestId"],
+            meeting()["conferenceData"]["createRequest"]["requestId"]
+        );
+        assert!(data.get("attendees").is_none());
+    }
 
     #[test]
     fn subject_encoding_preserves_unicode_and_folds_long_headers() {

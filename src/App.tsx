@@ -630,6 +630,7 @@ export function App() {
       case "models": setOverlay("models"); break;
       case "memory": setOverlay("memory"); break;
       case "account": setOverlay("account"); break;
+      case "connections": setOverlay("connections"); break;
       case "money": setOverlay(null); openMoneyEngine(); break;
       case "learn": setOverlay(null); void openLearnHub(); break;
       case "close":

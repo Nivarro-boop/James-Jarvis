@@ -1,6 +1,7 @@
 // Brücke zum Rust-Kern. Im echten Fenster über Tauri-IPC; im Browser (Vite-Dev
 // ohne Tauri) über einen Mock, damit Oberfläche und Panels auch so testbar sind.
 
+import type { GoogleAccess, GoogleStatus, GoogleCheck } from "./workspaceAccess";
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
 import type { Job, UiEvent } from "./types";
@@ -177,7 +178,10 @@ interface Backend {
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
-  connectGoogle(): Promise<void>;
+  googleStatus(): Promise<GoogleStatus>;
+  connectGoogle(requested: GoogleAccess[], clientJson?: string): Promise<void>;
+  cancelGoogleLogin(): Promise<void>;
+  checkGoogle(): Promise<GoogleCheck[]>;
   disconnectGoogle(): Promise<void>;
   openUrl(url: string): Promise<void>;
   minimize(): void;
@@ -286,7 +290,10 @@ async function realBackend(): Promise<Backend> {
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
-    connectGoogle: () => invoke("connect_google"),
+    googleStatus: () => invoke("google_status"),
+    connectGoogle: (requested, clientJson) => invoke("connect_google", { requested, clientJson: clientJson ?? null }),
+    cancelGoogleLogin: () => invoke("cancel_google_login"),
+    checkGoogle: () => invoke("check_google"),
     disconnectGoogle: () => invoke("disconnect_google"),
     openUrl: (url) => invoke("open_url", { url }),
     minimize: () => void invoke("window_minimize"),
@@ -1176,6 +1183,9 @@ function mockBackend(): Backend {
     screenshotText: async () => { throw new Error("Die lokale Texterkennung ist in der Windows-App verfügbar."); },
     disconnectChatgpt: async () => {},
     chatgptModels: async () => [],
+    googleStatus: async () => ({ configured: false, connected: false, legacy: false, requested: [], grants: [] }),
+    cancelGoogleLogin: async () => {},
+    checkGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     connectGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     disconnectGoogle: async () => {},
     openUrl: async (url) => void window.open(url, "_blank", "noopener"),

@@ -12,6 +12,7 @@ import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { useWorkspaceDialog } from "./workspaceDialog";
+import { GoogleWorkspace } from "./GoogleWorkspace";
 import { Account } from "./Account";
 import { TelemetrySettings } from "./TelemetryConsent";
 import { EngineSetup } from "./EngineSetup";
@@ -19,9 +20,8 @@ import { STANDARD_MODEL } from "./modelsLogic";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
 export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
-type Tab = "general" | "voice" | "account" | "advanced";
-/** Ältere Bereiche liegen in vier Reitern: Fenster und Start unter Allgemein, der Rest unter Erweitert. */
-const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
+type Tab = "general" | "voice" | "account" | "connections" | "advanced";
+const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" || section === "connections" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
 type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
@@ -42,7 +42,7 @@ const keyPages: Record<string, string> = {
 };
 /** Diese Stimmen stehen oben in der Auswahl, alle anderen unter „Weitere Stimmen“. */
 const MAIN_VOICES = new Set<string>(["james", "google_male", "google_female", "openai", "system"]);
-const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["account", "Konto"], ["advanced", "Erweitert"]];
+const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["account", "Konto"], ["connections", "Verbindungen"], ["advanced", "Erweitert"]];
 /** Offizielle Download-Seiten der Programme für lokale KI. */
 const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
 /** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
@@ -71,7 +71,7 @@ function connectorId(name: string, taken: string[]): string {
   return id;
 }
 
-function Connections({ connected, act, working }: { connected: Record<string, boolean>; act: (action: () => Promise<void>, success: string) => Promise<void>; working: boolean }) {
+function Connections() {
   const saved: Connector[] = useStore(s => s.settings.connectors ?? []);
   const [status, setStatus] = useState<ConnectorStatus[] | null>(null);
   const [preset, setPreset] = useState<string>("");
@@ -137,13 +137,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
   });
   const template = PRESETS.find(p => p.id === preset);
   return <>
-    <h3>Verbindungen</h3>
-    <p>Verbinde James mit anderen Apps, ähnlich wie Apps in ChatGPT. James nutzt dafür das offene Model Context Protocol (MCP). Jeder Aufruf einer verbundenen App braucht deine Freigabe.</p>
-    <div className="setting-card"><h4>Google <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4>
-      <p>Gmail, Kalender, Drive, Google-Aufgaben und Kontakte. Lesen braucht eine Rückfrage; Senden und Erstellen musst du zusätzlich unter Datenschutz freischalten.</p>
-      {!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button>
-        : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}
-    </div>
+    <p>Über das Model Context Protocol (MCP) kann James weitere Apps nutzen. Du bestätigst jeden Aufruf einzeln.</p>
     {saved.length > 0 && <ul className="connector-list" aria-label="Verbundene Apps">
       {saved.map(c => {
         const state = status?.find(s => s.id === c.id);
@@ -222,6 +216,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
+  const [googleLogin, setGoogleLogin] = useState(false);
   // Lokale Stimme: null = wird geprüft, sonst ob das Modell auf dem Rechner liegt.
   const [piperReady, setPiperReady] = useState<boolean | null>(null);
   const download = useStore(s => s.voiceDownload);
@@ -702,6 +697,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       </div>
     </>}
     {section === "account" && <Account />}
+    {section === "connections" && <>
+      <GoogleWorkspace act={act} onLogin={setGoogleLogin} onPrivacy={() => setSection("privacy")}
+        canRead={draft.tool_permissions.google_read} canWrite={draft.tool_permissions.google_write} />
+      <details className="settings-group"><summary>Weitere Apps über MCP</summary><Connections /></details>
+    </>}
     {section === "advanced" && <>
     <details className="settings-group" open={focus === "privacy"}><summary>Datenschutz und Gedächtnis</summary>
       <p>Was James darf. Gesperrte Bereiche blockiert der Rust-Kern.</p>
@@ -712,10 +712,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <TelemetrySettings />
       <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Mit einem Konto (Reiter „Konto“) gehen Gespräche, Gedächtnis, Notizen, Aufgaben, Fähigkeiten und Profil zusätzlich in dein Supabase-Projekt. Jede Person sieht dort nur ihre eigenen Daten. Einnahmen, Schlüssel und Freigaben bleiben auf diesem PC.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
     </details>
-    <details className="settings-group" open={focus === "connections"}><summary>Verbindungen zu anderen Apps</summary><Connections connected={connected} act={act} working={working} /></details>
     <details className="settings-group" open={focus === "usage"}><summary>Verbrauch und Kosten</summary><UsageDetails draft={draft} update={update} /></details>
     </>}
     </fieldset></div>
+    {googleLogin && <div className="setting-actions" role="status"><span>Freigabe im Browser bestätigen …</span>
+      <button type="button" onClick={() => void getBackend().then(b => b.cancelGoogleLogin()).catch(e => setError(messageOf(e)))}>Anmeldung abbrechen</button></div>}
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
     <div className="settings-footer"><span className="muted">{onboarding && choiceOf(selected) !== "api" ? "" : "Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto."}</span><div className="setting-actions"><button className="primary" disabled={working || startBlocked} onClick={() => void save()}>{startLabel}</button></div></div>
   </dialog>;

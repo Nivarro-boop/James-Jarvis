@@ -71,7 +71,7 @@ pub fn external_kind_for(tool_name: &str) -> &'static str {
         "create_calendar_event" => "calendar",
         "tasks_add" => "task",
         "write_text_file" | "move_file" | "delete_file" => "file",
-        "run_powershell" => "external",
+        "run_powershell" | "drive_create" => "external",
         name if LOCAL_WRITE_TOOLS.contains(&name) => "local",
         name if name.starts_with("mcp_") => "external",
         _ => "",
@@ -110,7 +110,8 @@ pub fn action_fingerprint(tool_name: &str, args: &Value) -> String {
             ])
         ),
         "create_calendar_event" => format!(
-            "{tool_name}|{}",
+            "{tool_name}{}|{}",
+            if args["meet"] == true { "_meet" } else { "" },
             json!([
                 text("title").trim(),
                 date("start"),
@@ -281,7 +282,7 @@ async fn verify_gmail_sent(
 ) -> Result<()> {
     let to = args["to"].as_str().unwrap_or("").trim();
     let subject = args["subject"].as_str().unwrap_or("").trim();
-    let Ok(token) = crate::google::token(http, secrets).await else {
+    let Ok(token) = crate::google::token(http, secrets, crate::google::Access::Gmail).await else {
         db.update_job_step_external(
             step,
             "unknown",
@@ -425,7 +426,8 @@ async fn verify_calendar_event(
     let title = args["title"].as_str().unwrap_or("").trim();
     let start = args["start"].as_str().unwrap_or("").trim();
     let end = args["end"].as_str().unwrap_or("").trim();
-    let Ok(token) = crate::google::token(http, secrets).await else {
+    let Ok(token) = crate::google::token(http, secrets, crate::google::Access::Calendar).await
+    else {
         db.update_job_step_external(
             step,
             "unknown",
@@ -547,7 +549,7 @@ async fn verify_google_task(
     now: i64,
 ) -> Result<()> {
     let title = args["title"].as_str().unwrap_or("").trim();
-    let Ok(token) = crate::google::token(http, secrets).await else {
+    let Ok(token) = crate::google::token(http, secrets, crate::google::Access::Tasks).await else {
         db.update_job_step_external(
             step,
             "unknown",
@@ -886,6 +888,7 @@ mod tests {
         assert_eq!(external_kind_for("send_gmail"), "email");
         assert_eq!(external_kind_for("create_calendar_event"), "calendar");
         assert_eq!(external_kind_for("tasks_add"), "task");
+        assert_eq!(external_kind_for("drive_create"), "external");
         assert_eq!(external_kind_for("get_weather"), "");
 
         let a = action_fingerprint(

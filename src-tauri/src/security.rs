@@ -83,6 +83,8 @@ pub const CLICK_ONLY_TOOLS: &[&str] = &[
     "power_action",
     "send_gmail",
     "create_calendar_event",
+    "tasks_add",
+    "drive_create",
     "flashcards_delete_deck",
     "forget_memory",
     "forget_skill",
@@ -154,8 +156,14 @@ impl ToolPermissions {
             | "drive_search"
             | "drive_read"
             | "tasks_list"
+            | "chat_spaces"
+            | "chat_messages"
+            | "classroom_courses"
+            | "classroom_assignments"
             | "contacts_search" => self.google_read,
-            "send_gmail" | "create_calendar_event" | "tasks_add" => self.google_write,
+            "send_gmail" | "create_calendar_event" | "tasks_add" | "drive_create" => {
+                self.google_write
+            }
             // Eingebaute Werkzeuge beginnen nie mit diesem Präfix.
             name if name.starts_with("mcp_") => self.connectors,
             _ => false,
@@ -334,7 +342,15 @@ mod tests {
         let mut p = ToolPermissions::default();
         assert!(!p.allows("shell"));
         assert!(!p.allows("send_gmail"));
-        assert!(!p.allows("tasks_add"));
+        assert!(!p.allows("tasks_add") && !p.allows("drive_create"));
+        for tool in [
+            "drive_create",
+            "tasks_add",
+            "create_calendar_event",
+            "send_gmail",
+        ] {
+            assert!(!voice_confirmable(tool) && !p.skips_confirmation(tool));
+        }
         assert!(p.allows("drive_read") && p.allows("web_search") && p.allows("read_webpage"));
         p.google_write = true;
         assert!(p.allows("send_gmail") && p.allows("tasks_add"));

@@ -519,7 +519,7 @@ async fn run_turn_at(
         let mut limited: Option<(String, String)> = None;
         let mut provider_data = None;
 
-        let mut specs = registry.specs_for(&ctx.permissions);
+        let mut specs = registry.specs_with_access(&ctx.permissions, &ctx.secrets);
         // Hilfsagenten starten keine weiteren Hilfsagenten.
         if depth > 0 {
             specs.retain(|spec| spec.name != DELEGATE_TOOL);
@@ -661,6 +661,12 @@ async fn run_turn_at(
             let validation = if !ctx.permissions.allows(&call.name) {
                 Err(anyhow::anyhow!(
                     "Werkzeug ist in den Sicherheitseinstellungen gesperrt."
+                ))
+            } else if crate::google::Access::for_tool(&call.name)
+                .is_some_and(|access| !crate::google::permissions(&ctx.secrets).contains(&access))
+            {
+                Err(anyhow::anyhow!(
+                    "Google-Freigabe fehlt. Bitte unter Einstellungen → Verbindungen prüfen."
                 ))
             } else if call.name.starts_with("mcp_") {
                 crate::security::validate_connector_arguments(&call.arguments)

@@ -20,6 +20,7 @@ pub mod skills;
 pub mod system;
 pub mod weather;
 pub mod web;
+pub mod workspace;
 
 use crate::agent::providers::ToolSpec;
 use crate::db::Db;
@@ -153,6 +154,11 @@ impl Registry {
             Arc::new(google_more::TasksList),
             Arc::new(google_more::TasksAdd),
             Arc::new(google_more::ContactsSearch),
+            Arc::new(workspace::DriveCreate),
+            Arc::new(workspace::WorkspaceList::Spaces),
+            Arc::new(workspace::WorkspaceList::Messages),
+            Arc::new(workspace::WorkspaceList::Courses),
+            Arc::new(workspace::WorkspaceList::Assignments),
             Arc::new(memory::Remember),
             Arc::new(memory::ForgetMemory),
             Arc::new(google_tools::SearchMail),
@@ -232,6 +238,20 @@ impl Registry {
     #[cfg(test)]
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.specs_for(&crate::security::ToolPermissions::default())
+    }
+
+    pub fn specs_with_access(
+        &self,
+        permissions: &crate::security::ToolPermissions,
+        secrets: &crate::secrets::Secrets,
+    ) -> Vec<ToolSpec> {
+        let grants = crate::google::permissions(secrets);
+        let mut specs = self.specs_for(permissions);
+        specs.retain(|spec| {
+            crate::google::Access::for_tool(&spec.name)
+                .is_none_or(|access| grants.contains(&access))
+        });
+        specs
     }
 
     pub fn specs_for(&self, permissions: &crate::security::ToolPermissions) -> Vec<ToolSpec> {
@@ -375,6 +395,28 @@ pub fn find_tools(specs: &[ToolSpec], args: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_granted_workspace_tools_are_offered() {
+        let secrets = crate::secrets::Secrets::memory();
+        let registry = Registry::standard();
+        let mut permissions = crate::security::ToolPermissions::default();
+        let names = |p: &crate::security::ToolPermissions| {
+            registry
+                .specs_with_access(p, &secrets)
+                .into_iter()
+                .filter(|s| crate::google::Access::for_tool(&s.name).is_some())
+                .map(|s| s.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(names(&permissions).is_empty());
+        secrets.set("google_session", r#"{"client_id":"test","client_secret":"example","refresh_token":"demo","grants":["chat_spaces","files"]}"#).unwrap();
+        assert_eq!(names(&permissions), ["chat_spaces"]);
+        permissions.google_write = true;
+        assert_eq!(names(&permissions), ["drive_create", "chat_spaces"]);
+        permissions.google_read = false;
+        assert_eq!(names(&permissions), ["drive_create"]);
+    }
 
     #[test]
     fn core_tools_exist_and_stay_small() {

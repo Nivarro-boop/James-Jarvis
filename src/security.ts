@@ -6,8 +6,8 @@ export const permissionGroups = [
   { key: "notes", label: "Notizen, Aufgaben & Lernkarten", description: "Lokale Einträge lesen und ändern. Gelesene Daten gehen an den KI-Anbieter – mit Rückfrage. Lernkarten abfragen und bewerten geht ohne Rückfrage." },
   { key: "business", label: "Business", description: "Bezahlte GitHub-Aufträge mit Webzugriff suchen, Angebote vergleichen und Auszahlungswege anzeigen. Einnahmen lokal erfassen und nach Rückfrage lesen." },
   { key: "memory", label: "Gedächtnis", description: "James merkt sich Fakten über dich. Die Einträge gehen mit jeder Anfrage an den KI-Anbieter." },
-  { key: "google_read", label: "Gmail & Kalender lesen", description: "Gmail, Kalender, Drive und Docs, Google-Aufgaben und Kontakte lesen – jede Abfrage mit Rückfrage; die Ergebnisse gehen an den KI-Anbieter." },
-  { key: "google_write", label: "E-Mails senden, Termine & Aufgaben erstellen", description: "Standardmäßig gesperrt. Auch nach Aktivierung ist für jede Aktion (Mail, Termin, Google-Aufgabe) eine eigene Freigabe nötig." },
+  { key: "google_read", label: "Google Workspace lesen", description: "Gmail, Kalender, Drive, Aufgaben, Kontakte, Chat und Classroom. James fragt vor jeder Abfrage und gibt die Ergebnisse an den KI-Anbieter weiter." },
+  { key: "google_write", label: "In Google Workspace schreiben", description: "E-Mails senden, Kalendertermine mit oder ohne Meet, Aufgaben und neue Docs, Sheets, Slides oder Forms anlegen. Jede Aktion braucht einen eigenen Klick." },
   { key: "connectors", label: "Verbundene Apps", description: "Werkzeuge der Apps unter Verbindungen. Jeder Aufruf mit Rückfrage; die Ergebnisse gehen an den KI-Anbieter." },
   { key: "shell", label: "PowerShell-Befehle", description: "Standardmäßig gesperrt. James darf beliebige PowerShell-Befehle mit deinen Benutzerrechten ausführen, wenn kein eigenes Werkzeug passt. Jeder Befehl erscheint vorher zur Freigabe; ein falscher Befehl kann Dateien löschen. Braucht zusätzlich das Recht „PC“." },
 ] as const;

@@ -138,6 +138,7 @@ struct AppState {
     secrets: Arc<Secrets>,
     chatgpt_lock: Arc<tokio::sync::Mutex<()>>,
     google_lock: tokio::sync::Mutex<()>,
+    google_cancel: tokio::sync::Notify,
     db: Arc<Db>,
     http: reqwest::Client,
     registry: Arc<tools::Registry>,
@@ -850,6 +851,7 @@ impl AppState {
             secrets,
             chatgpt_lock,
             google_lock: tokio::sync::Mutex::new(()),
+            google_cancel: tokio::sync::Notify::new(),
             db,
             http,
             registry: Arc::new(tools::Registry::standard().with_connectors(connectors.clone())),
@@ -1293,7 +1295,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             "dodo": state.secrets.has("dodo_api_key"),
             "stripe": state.secrets.has("stripe_api_key"),
         },
-        "tools": state.registry.specs_for(&settings.tool_permissions).iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "tools": state.registry.specs_with_access(&settings.tool_permissions, &state.secrets).iter().map(|s| &s.name).collect::<Vec<_>>(),
         "connectors": state.connectors.status(),
         "connector_tokens": settings.connectors.iter()
             .filter(|c| state.secrets.has(&connectors::token_key(&c.id)))
@@ -1523,27 +1525,44 @@ async fn chatgpt_models(state: State<'_, AppState>) -> Result<serde_json::Value,
     Ok(serde_json::json!(models))
 }
 
+const GOOGLE_CLIENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google-client.json"));
+
 #[tauri::command]
-async fn connect_google(state: State<'_, AppState>) -> Result<(), String> {
-    #[derive(serde::Deserialize)]
-    struct DesktopClient {
-        client_id: String,
-        client_secret: String,
+fn google_status(state: State<'_, AppState>) -> google::Status {
+    google::status(&state.secrets, GOOGLE_CLIENT)
+}
+
+#[tauri::command]
+async fn connect_google(
+    state: State<'_, AppState>,
+    client_json: Option<String>,
+    requested: Vec<google::Access>,
+) -> Result<(), String> {
+    let _guard = state
+        .google_lock
+        .try_lock()
+        .map_err(|_| "Eine Google-Anfrage läuft bereits.")?;
+    tokio::select! {
+        _ = state.google_cancel.notified() => Err("Google-Anmeldung abgebrochen.".into()),
+        result = google::connect(&state.http, &state.secrets, GOOGLE_CLIENT, client_json.as_deref(), requested) =>
+            result.map_err(|e| e.to_string()),
     }
-    let client: DesktopClient = serde_json::from_slice(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/google-client.json"
-    )))
-    .map_err(|_| "Für diese James-Version wurde kein Google-Client eingerichtet.")?;
-    let _guard = state.google_lock.lock().await;
-    google::connect(
-        &state.http,
-        &state.secrets,
-        client.client_id,
-        client.client_secret,
-    )
-    .await
-    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_google_login(state: State<'_, AppState>) {
+    state.google_cancel.notify_waiters();
+}
+
+#[tauri::command]
+async fn check_google(state: State<'_, AppState>) -> Result<Vec<google::Check>, String> {
+    let _guard = state
+        .google_lock
+        .try_lock()
+        .map_err(|_| "Eine Google-Anfrage läuft bereits.")?;
+    google::check(&state.http, &state.secrets)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2039,7 +2058,9 @@ fn warm_local_model(state: State<'_, AppState>) {
         let mut permissions = settings.tool_permissions.clone();
         permissions.google_read &= google_connected;
         permissions.google_write &= google_connected;
-        let specs = state.registry.specs_for(&permissions);
+        let specs = state
+            .registry
+            .specs_with_access(&permissions, &state.secrets);
         let mut file = settings.model_for("local");
         if file.is_empty() {
             file = engine::STANDARD_FILE.to_string();
@@ -2468,7 +2489,9 @@ fn start_chat_turn(
         };
         let mut system = agent_system_prompt(&settings);
         if !google_connected {
-            system.push_str(" Für Gmail, Kalender, Drive, Google-Aufgaben und Kontakte muss der Nutzer zuerst unter Einstellungen → Dienste sein Google-Konto verbinden. Biete bei Bedarf Anleitung an.");
+            system.push_str(" Für Google Workspace (Gmail, Kalender, Meet, Drive, Docs, Sheets, Slides, Forms, Aufgaben, Kontakte, Chat und Classroom) zuerst unter Einstellungen → Verbindungen Google verbinden. Bitte nie um eine Client-Datei oder Zugangsdaten im Chat.");
+        } else {
+            system.push_str(" Google Workspace ist eingerichtet. Biete nur verfügbare Werkzeuge an. Fehlende Google-Zugriffe können unter Einstellungen → Verbindungen erneuert werden. Für Schreibaktionen sind zusätzlich die Freigabe unter Erweitert → Datenschutz und ein Klick nötig.");
         }
         if settings.tool_permissions.memory {
             system.push_str(&memory::prompt_block(&facts));
@@ -3500,6 +3523,9 @@ pub fn run() {
             disconnect_chatgpt,
             chatgpt_models,
             connect_google,
+            google_status,
+            check_google,
+            cancel_google_login,
             disconnect_google,
             resolve_confirm,
             extract_attachment,
