@@ -218,7 +218,7 @@ export function voiceGender(name: string): VoiceGender {
  * of the wanted gender when one exists.
  */
 export function pickVoice<T extends { voiceURI: string; name: string; lang: string }>(voices: T[], voiceURI: string, gender: VoiceGender = ""): T | undefined {
-  const chosen = voices.find(v => v.voiceURI === voiceURI);
+  const chosen = voiceURI && voices.find(v => v.voiceURI === voiceURI);
   if (chosen) return chosen;
   const german = voices.filter(v => v.lang.toLowerCase().startsWith("de"));
   const wanted = gender ? german.filter(v => voiceGender(v.name) === gender) : [];
@@ -256,9 +256,17 @@ const SPOKEN: [RegExp, string][] = [
   [/(?<![\d,.])1\s*Min(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "eine Minute"],
   [/(\d)\s*Std(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "$1 Stunden"],
   [/(\d)\s*Min(?:\.(?!\p{L}|\s*$)|(?=\.\s*$))/gu, "$1 Minuten"],
+  [/(?<!\S)[−-](\d+(?:,\d+)?)(?=\s?°)/gu, "minus $1"],
+  [/(\d)\s?°\s?F\b/g, "$1 Grad Fahrenheit"],
   [/(\d)\s?°\s?C\b/g, "$1 Grad Celsius"],
   [/(\d)\s?°/g, "$1 Grad"],
   // Einheiten nur als eigenes Wort: nicht in „2 löffel“ (\b kennt kein ö) oder „3g.txt“.
+  [/(\d)\s?m\/s(?![\p{L}\d²³]|\.\p{L})/gu, "$1 Meter pro Sekunde"],
+  [/(\d)\s?m²(?![\p{L}\d]|\.\p{L})/gu, "$1 Quadratmeter"],
+  [/(\d)\s?m³(?![\p{L}\d]|\.\p{L})/gu, "$1 Kubikmeter"],
+  [/(\d)\s?mm(?![\p{L}\d²³]|\.\p{L})/gu, "$1 Millimeter"],
+  [/(\d)\s?m(?![\p{L}\d²³/]|\.\p{L})/gu, "$1 Meter"],
+  [/(\d)\s?kW(?![\p{L}\d]|\.\p{L})/gu, "$1 Kilowatt"],
   [/(\d)\s?km\/h(?![\p{L}\d])/gu, "$1 Kilometer pro Stunde"],
   [/(\d)\s?km(?![\p{L}\d]|\.\p{L})/gu, "$1 Kilometer"],
   [/(\d)\s?kg(?![\p{L}\d]|\.\p{L})/gu, "$1 Kilogramm"],

@@ -326,3 +326,19 @@ test("speech span measures only the spoken part of a recording", () => {
   for (let i = 0; i < 5; i++) speech.observe(0.001, t += 100);
   assert.ok(speech.spokenMs >= 800 && speech.spokenMs <= 1000, String(speech.spokenMs));
 });
+
+test("automatische Auswahl ignoriert leere Stimmenkennungen", async () => {
+  const { pickVoice } = await import("../src/speech.ts");
+  const voices = [
+    { voiceURI: "", name: "Aria Online", lang: "en-US" },
+    { voiceURI: "de", name: "Conrad Natural", lang: "de-DE" },
+  ];
+  assert.equal(pickVoice(voices, "", "male"), voices[1]);
+});
+
+test("Vorlesen von Wetter, Maßen und Leistung", () => {
+  assert.deepEqual(speechPassages("−3,5 °C, -4°F, 5 m/s und 2 mm Regen."),
+    ["minus 3,5 Grad Celsius, minus 4 Grad Fahrenheit, 5 Meter pro Sekunde und 2 Millimeter Regen."]);
+  assert.deepEqual(speechPassages("2 m, 30 m², 90m³ und 5 kW."), ["2 Meter, 30 Quadratmeter, 90 Kubikmeter und 5 Kilowatt."]);
+  assert.deepEqual(speechPassages("3m.txt, 5 ms, 4 ml, 9 m/s² und 2 kWh."), ["3m.txt, 5 ms, 4 Milliliter, 9 m/s² und 2 kWh."]);
+});
