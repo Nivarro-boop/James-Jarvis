@@ -475,8 +475,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       menuButton.current?.focus();
     }
   }}>
-    {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
-      <progress max={1} value={download} /></p>}
+    {download !== null && <p className="composer-note" role="status">Stimme {download.label} wird geladen … {Math.round(download.part * 100)} %
+      <progress max={1} value={download.part} /></p>}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
       <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}

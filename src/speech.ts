@@ -283,13 +283,6 @@ const SPOKEN: [RegExp, string][] = [
   [/£\s?(\d(?:[\d.,]*\d)?)/g, "$1 britische Pfund"],
   [/(\d)\s?CHF\b/g, "$1 Schweizer Franken"],
   [/(\d)\s?EUR\b/g, "$1 Euro"],
-  [/\b(\d{1,2}):(\d{2}):\d{2}(?=\s?Uhr\b)/g, "$1:$2"],
-  // 10:05 Uhr → 10 Uhr 5; 10:00 Uhr → 10 Uhr
-  // Nur echte Uhrzeiten: mit "Uhr" dahinter oder nach um/ab/bis/gegen/von/seit. Ein Spielstand 2:1 bleibt.
-  [/\b(\d{1,2}):00\s?Uhr\b/g, "$1 Uhr"],
-  [/\b(\d{1,2}):0?(\d{1,2})\s?Uhr\b/g, "$1 Uhr $2"],
-  [/(?<=\b(?:[Uu]m|[Aa]b|[Bb]is|[Gg]egen|[Vv]on|[Ss]eit)\s)(\d{1,2}):00\b/g, "$1 Uhr"],
-  [/(?<=\b(?:[Uu]m|[Aa]b|[Bb]is|[Gg]egen|[Vv]on|[Ss]eit)\s)(\d{1,2}):0?(\d{1,2})\b/g, "$1 Uhr $2"],
   // Tausenderpunkte würden als Satzende gelesen: 1.730,50 → 1730,50
   [/(?<=\d)\.(?=\d{3}(?:\D|$))/g, ""],
   [/\s[–—-]\s/g, ", "],
@@ -297,12 +290,22 @@ const SPOKEN: [RegExp, string][] = [
   [/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, ""],
 ];
 
+/** „08:05 Uhr“ → „8 Uhr 5“, „00:00 Uhr“ → „0 Uhr“. */
+function spokenTime(_: string, hour: string, minute: string): string {
+  return Number(hour) + " Uhr" + (minute === "00" ? "" : " " + Number(minute));
+}
+
 /** Schreibt Abkürzungen, Einheiten und Uhrzeiten so aus, wie man sie spricht. */
 export function spokenForm(text: string): string {
   // Ein ausgeschriebener Monat verhindert, dass Piper Datumsangaben als Dezimalzahlen liest.
   const months = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
   let out = text.replace(/\b(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])\.((?:19|20)\d{2})\b/g,
     (_, day, month, year) => Number(day) + ". " + months[Number(month) - 1] + " " + year);
+  // Nur Uhrzeiten mit „Uhr“ oder einer passenden Präposition. Spielstände wie „2:1“ bleiben stehen.
+  out = out
+    .replace(/\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\s?Uhr\b/g, spokenTime)
+    .replace(/(?<=\b(?:um|ab|bis|gegen|von|seit)\s)([01]?\d|2[0-3]):([0-5]\d)\b(?!:\d)/gi, spokenTime)
+    .replace(/(?<!:)\b0(\d)(?=\s?Uhr\b)/g, "$1");
   for (const [pattern, replacement] of SPOKEN) out = out.replace(pattern, replacement);
   out = out.replace(/\b(\d+),(\d{2}) (Euro|US-Dollar|Schweizer Franken)\b/g,
     (_, units: string, fraction: string, currency: string) => {

@@ -1,6 +1,6 @@
 # James einfach starten
 
-Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage: Wo soll James denken? Wähle **Auf diesem PC** oder **ChatGPT-Konto**. Darunter stehen die Links **mit API-Schlüssel** und **nur ausprobieren**. Das Mikrofon ist schon eingeschaltet, und die Stimme Martin lädt nach dem Start von selbst. Klicke auf **James starten**. Alles andere änderst du später unter Einstellungen.
+Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage: Wo soll James denken? Wähle **Auf diesem PC** oder **ChatGPT-Konto**. Darunter stehen die Links **mit API-Schlüssel** und **nur ausprobieren**. Das Mikrofon ist in der Einrichtung vorausgewählt. Die Standardstimme James lädt automatisch. Klicke auf **James starten**. Alles andere änderst du später unter Einstellungen.
 
 ## Kostenlos auf diesem PC
 
@@ -47,7 +47,7 @@ Für Desktop-Aktionen wie die Auftragssuche und für Tool-Freigaben nutze weiter
 
 ## James-Stimme einstellen
 
-Voreingestellt ist **Martin · lokal, natürlich**. James lädt die Stimme beim ersten Start selbst herunter; sie spricht offline auf deinem PC. Eine andere Stimme wählst du unter **Einstellungen → Stimme**. **Stimme jetzt laden** holt sie vorab, mit **Stimme testen** hörst du sie an. Stell das Sprechtempo mit dem Regler ein und klicke auf **Speichern**.
+Voreingestellt ist **James · eigene deutsche Stimme, lokal (Standard)**. Nach dem einmaligen Download von rund 400 MB spricht James offline auf deinem PC. Eine andere Stimme wählst du unter **Einstellungen → Stimme**. **Stimme jetzt laden** holt sie vorab, mit **Stimme testen** hörst du sie an. Stell das Sprechtempo mit dem Regler ein und klicke auf **Speichern**.
 
 ## Bezahlte Aufträge finden
 

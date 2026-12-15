@@ -111,7 +111,6 @@ const ABBREVIATIONS: [RegExp, string][] = [
  * Schreibung so, wie man sie im Deutschen spricht.
  */
 export const LEXIKON: Record<string, string> = {
-  James: "Dschejms",
   OpenAI: "Open Ej Ei",
   ChatGPT: "Tschätt Ge Pe Te",
   GPT: "Ge Pe Te",
@@ -287,7 +286,7 @@ export function deutscheAussprache(input: string): string {
   // Bereiche: „5-10“ → „5 bis 10“.
   text = text.replace(/(\d)\s?[–-]\s?(\d)/g, "$1 bis $2");
   // Uhrzeit ohne „Uhr“ dahinter, z. B. aus Listen: „14:30“ → „14 Uhr 30“.
-  text = text.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, (_, h: string, m: string) => m === "00" ? `${h} Uhr` : `${h} Uhr ${Number(m)}`);
+  text = text.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, (_, h: string, m: string) => m === "00" ? `${Number(h)} Uhr` : `${Number(h)} Uhr ${Number(m)}`);
   // Negative Zahlen.
   text = text.replace(/(^|[\s(])[-−](\d)/g, "$1minus $2");
   // Dezimalzahlen vor ganzen Zahlen.

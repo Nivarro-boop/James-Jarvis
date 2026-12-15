@@ -6,7 +6,7 @@ import { canListen } from "./localStt";
 import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { contextChanged } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { localVoiceStored, nativeRate } from "./localTts";
+import { localVoiceLabel, localVoiceStored, nativeRate } from "./localTts";
 import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceGpu } from "./voiceHost";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
@@ -47,7 +47,7 @@ interface Store {
   error: string | null;
   micLevel: number;
   /** Fortschritt des Stimm-Downloads (0 bis 1), null ohne Download. */
-  voiceDownload: number | null;
+  voiceDownload: { label: string; part: number } | null;
   /** Zähler; jede Änderung startet oder beendet eine Aufnahme (siehe VoiceControl). */
   micToggle: number;
   toggleMic: () => void;
@@ -207,9 +207,11 @@ async function prepareLocalVoiceNow(settings: any, force: boolean): Promise<void
   // Während des Downloads bleibt der Zustand offen, damit Antworten auf die Stimme warten.
   localReady.delete(voice);
   downloading.add(voice);
-  useStore.setState({ voiceDownload: 0 });
+  const label = localVoiceLabel(voice);
+  const report = (part: number) => useStore.setState({ voiceDownload: { label, part } });
+  report(0);
   try {
-    await localVoiceDownload(voice, part => useStore.setState({ voiceDownload: part }));
+    await localVoiceDownload(voice, report);
     localReady.set(voice, true);
     localVoiceWarmUp(voice);
   } catch (error) {

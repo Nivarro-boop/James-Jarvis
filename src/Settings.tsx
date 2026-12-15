@@ -628,7 +628,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen{draft.tts_engine === "james" ? " (rund 400 MB)" : ""}.</p>}
         {draft.tts_engine === "james" && <p className="muted">Eigene Stimme von James mit deutscher Aussprache, gebaut auf Supertonic 3 von Supertone (Lizenz <a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE" onClick={e => { e.preventDefault(); const url = e.currentTarget.href; void getBackend().then(b => b.openUrl(url)).catch(() => {}); }}>OpenRAIL-M</a>). Die Stimme ist computergeneriert; die Lizenz verbietet zum Beispiel Täuschung, das Nachahmen echter Personen und Belästigung.</p>}
         {local !== null && <div className="setting-actions">
-          {download !== null ? <><span className="muted">Lädt … {Math.round(download * 100)} %</span><progress className="voice-progress" max={1} value={download} /></>
+          {download !== null ? <><span className="muted">{download.label} wird geladen … {Math.round(download.part * 100)} %</span><progress className="voice-progress" max={1} value={download.part} /></>
             : piperReady === false ? <button type="button" onClick={() => void downloadVoice()}>Stimme jetzt laden</button>
             : piperReady ? <><span className="connection">Bereit</span><button type="button" disabled={working} onClick={() => void localVoiceRemove(local).then(() => setPiperReady(false)).catch(e => setError(String(e)))}>Stimme löschen</button></>
             : <span className="muted">Wird geprüft …</span>}

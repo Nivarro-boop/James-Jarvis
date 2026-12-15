@@ -342,3 +342,16 @@ test("Vorlesen von Wetter, Maßen und Leistung", () => {
   assert.deepEqual(speechPassages("2 m, 30 m², 90m³ und 5 kW."), ["2 Meter, 30 Quadratmeter, 90 Kubikmeter und 5 Kilowatt."]);
   assert.deepEqual(speechPassages("3m.txt, 5 ms, 4 ml, 9 m/s² und 2 kWh."), ["3m.txt, 5 ms, 4 Milliliter, 9 m/s² und 2 kWh."]);
 });
+
+test("Kerstin liest „ich“ mit ihrer eigenen Lauttabelle und behält Satzgrenzen", async () => {
+  const { piperIds, espeakText } = await import("../src/piperText.ts");
+  const config = { num_symbols: 130, phoneme_id_map: {
+    "^": [1], "_": [0], "$": [2], "ɪ": [74], "ç": [40], ".": [10], "d": [17], "?": [13],
+    "b": [15], "ʊ": [100], "ɐ": [50], "k": [23],
+  } };
+  const row = { ipa: "ɪc\u0327.dɪc\u0327?", ids: [1, 0, 74, 0, 16, 0, 140, 0, 10, 0, 2, 1, 0, 17, 0, 74, 0, 16, 0, 140, 0, 13, 0, 2] };
+  assert.deepEqual(piperIds(row, config), [1, 0, 74, 0, 40, 0, 10, 0, 2, 1, 0, 17, 0, 74, 0, 40, 0, 13, 0, 2]);
+  assert.equal(piperIds(row, { ...config, num_symbols: 256 }), row.ids);
+  assert.deepEqual(piperIds({ ipa: "b??k", ids: [1, 0, 15, 0, 13, 0, 13, 0, 23, 0, 2] }, config), [1, 0, 15, 0, 100, 0, 50, 0, 23, 0, 2]);
+  assert.equal(espeakText("Hallo, ich bin James. Jameson bleibt."), "Hallo, ich bin Dschejms. Jameson bleibt.");
+});
