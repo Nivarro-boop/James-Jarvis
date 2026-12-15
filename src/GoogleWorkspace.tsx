@@ -139,6 +139,7 @@ export function GoogleWorkspace({ act, onLogin, onPrivacy, canRead, canWrite }: 
         </div>;
       })}
       </div>
+      <p>Google schließt beim Schreiben in Kalender und Tasks auch das Lesen ein. In James gilt zusätzlich deine Auswahl.</p>
     </details>
     {!expanded && <div className="workspace-summary">
       <p><strong>Lesen</strong> {readServices.map(s => s.title).join(", ") || "Aus"}</p>
@@ -148,7 +149,8 @@ export function GoogleWorkspace({ act, onLogin, onPrivacy, canRead, canWrite }: 
     <p>James fragt vor jedem Zugriff. Ergebnisse gehen an den KI-Anbieter. Schreiben erfordert einen Klick.</p>
     {(!canRead || (writeServices.length > 0 && !canWrite)) && <p className="connection-tip">
       {!canRead && "Lesen ist in James gesperrt. "}{writeServices.length > 0 && !canWrite && "Schreiben ist in James gesperrt. "}
-      <button type="button" className="link-btn" onClick={onPrivacy}>Datenschutz öffnen</button>
+      {status?.connected ? <button type="button" className="link-btn" onClick={onPrivacy}>Datenschutz öffnen</button>
+        : "Nach dem Verbinden kannst du das unter Erweitert → Datenschutz ändern."}
     </p>}
     {status?.connected && <p>Die Auswahl wird erst nach erneuter Anmeldung übernommen. „Dienste prüfen“ testet den Lesezugriff mit kleinen Statusabfragen. Für Schreibrechte prüft James nur die Freigabe.</p>}
     <div className="setting-actions">

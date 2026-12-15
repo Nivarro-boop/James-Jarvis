@@ -587,6 +587,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); runAppCommand("wallet"); }}>Apple Wallet</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); track("open:money_engine"); openMoneyEngine(); }}>Money Engine</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onSetup(); }}>Stimme und Mikrofon</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
@@ -631,6 +632,10 @@ export function App() {
       case "memory": setOverlay("memory"); break;
       case "account": setOverlay("account"); break;
       case "connections": setOverlay("connections"); break;
+      case "wallet":
+        setOverlay(null);
+        useStore.getState().openPanel("wallet", "Apple Wallet", {});
+        break;
       case "money": setOverlay(null); openMoneyEngine(); break;
       case "learn": setOverlay(null); void openLearnHub(); break;
       case "close":

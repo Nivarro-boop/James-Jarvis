@@ -39,6 +39,14 @@ Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit ei
 
 Wähle die Karte **Nur ausprobieren** und klicke auf **James starten**. Dafür brauchst du kein Konto. Die Demo zeigt die Oberfläche und einige vorbereitete Antworten; sie ist kein vollständiger KI-Assistent. Später kannst du über das Zahnrad oben rechts einen Anbieter verbinden.
 
+## Google Workspace verbinden
+
+Tippe `/google` oder sage „Google verbinden“. Wähle die Dienste und melde dich im Browser an. Unter **Einstellungen → Verbindungen** kannst du auch eine eigene Desktop-Client-JSON auswählen. [Anleitung zu Google Workspace](docs/GOOGLE-WORKSPACE.md)
+
+## Eine Karte aufs iPhone bringen
+
+Tippe `/wallet` oder öffne **⋯ → Apple Wallet**. Fülle die Karte aus oder wähle bei einem angezeigten Google-Kalendertermin **Als Wallet-Pass**. Mit einem gültigen Apple-Passzertifikat kann James die Karte signieren. Scanne im selben privaten WLAN den QR-Code und tippe in Apple Wallet auf **Hinzufügen**. [Voraussetzungen und Anleitung](docs/APPLE-WALLET.md)
+
 ## Live mit James sprechen
 
 Öffne **Sprachoptionen → James Live starten**, wenn dein Mikrofon aktiviert ist und dein OpenAI-API-Projekt Zugriff auf GPT-Live-1 hat. James antwortet mit Live-Audio. Du kannst beim Antworten dazwischenreden. **James Live beenden** oder **Escape** gibt das Mikrofon frei. Die Sitzung wird über dein API-Projekt abgerechnet.

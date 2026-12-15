@@ -18,6 +18,7 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "models", description: "Modelle von Hugging Face laden", action: "models" },
   { name: "memory", description: "Gedächtnis ansehen und bearbeiten", action: "memory" },
   { name: "learn", description: "Lernen: erklären lassen, Quiz, Lernkarten, Schwächen", action: "learn" },
+  { name: "wallet", description: "Pass für Apple Wallet mit QR-Code erstellen", action: "wallet" },
   { name: "google", description: "Google Workspace und Verbindungen öffnen", action: "connections" },
   { name: "account", description: "Konto und Abgleich öffnen", action: "account" },
   { name: "repeat", description: "Letzte Antwort vorlesen", action: "repeat" },

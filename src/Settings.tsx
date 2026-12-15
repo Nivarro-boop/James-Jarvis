@@ -5,7 +5,7 @@ import { localModelAvailable, setupProblems, verifyAndSaveKey } from "./setupLog
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
 import { localVoiceLabel, localVoiceStored, nativeRate } from "./localTts";
 import { permissionGroups, permissionsFrom } from "./security";
-import { prepareLocalVoice, useStore } from "./store";
+import { prepareLocalVoice, runAppCommand, useStore } from "./store";
 import { GOOGLE_VOICES, VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
 import { loadLocalStt, localVoiceRemove, localVoiceSynthesize } from "./voiceHost";
 import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
@@ -700,6 +700,10 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     {section === "connections" && <>
       <GoogleWorkspace act={act} onLogin={setGoogleLogin} onPrivacy={() => setSection("privacy")}
         canRead={draft.tool_permissions.google_read} canWrite={draft.tool_permissions.google_write} />
+      <div className="setting-card"><h3>Apple Wallet</h3>
+        <p>Erstelle eine persönliche Karte und übertrage sie im selben WLAN per QR-Code aufs iPhone.</p>
+        <div className="setting-actions"><button type="button" onClick={() => runAppCommand("wallet")}>Wallet-Pass entwerfen</button></div>
+      </div>
       <details className="settings-group"><summary>Weitere Apps über MCP</summary><Connections /></details>
     </>}
     {section === "advanced" && <>

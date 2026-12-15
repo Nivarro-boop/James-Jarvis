@@ -24,7 +24,7 @@ let clearing = false;
 let panelSeq = 0;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
+const SINGLETON = new Set(["wallet", "calendar", "weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines"]);
 
 interface Store {
   ready: boolean;
@@ -380,7 +380,7 @@ export const useStore = create<Store>((set, get) => ({
     const rest = get().panels.filter(p => p.kind !== kind);
     // Eine neue Kennung, damit ein erneut geöffnetes Panel (etwa Lernkarten eines anderen Stapels) frisch startet.
     const id = kind === "earning_research" || kind === "money_engine" ? kind : `${kind}-${++panelSeq}`;
-    set({ panels: [{ id, kind, title, data }, ...rest].slice(0, 8), focusedPanel: null });
+    set({ panels: [{ id, kind, title, data }, ...rest].slice(0, 8), focusedPanel: kind === "wallet" ? id : null });
   },
   moneyEngine: null,
   closePanel: (id) => set({
@@ -480,7 +480,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       const id = ev.kind === "earning_research" || ev.kind === "money_engine" ? ev.kind : ev.id;
       const panels = [{ id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8);
       // Ein neues Werkzeugergebnis soll auch aus der Großansicht sichtbar sein.
-      set({ panels, focusedPanel: get().focusedPanel === id ? id : null });
+      set({ panels, focusedPanel: ev.kind === "wallet" || get().focusedPanel === id ? id : null });
       break;
     }
     case "close_panels": {

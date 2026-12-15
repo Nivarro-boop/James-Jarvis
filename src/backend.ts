@@ -1,6 +1,7 @@
 // Brücke zum Rust-Kern. Im echten Fenster über Tauri-IPC; im Browser (Vite-Dev
 // ohne Tauri) über einen Mock, damit Oberfläche und Panels auch so testbar sind.
 
+import type { WalletDraft, WalletOptions, WalletShare, WalletPhase } from "./walletLogic";
 import type { GoogleAccess, GoogleStatus, GoogleCheck } from "./workspaceAccess";
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
@@ -183,6 +184,10 @@ interface Backend {
   cancelGoogleLogin(): Promise<void>;
   checkGoogle(): Promise<GoogleCheck[]>;
   disconnectGoogle(): Promise<void>;
+  walletOptions(): Promise<WalletOptions>;
+  createWalletPass(draft: WalletDraft, issuer: string, ip: string): Promise<WalletShare>;
+  walletTransferStatus(id: string): Promise<WalletPhase>;
+  cancelWalletTransfer(id: string): Promise<void>;
   openUrl(url: string): Promise<void>;
   minimize(): void;
   toggleMaximize(): void;
@@ -295,6 +300,10 @@ async function realBackend(): Promise<Backend> {
     cancelGoogleLogin: () => invoke("cancel_google_login"),
     checkGoogle: () => invoke("check_google"),
     disconnectGoogle: () => invoke("disconnect_google"),
+    walletOptions: () => invoke("wallet_options"),
+    createWalletPass: (draft, issuer, ip) => invoke("create_wallet_pass", { draft, issuer, ip }),
+    walletTransferStatus: id => invoke("wallet_transfer_status", { id }),
+    cancelWalletTransfer: id => invoke("cancel_wallet_transfer", { id }),
     openUrl: (url) => invoke("open_url", { url }),
     minimize: () => void invoke("window_minimize"),
     toggleMaximize: () => {
@@ -1188,6 +1197,10 @@ function mockBackend(): Backend {
     checkGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     connectGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     disconnectGoogle: async () => {},
+    walletOptions: async () => ({ issuers: [], networks: [] }),
+    createWalletPass: async () => { throw new Error("Die Signatur ist in der Windows-App verfügbar."); },
+    walletTransferStatus: async () => "cancelled",
+    cancelWalletTransfer: async () => {},
     openUrl: async (url) => void window.open(url, "_blank", "noopener"),
     minimize: () => {},
     toggleMaximize: () => {},
