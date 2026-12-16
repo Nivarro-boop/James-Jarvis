@@ -23,6 +23,8 @@ mod jobs;
 mod learning;
 mod local_llm;
 mod memory;
+mod mini;
+mod mini_commands;
 mod models_hub;
 mod money_engine;
 mod network;
@@ -155,6 +157,7 @@ struct AppState {
     /// Selbstprüfung nach Antworten (Fakten und Fähigkeiten lernen).
     learner: Arc<learning::Learner>,
     active_chat: Arc<ActiveChat>,
+    mini: mini::Controller,
     /// Automatik: Die letzte Antwort kam aus der Cloud (kurze Rückfragen bleiben dort).
     last_cloud: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
@@ -866,6 +869,7 @@ impl AppState {
             busy: Arc::new(AtomicBool::new(false)),
             learner: Arc::new(learning::Learner::default()),
             active_chat: Arc::new(ActiveChat::default()),
+            mini: mini::Controller::default(),
             last_cloud: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
@@ -1359,6 +1363,7 @@ fn save_settings(
     }
     state.cloud.note_settings(&current, &settings);
     local_llm::set_memory_mode(&settings.memory_mode);
+    state.mini.cancel(None);
     *current = settings;
     if research_permissions_changed {
         state.db.research_changed.notify_one();
@@ -1440,6 +1445,9 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         if let Some(problem) = stripe::key_problem(&value) {
             return Err(problem.into());
         }
+    }
+    if key == "openai_api_key" {
+        state.mini.cancel(None);
     }
     state
         .secrets
@@ -3638,6 +3646,10 @@ pub fn run() {
             set_secret,
             check_api_key,
             ocr::screenshot_text,
+            mini_commands::mini_windows,
+            mini_commands::mini_preview,
+            mini_commands::mini_step,
+            mini_commands::mini_cancel,
             start_live,
             transcribe_audio,
             preview_voice,
