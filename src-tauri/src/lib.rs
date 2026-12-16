@@ -1657,7 +1657,7 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
         .timeout(std::time::Duration::from_secs(15))
         .json(&serde_json::json!({
             "session": {
-                "model": "gpt-live-1",
+                "model": "gpt-live-1.1",
                 "store": false,
                 "client": { "data_channel": { "allowed_client_events": ["session.close"] } },
                 "instructions": live_instructions(),
@@ -1671,7 +1671,7 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
     match response.status().as_u16() {
         200..=299 => {}
         401 | 403 | 404 => {
-            return Err("Prüfe, ob dein API-Projekt Zugriff auf GPT-Live-1 hat.".into())
+            return Err("Prüfe, ob dein API-Projekt Zugriff auf GPT-Live-1.1 hat.".into())
         }
         429 => {
             return Err(

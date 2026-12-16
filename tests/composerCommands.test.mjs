@@ -27,3 +27,11 @@ test("the browser menu omits desktop-only commands", () => {
   assert.deepEqual(matchingComposerCommands("job", false), []);
   assert.deepEqual(matchingComposerCommands("job", true).map(command => command.name), ["jobs"]);
 });
+
+test("deutsche Kurzbefehle und QR-Code funktionieren mit Menü und Direkteingabe", () => {
+  for (const [name, action] of [["VERLAUF", "history"], ["Gedächtnis", "memory"], ["lernen", "learn"], ["qr", "qr"], ["neu", "new_chat"]]) {
+    assert.equal(findComposerCommand("/" + name)?.action, action);
+  }
+  assert.deepEqual(matchingComposerCommands("ged", true).map(c => c.action), ["memory"]);
+  assert.deepEqual(matchingComposerCommands("auft", false), []);
+});

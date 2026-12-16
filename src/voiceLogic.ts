@@ -6,7 +6,7 @@ export class CaptureEpoch {
   isCurrent(value: number): boolean { return value === this.value; }
 }
 
-const WAKE_WINDOW_MS = 12_000;
+export const WAKE_WINDOW_MS = 12_000;
 
 // Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich. Whisper hört „Hey James“
 // auf Deutsch auch als „Hey Games“ oder „Hey Chames“; diese Formen zählen nur mit Anrede davor.
@@ -112,7 +112,7 @@ export function confirmAnswer(text: string): boolean | null {
 }
 
 export type AppCommand =
-  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "memory" | "account" | "connections" | "wallet" | "learn" | "close"
+  | "qr" | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "memory" | "account" | "connections" | "wallet" | "learn" | "close"
   | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
 
 /** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */
@@ -120,6 +120,7 @@ const APP_COMMANDS: [AppCommand, string[]][] = [
   ["stop", ["stopp", "stop", "halt", "sei still", "ruhe", "hör auf", "aufhören", "abbrechen", "psst", "pst", "schweig", "sei ruhig"]],
   ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
   ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
+  ["qr", ["qr code", "qrcode", "qr code erstellen", "erstelle einen qr code", "öffne den qr code"]],
   ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
   ["models", ["modelle", "modelle öffnen", "öffne modelle", "öffne die modelle", "zeig modelle", "zeig die modelle", "modell laden", "modelle laden"]],
   ["memory", ["gedächtnis", "gedächtnis öffnen", "öffne gedächtnis", "öffne das gedächtnis", "zeig gedächtnis", "zeig das gedächtnis", "dein gedächtnis"]],
@@ -143,6 +144,12 @@ export function appCommand(text: string): AppCommand | null {
   if (!said || said.split(" ").length > 6) return null;
   for (const [command, phrases] of APP_COMMANDS) if (phrases.includes(said)) return command;
   return null;
+}
+
+/** Ein überlappender Satz kann die eigene Ausgabe sein. Nur Abbruchbefehle zulassen. */
+export function safeDuringPlayback(text: string): boolean {
+  const command = appCommand(text);
+  return command === "stop" || command === "listen_off";
 }
 
 /** The state that the orb and the status line show. */

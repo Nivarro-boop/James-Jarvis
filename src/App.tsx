@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, movePromptHistory, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
@@ -23,9 +23,10 @@ import { TelemetryConsent } from "./TelemetryConsent";
 import { AudioLines, Check, Copy, Cpu, Ellipsis, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
-import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
+import { commandQuery, findComposerCommand, matchingComposerCommands, qrArgument, type ComposerCommand } from "./composerCommands";
 import { STANDARD_MODEL, modelTitle } from "./modelsLogic";
 
+const LinkCode = lazy(() => import("./LinkCode"));
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
 const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
@@ -334,13 +335,13 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   </button>;
 }
 
-function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
+function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
-  onSetup: () => void; onHistory: () => void; onJobs: () => void;
+  onSetup: () => void; onHistory: () => void; onJobs: () => void; onQr: (link: string) => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
-  const history = useRef<string[]>([]);
+  const commandList = useRef<HTMLUListElement>(null);
   const historyCursor = useRef({ position: -1, draft: "" });
   const draftRevision = useRef(0);
   const composing = useRef(false);
@@ -365,6 +366,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
   const mode = useStore(s => s.captureMode);
   const download = useStore(s => s.voiceDownload);
+  const capturing = useStore(s => s.captureMode === "once" || (s.captureMode === "clap" && s.voice !== "idle"));
+  const dualWake = useStore(s => !!s.settings.clap_activation && !!s.settings.clap_with_wake && s.settings.transcription_model === "local");
   const canGoLive = useStore(s => !!s.settings.mic_enabled && !!s.secrets.openai);
   const confirming = useStore(s => s.confirms.length > 0);
   const version = useStore(s => s.conversationVersion);
@@ -408,6 +411,10 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
   }, [text]);
+  useEffect(() => {
+    if (selectedCommand >= 0) commandList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selectedCommand]);
+  const qrLink = qrArgument(text);
   const query = commandQuery(text);
   const commands = ready && !live && !suspended && !confirming &&
     (commandMenu === "open" || (commandMenu === "auto" && query !== null))
@@ -434,6 +441,15 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   /** `preset`: fester Auftrag statt des Textfelds, etwa „Lernkarten aus den Anhängen“. */
   const submit = async (preset?: string) => {
     if (composing.current) return;
+    if (preset === undefined && qrLink !== null) {
+      if (!ready || suspended || confirming || busy || live) return;
+      updateText("");
+      setCommandMenu("auto");
+      setSelectedCommand(-1);
+      setMenu(false);
+      onQr(qrLink);
+      return;
+    }
     if (preset === undefined) {
       const command = commands[selectedCommand] ?? exactCommand;
       if (command) { executeCommand(command); return; }
@@ -451,7 +467,6 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     if (files.length > 0) track(value === FILE_CARDS_PROMPT ? "learn:file_cards" : "feature:attachments");
     try {
       await useStore.getState().send(value, files);
-      if (value) history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
       if (draftRevision.current === submittedDraft) {
         historyCursor.current = { position: -1, draft: "" };
         updateText("");
@@ -466,6 +481,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   const canAttach = !live && !suspended && !confirming;
   const showField = !live && (typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
   const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
+    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? "Sag „Hey James“ oder klatsche zweimal"
     : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
   return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
@@ -483,8 +499,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
         title="James macht aus den Anhängen Lernkarten; du siehst sie vor dem Speichern"><GraduationCap aria-hidden="true" /> Lernkarten daraus</button>
     </div>}
     {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
-    {!live && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
-    {commands.length > 0 && <ul id="composer-commands" className="composer-commands" aria-label="App-Befehle">
+    {!live && qrLink === null && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
+    {commands.length > 0 && <ul ref={commandList} id="composer-commands" className="composer-commands" aria-label="App-Befehle">
       {commands.map((command, index) => <li key={command.name}>
         <button type="button" disabled={busy && command.action !== "stop"} aria-current={index === selectedCommand || undefined}
           onClick={() => executeCommand(command)}>
@@ -562,7 +578,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
             if (available.length) setSelectedCommand(available[(start + direction + available.length) % available.length]);
           }
           else if (plainArrow && (historyCursor.current.position >= 0 || !text.includes("\n"))) {
-            const next = movePromptHistory(history.current, historyCursor.current, text, event.key === "ArrowUp" ? 1 : -1);
+            const next = movePromptHistory(sentTexts(useStore.getState().messages).filter(Boolean).slice(0, 30), historyCursor.current, text, event.key === "ArrowUp" ? 1 : -1);
             if (!next) return;
             event.preventDefault();
             historyCursor.current = next;
@@ -582,8 +598,9 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     <div id="voice-options">
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
-        {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
+        {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || capturing} onActive={onLive} />}
         {/* Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
+        {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}>QR-Code</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
@@ -605,26 +622,29 @@ export function App() {
   const init = useStore((s) => s.init);
   const updateSettings = useStore((s) => s.updateSettings);
   const status = useDisplayState();
-  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | "models" | "memory" | null>(null);
+  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | "models" | "memory" | { qr: string } | null>(null);
   const [live, setLive] = useState(false);
   const focused = useStore(s => s.panels.find(p => p.id === s.focusedPanel));
-  const showSettings = overlay !== "history" && overlay !== "jobs" && overlay !== "models" && overlay !== "memory" ? overlay : null;
+  const closeQr = useCallback(() => setOverlay(null), []);
+  const qrOpen = !!overlay && typeof overlay === "object";
+  const showSettings = !qrOpen && overlay !== "history" && overlay !== "jobs" && overlay !== "models" && overlay !== "memory" ? overlay : null;
   const suspended = !!overlay || !settings.setup_done;
   // Im Verlauf hört James weiter zu, damit „schließen“ per Stimme geht.
-  const listeningSuspended = !!showSettings || !settings.setup_done;
+  const listeningSuspended = qrOpen || !!showSettings || !settings.setup_done;
   const openVoiceSettings = () => setOverlay("voice");
   const activate = () => activateVoice(openVoiceSettings);
   const appRequest = useStore(s => s.appRequest);
 
   useEffect(() => { void init(); }, [init]);
   // Anonyme Statistik (nur mit Zustimmung): welche Ansicht geöffnet wurde, ohne Inhalte.
-  useEffect(() => { if (overlay) track(`open:${overlay}`); }, [overlay]);
+  useEffect(() => { if (typeof overlay === "string") track(`open:${overlay}`); }, [overlay]);
 
   // Ansichten aus Sprach- und Texteingabe laufen über dieselbe Navigation.
   useEffect(() => {
     if (!appRequest || !ready || !settings.setup_done) return;
     switch (appRequest.command) {
       case "settings": setOverlay("general"); break;
+      case "qr": setOverlay({ qr: "" }); break;
       case "history": setOverlay("history"); break;
       case "jobs": if (isDesktop) setOverlay("jobs"); break;
       case "usage": setOverlay("usage"); break;
@@ -764,8 +784,9 @@ export function App() {
         </main>
         <TelemetryConsent hidden={!!overlay || live || !!confirm} />
         <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
-          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
+          onQr={qr => setOverlay({ qr })} onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
       </div>
+      {ready && qrOpen && <Suspense fallback={<p role="status">QR-Code wird geladen …</p>}><LinkCode initial={overlay.qr} onClose={closeQr} /></Suspense>}
       {ready && overlay === "jobs" && <Suspense fallback={<p role="status">Aufträge werden geladen …</p>}><Jobs onClose={() => setOverlay(null)} /></Suspense>}
       {ready && overlay === "models" && <Suspense fallback={<p role="status">Modelle werden geladen …</p>}><Models onClose={() => setOverlay(null)} /></Suspense>}
       {ready && overlay === "memory" && <Suspense fallback={<p role="status">Gedächtnis wird geladen …</p>}><Memory onClose={() => setOverlay(null)} onPrivacy={() => setOverlay("privacy")} /></Suspense>}

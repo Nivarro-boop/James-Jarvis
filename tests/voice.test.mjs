@@ -355,3 +355,11 @@ test("Kerstin liest „ich“ mit ihrer eigenen Lauttabelle und behält Satzgren
   assert.deepEqual(piperIds({ ipa: "b??k", ids: [1, 0, 15, 0, 13, 0, 13, 0, 23, 0, 2] }, config), [1, 0, 15, 0, 100, 0, 50, 0, 23, 0, 2]);
   assert.equal(espeakText("Hallo, ich bin James. Jameson bleibt."), "Hallo, ich bin Dschejms. Jameson bleibt.");
 });
+
+test("bei überlappender Sprachausgabe sind nur Abbruchbefehle erlaubt", async () => {
+  const { safeDuringPlayback } = await import("../src/voiceLogic.ts");
+  for (const phrase of ["Stopp!", "Hey James, hör auf!", "Mikrofon aus"]) assert.equal(safeDuringPlayback(phrase), true, phrase);
+  for (const phrase of ["Ja", "Nein", "Hey James, neues Gespräch", "Einstellungen", "Erklär mir das"]) {
+    assert.equal(safeDuringPlayback(phrase), false, phrase);
+  }
+});

@@ -690,7 +690,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             : "Starten unter „Sprachoptionen“. Hörbare Aufnahmen gehen dann zur Erkennung an OpenAI."}</p>
           <details><summary>Weitere Freihand-Optionen</summary>
             <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> Doppelklatschen anbieten</label>
-            <p>James erkennt die Klatscher auf diesem PC. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Beide Modi findest du im Hauptfenster unter „Sprachoptionen“.</p>
+            {sttEngine === "local" && draft.clap_activation && draft.wake_word && <label className="check">
+              <input type="checkbox" checked={!!draft.clap_with_wake} onChange={e => update("clap_with_wake", e.target.checked)} />
+              Auch bei „Hey James“ auf Doppelklatschen hören
+            </label>}
+            <p>Klatsche zweimal kurz und sprich nach dem Hinweis. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Die einzelnen Modi findest du unter „Mehr Optionen“.</p>
             {connected.openai && <div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai", true)}>OpenAI-Schlüssel entfernen</button></div>}
           </details>
         </>}
