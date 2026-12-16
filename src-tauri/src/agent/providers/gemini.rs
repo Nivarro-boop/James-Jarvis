@@ -119,8 +119,17 @@ impl Provider for GeminiProvider {
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
             urlencoding::encode(&self.model)
         );
-        let response = self.client.post(endpoint).header("x-goog-api-key", &self.key)
-            .json(&json!({"systemInstruction":{"parts":[{"text":turn.system}]},"contents":contents(turn.messages),"tools":[{"functionDeclarations":declarations}]})).send().await?;
+        let mut request = json!({"systemInstruction":{"parts":[{"text":turn.system}]},"contents":contents(turn.messages)});
+        if !declarations.is_empty() {
+            request["tools"] = json!([{"functionDeclarations":declarations}]);
+        }
+        let response = self
+            .client
+            .post(endpoint)
+            .header("x-goog-api-key", &self.key)
+            .json(&request)
+            .send()
+            .await?;
         let status = response.status();
         let body: Value = response.bounded_json().await?;
         if !status.is_success() {

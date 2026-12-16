@@ -1,6 +1,7 @@
 //! Die Gesprächs-Schleife: fragt den Provider, führt Tools aus, meldet alles ans UI.
 
 mod direct;
+pub mod endurance;
 pub mod providers;
 
 use crate::events::{Emitter, UiEvent};
@@ -386,6 +387,9 @@ fn recovery_message() -> Msg {
 
 /// Callback für Auftrags- und Schrittverfolgung sowie Schutz vor doppelten externen Aktionen.
 pub trait ActionRecorder: Send + Sync {
+    fn on_progress(&self, _state: &endurance::Checkpoint) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn on_model_step(&self, _label: &str) {}
     fn on_start(
         &self,
@@ -425,6 +429,8 @@ pub trait ActionRecorder: Send + Sync {
 
 #[derive(Default)]
 pub struct TurnHooks {
+    pub endurance: Option<endurance::Run>,
+    pub prior_denials: std::collections::HashSet<String>,
     pub skip_actions: std::collections::HashSet<String>,
     pub recorder: Option<std::sync::Arc<dyn ActionRecorder>>,
     pub attempted_actions: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -480,7 +486,7 @@ pub async fn run_turn_with_hooks(
         history,
         turn,
         0,
-        &DeniedTools::default(),
+        &std::sync::Mutex::new(hooks.prior_denials.clone()),
         Some(hooks),
     )
     .await
@@ -509,8 +515,24 @@ async fn run_turn_at(
     let provider = direct
         .as_ref()
         .map_or(provider, |command| command as &dyn Provider);
+    let endurance = hooks.and_then(|h| h.endurance.as_ref());
+    let recorder = hooks.and_then(|h| h.recorder.as_deref());
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
-    for step in 0..MAX_STEPS {
+    let mut recent_batches = std::collections::VecDeque::new();
+    let steps = if endurance.is_some() && depth == 0 {
+        endurance::MAX_ROUNDS
+    } else {
+        MAX_STEPS
+    };
+    for step in 0..steps {
+        if endurance.is_some() && confirm.cancelled() {
+            anyhow::bail!(CANCELLED);
+        }
+        let phase = endurance.map_or(endurance::Phase::Single, |run| {
+            run.phase(depth, provider.id())
+        });
+        let request_history = endurance.map(|run| endurance::context(history, phase, &run.state()));
+        let instruction = endurance.map(|_| format!("{system}{}", phase.instruction()));
         if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
             rec.on_model_step(&format!("Schritt {}: Modellantwort abrufen", step + 1));
         }
@@ -528,25 +550,39 @@ async fn run_turn_at(
         if depth > 0 {
             specs.retain(|spec| spec.name != DELEGATE_TOOL);
         }
+        if endurance.is_some() {
+            if phase.text_only() {
+                specs.clear();
+            } else {
+                specs.retain(|spec| !endurance::independent_job(&spec.name));
+            }
+        }
         let mut attempt = 0;
         loop {
             let result = {
                 let turn_data = Turn {
-                    system,
-                    messages: history,
+                    system: instruction.as_deref().unwrap_or(system),
+                    messages: request_history.as_deref().unwrap_or(history),
                     tools: &specs,
                 };
                 let mut sink = |chunk: Chunk| match chunk {
                     Chunk::Text(t) => {
                         buffer.push_str(&t);
-                        emit(UiEvent::AssistantDelta { turn, text: t });
+                        if endurance.is_none() || phase == endurance::Phase::Single {
+                            emit(UiEvent::AssistantDelta { turn, text: t });
+                        }
                     }
                     Chunk::ToolCall(tc) => calls.push(tc),
                     Chunk::ProviderData(data) => provider_data = Some(data),
                     Chunk::LimitReached { code, message } => limited = Some((code, message)),
                     Chunk::Done => {}
                 };
-                provider.run(turn_data, &mut sink).await
+                if let Some(run) = endurance {
+                    run.request(provider, turn_data, &mut sink, phase, recorder)
+                        .await
+                } else {
+                    provider.run(turn_data, &mut sink).await
+                }
             };
             match result {
                 Ok(()) => break,
@@ -564,7 +600,12 @@ async fn run_turn_at(
                     if confirm.cancelled() {
                         anyhow::bail!(CANCELLED);
                     }
-                    tokio::time::sleep(RETRY_DELAY * attempt).await;
+                    let delay = tokio::time::sleep(RETRY_DELAY * attempt);
+                    if let Some(run) = endurance {
+                        run.bounded(delay).await?;
+                    } else {
+                        delay.await;
+                    }
                     if confirm.cancelled() {
                         anyhow::bail!(CANCELLED);
                     }
@@ -580,6 +621,9 @@ async fn run_turn_at(
                 title: "ChatGPT-Limit erreicht".into(),
                 data: serde_json::json!({ "code": code, "message": message }),
             });
+            if endurance.is_some() {
+                anyhow::bail!("Nutzungslimit des Anbieters erreicht: {message}");
+            }
             history.push(Msg::assistant(message.clone()));
             emit(UiEvent::Speak {
                 turn,
@@ -605,7 +649,17 @@ async fn run_turn_at(
         {
             anyhow::bail!("Werkzeugaufrufe wegen überschrittener Grenze oder wiederverwendeter Kennung abgelehnt.");
         }
-        remaining_calls -= calls.len();
+        if let Some(run) = endurance {
+            if confirm.cancelled() {
+                anyhow::bail!(CANCELLED);
+            }
+            if phase.text_only() && !calls.is_empty() {
+                anyhow::bail!("In der Planungs- und Prüfphase sind keine Werkzeugaufrufe erlaubt.");
+            }
+            run.reserve_tools(calls.len())?;
+        } else {
+            remaining_calls -= calls.len();
+        }
 
         if calls.is_empty() && buffer.trim().is_empty() {
             anyhow::bail!("Das Modell lieferte keine Antwort. Bitte erneut versuchen.");
@@ -618,6 +672,37 @@ async fn run_turn_at(
             }
             if let Some(tool) = registry.get(&call.name) {
                 crate::security::drop_unknown_fields(&mut call.arguments, &tool.parameters());
+            }
+        }
+
+        if let Some(run) = endurance {
+            if !calls.is_empty() {
+                // IDs dürfen wechseln, die gleiche erfolglose Aktion nicht endlos wiederholen.
+                let mut batch: Vec<_> = calls
+                    .iter()
+                    .map(|c| crate::jobs::action_fingerprint(&c.name, &c.arguments))
+                    .collect();
+                batch.sort_unstable();
+                if recent_batches
+                    .iter()
+                    .filter(|previous| **previous == batch)
+                    .count()
+                    >= 2
+                {
+                    anyhow::bail!("Derselbe Schritt wurde bereits zweimal versucht. Bitte prüfe den Zwischenstand.");
+                }
+                recent_batches.push_back(batch);
+                if recent_batches.len() > 6 {
+                    recent_batches.pop_front();
+                }
+                run.save(recorder)?;
+            } else if matches!(phase, endurance::Phase::Plan | endurance::Phase::Work) {
+                run.advance(phase, buffer);
+                run.save(recorder)?;
+                continue;
+            } else if depth == 0 {
+                run.advance(phase, String::new());
+                run.save(recorder)?;
             }
         }
 
@@ -640,6 +725,8 @@ async fn run_turn_at(
 
         // Erst alles prüfen und freigeben lassen (Freigaben nacheinander), dann die freigegebenen Werkzeuge
         // gleichzeitig ausführen. Die Ergebnisse landen in der Reihenfolge der Aufrufe im Verlauf.
+        let batch_pages = endurance.and_then(|_| endurance::page_batch(&calls));
+        let mut batch_approved = false;
         let mut results: Vec<Option<Msg>> = vec![None; calls.len()];
         let mut ready: Vec<(usize, std::sync::Arc<dyn crate::tools::Tool>, String)> = Vec::new();
         for (index, call) in calls.iter().enumerate() {
@@ -668,7 +755,11 @@ async fn run_turn_at(
                     continue;
                 }
             };
-            let validation = if !ctx.permissions.allows(&call.name) {
+            let validation = if endurance.is_some() && endurance::independent_job(&call.name) {
+                Err(anyhow::anyhow!(
+                    "Separate Hintergrundaufträge bitte außerhalb des Ausdauer-Modus starten."
+                ))
+            } else if !ctx.permissions.allows(&call.name) {
                 Err(anyhow::anyhow!(
                     "Werkzeug ist in den Sicherheitseinstellungen gesperrt."
                 ))
@@ -754,8 +845,34 @@ async fn run_turn_at(
                     "Werkzeug: {}\nKI-Anbieter dieser Unterhaltung: {}\nErgebnisse fließen in diese Unterhaltung ein.\n\n{}",
                     call.name, ctx.provider_name, arguments
                 );
-                let voice = crate::security::voice_confirmable(&call.name);
-                if !confirm.ask(&call.id, &label, &detail, voice).await {
+                let (title, detail, voice) = if let Some(pages) = &batch_pages {
+                    (
+                        format!("{} Webseiten einmalig lesen?", calls.len()),
+                        format!(
+                            "Nur diese Seiten. Die Inhalte gehen an {}.\n\n{pages}",
+                            ctx.provider_name
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        label.clone(),
+                        detail,
+                        crate::security::voice_confirmable(&call.name),
+                    )
+                };
+                let approved = if batch_approved {
+                    true
+                } else {
+                    let answer = confirm.ask(&call.id, &title, &detail, voice);
+                    if let Some(run) = endurance {
+                        run.bounded(answer).await?
+                    } else {
+                        answer.await
+                    }
+                };
+                batch_approved = approved && batch_pages.is_some();
+                if !approved {
                     denied_tools.lock().unwrap().insert(call.name.clone());
                     emit(UiEvent::Activity {
                         id: call.id.clone(),
@@ -770,7 +887,11 @@ async fn run_turn_at(
                             &call.name,
                             &label,
                             &call.arguments,
-                            "Freigabe abgelehnt oder abgelaufen.",
+                            if confirm.cancelled() {
+                                TOOL_CANCELLED
+                            } else {
+                                "Freigabe abgelehnt oder abgelaufen."
+                            },
                         );
                     }
                     results[index] = Some(Msg::tool_result(
@@ -807,12 +928,18 @@ async fn run_turn_at(
             }
         }
 
+        if let Some(run) = endurance {
+            run.check()?;
+        }
         let finished = futures_util::future::join_all(ready.iter().map(|(index, tool, label)| {
             let call = &calls[*index];
             let record_key = format!("{record_scope}:{}", call.id);
             async move {
                 if confirm.cancelled() {
                     return (*index, Err(anyhow::anyhow!(TOOL_CANCELLED)));
+                }
+                if let Some(run) = endurance {
+                    if let Err(error) = run.check() { return (*index, Err(error)); }
                 }
                 if let Some(hooks) = hooks {
                     if !crate::jobs::external_kind_for(&call.name).is_empty()
@@ -826,7 +953,7 @@ async fn run_turn_at(
                         if let Err(error) = rec.on_start(&record_key, &call.name, label, &call.arguments) {
                             return (*index, Err(anyhow::anyhow!("Der Schritt konnte nicht gespeichert werden: {error}")));
                         }
-                        if confirm.cancelled() {
+                        if confirm.cancelled() || endurance.is_some_and(|run| run.check().is_err()) {
                             rec.on_denied(&record_key, &call.name, label, &call.arguments, TOOL_CANCELLED);
                             return (*index, Err(anyhow::anyhow!(TOOL_CANCELLED)));
                         }
@@ -915,6 +1042,9 @@ async fn run_turn_at(
         }
     }
 
+    if endurance.is_some() {
+        anyhow::bail!("Die maximale Zahl an Arbeitsschritten ist erreicht.");
+    }
     let message = "Zu viele Schritte – abgebrochen. Bereits versuchte Aktionen bitte in der Aktivität prüfen.";
     history.push(Msg::assistant(message));
     emit(UiEvent::Error {
@@ -1134,6 +1264,7 @@ impl Confirmer for AllowAll {
 
 #[cfg(test)]
 mod tests {
+    mod endurance_cases;
     use super::*;
     use crate::db::Db;
     use crate::events::UiEvent;

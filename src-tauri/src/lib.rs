@@ -40,6 +40,7 @@ mod voice_server;
 mod wallet;
 mod webfetch;
 
+use agent::endurance::{Checkpoint, Limits, Run};
 use agent::providers::{mock::MockProvider, Msg, Provider};
 use agent::Confirmer;
 use config::Settings;
@@ -2204,6 +2205,10 @@ struct DbJobRecorder {
 }
 
 impl agent::ActionRecorder for DbJobRecorder {
+    fn on_progress(&self, state: &Checkpoint) -> anyhow::Result<()> {
+        self.db.save_checkpoint(self.job_id, state)
+    }
+
     fn on_model_step(&self, label: &str) {
         let _ = self
             .db
@@ -2335,6 +2340,7 @@ fn send_message(
     state: State<'_, AppState>,
     text: String,
     attachments: Option<Vec<attachments::SendAttachment>>,
+    endurance: Option<Limits>,
 ) -> Result<(), String> {
     let attachments = attachments.unwrap_or_default();
     attachments::validate_send_attachments(&attachments).map_err(|e| e.to_string())?;
@@ -2359,6 +2365,8 @@ fn send_message(
         attachments,
         None,
         std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+        endurance.map(|limits| Checkpoint::new(limits, String::new())),
     )
 }
 
@@ -2374,7 +2382,12 @@ fn start_chat_turn(
     attachments: Vec<attachments::SendAttachment>,
     retry_of: Option<i64>,
     skip_actions: std::collections::HashSet<String>,
+    prior_denials: std::collections::HashSet<String>,
+    mut endurance: Option<Checkpoint>,
 ) -> Result<(), String> {
+    if let Some(state) = &endurance {
+        state.limits.validate().map_err(|e| e.to_string())?;
+    }
     let attachment_bytes: usize = attachments.iter().map(|a| a.text.len()).sum();
     // Nur eine Runde gleichzeitig.
     let Some(chat_turn) = state.active_chat.begin(state.busy.clone()) else {
@@ -2416,6 +2429,12 @@ fn start_chat_turn(
         }
     }
     let settings = router::settings_for(&base, route);
+    if let Some(progress) = &mut endurance {
+        if retry_of.is_some() && progress.provider != settings.provider {
+            return Err(format!("Dieser Zwischenstand gehört zum Anbieter „{}“. Wähle ihn zum Fortsetzen erneut aus.", progress.provider));
+        }
+        progress.provider = settings.provider.clone();
+    }
     state
         .last_cloud
         .store(route != router::Route::Local, Ordering::SeqCst);
@@ -2456,14 +2475,19 @@ fn start_chat_turn(
         let stored = serde_json::to_string(&attachments)
             .map_err(anyhow::Error::from)
             .and_then(|attachments_json| {
-                db.create_job(
-                    "chat",
+                db.create_job_with_checkpoint(
+                    if endurance.is_some() {
+                        "endurance"
+                    } else {
+                        "chat"
+                    },
                     &job_title,
                     &job_prompt,
                     &attachments_json,
                     "Anfrage gestartet",
                     retry_of,
                     unix_now(),
+                    endurance.as_ref(),
                 )
             });
         match stored {
@@ -2579,6 +2603,8 @@ fn start_chat_turn(
         local.push(Msg::user(model_text));
 
         let hooks = agent::TurnHooks {
+            endurance: endurance.map(|state| Run::new(state, emit.clone())),
+            prior_denials,
             skip_actions,
             recorder: job_id.map(|id| {
                 Arc::new(DbJobRecorder {
@@ -2605,6 +2631,12 @@ fn start_chat_turn(
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Interner Fehler während der Antwort.")));
 
+        let long_task = hooks.endurance.is_some();
+        if result.is_err() {
+            if let Some(run) = &hooks.endurance {
+                let _ = run.save(hooks.recorder.as_deref());
+            }
+        }
         let attempted_tools = if result.is_err() {
             agent::recover_failed_turn(&mut local, initial_len)
         } else {
@@ -2617,6 +2649,7 @@ fn start_chat_turn(
             .map(|m| m.content.clone());
         if result.is_ok()
             && answer.is_some()
+            && !long_task
             && settings.self_learning
             && settings.tool_permissions.memory
         {
@@ -2653,7 +2686,9 @@ fn start_chat_turn(
                 message.push_str(" Bereits versuchte Aktionen sind in der Aktivität sichtbar. Bitte vor einem erneuten Versuch prüfen.");
             }
             if let Some(id) = job_id {
-                let step_label = if cancelled {
+                let step_label = if long_task {
+                    "Unterbrochen"
+                } else if cancelled {
                     "Abgebrochen"
                 } else {
                     "Fehlgeschlagen"
@@ -2662,7 +2697,17 @@ fn start_chat_turn(
                     .db
                     .update_job_state(id, "failed", step_label, &message, unix_now());
             }
-            if cancelled {
+            if cancelled || long_task {
+                if long_task {
+                    if cancelled {
+                        message = "Ausdauer gestoppt.".into();
+                    }
+                    if job_id.is_some() {
+                        message.push_str(" Den Zwischenstand findest du unter „Aufträge“ (/jobs).");
+                    } else {
+                        message.push_str(" Der Verlauf ist ausgeschaltet. Es wurde kein Zwischenstand gespeichert.");
+                    }
+                }
                 emit(UiEvent::AssistantDone {
                     turn,
                     text: message,
@@ -2799,6 +2844,7 @@ async fn retry_job(
     app: AppHandle,
     state: State<'_, AppState>,
     job_id: i64,
+    endurance: Option<Limits>,
 ) -> Result<Vec<jobs::JobView>, String> {
     match job_id {
         jobs::RESEARCH_JOB_ID => {
@@ -2837,7 +2883,17 @@ async fn retry_job(
             attachments::validate_send_attachments(&attachments).map_err(|e| e.to_string())?;
             let model_text =
                 attachments::format_prompt_with_attachments(&plan.retry_prompt, &attachments);
-            let display_text = format!("Wiederholung: {}", plan.original_job.title);
+            let resumed = match (plan.endurance, endurance) {
+                (Some(previous), Some(limits)) => Some(previous.resume(limits)),
+                (None, None) => None,
+                _ => return Err("Bitte prüfe das Ausdauer-Budget in der Auftragsübersicht.".into()),
+            };
+            let action = if resumed.is_some() {
+                "Fortsetzung"
+            } else {
+                "Wiederholung"
+            };
+            let display_text = format!("{action}: {}", plan.original_job.title);
             let history_question = attachments::history_question_text(&display_text, &attachments);
             start_chat_turn(
                 &app,
@@ -2850,6 +2906,8 @@ async fn retry_job(
                 attachments,
                 Some(id),
                 plan.skip_actions,
+                plan.prior_denials,
+                resumed,
             )?;
         }
         _ => return Err("Dieser Auftrag unterstützt keine Wiederholung.".into()),
