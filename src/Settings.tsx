@@ -1,3 +1,4 @@
+import { Updates } from "./Updates";
 import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
 import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
@@ -607,6 +608,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
       {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon, „Hey James“)</label>}
+      {!onboarding && <Updates />}
       {!onboarding && <details className="settings-group" open={focus === "desktop"}><summary>Fenster und Start</summary>
         <label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label>
         <label>Tastenkürzel zum Öffnen<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label>

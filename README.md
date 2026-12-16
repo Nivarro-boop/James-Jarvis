@@ -4,6 +4,12 @@ Ein Windows-Desktop-Assistent mit React-Oberfläche und einem Kern in Rust (Taur
 
 Der [Projektplan](PROJEKTPLAN.md) beschreibt Aufbau, Prioritäten und Abnahmekriterien. Die [Kurzanleitung](START-HIER.md) führt von der ersten Suche bis zur Auszahlung beim Anbieter.
 
+## Windows-Download und Updates
+
+[Neueste Version für Windows x64 herunterladen](https://github.com/Nivarro-boop/James-Jarvis/releases/latest). Die Datei heißt `James_B<Version>_x64-setup.exe`. Vor dem Installieren James über das Symbol im Infobereich beenden.
+
+Ab B1.1.2 prüft **Einstellungen → Allgemein → Auf Updates prüfen** auf Wunsch die aktuelle Veröffentlichung auf GitHub. Bei einer neueren Version öffnet der Downloadknopf den Installer im Standardbrowser. James führt die Datei nicht automatisch aus. Die Schaltfläche **Downloadseite** führt auch bei einer fehlgeschlagenen Prüfung zur neuesten Veröffentlichung.
+
 ## Start und Entwicklung
 
 Voraussetzungen sind Node.js, Rust, die Windows-Buildwerkzeuge und WebView2. Danach im Projektverzeichnis:
