@@ -28,6 +28,11 @@ impl Provider for LongTask {
         "test"
     }
     async fn run(&self, turn: Turn<'_>, sink: &mut providers::Sink<'_>) -> anyhow::Result<()> {
+        if turn.system.contains("Ausdauer – Zwischenstand") {
+            assert!(turn.tools.is_empty());
+            sink(Chunk::Text("Die ersten fünf Ergebnisse stimmen.".into()));
+            return Ok(());
+        }
         let step = self.0.fetch_add(1, Ordering::SeqCst);
         match step {
             0 => {
@@ -36,6 +41,11 @@ impl Provider for LongTask {
             }
             1..=24 => {
                 assert!(turn.messages[0].content.contains("Rechenergebnisse"));
+                if step > 5 {
+                    assert!(turn.messages[0]
+                        .content
+                        .contains("Die ersten fünf Ergebnisse stimmen."));
+                }
                 assert!(!turn.tools.iter().any(|tool| tool.name == "start_autopilot"));
                 sink(Chunk::ToolCall(providers::ToolCall {
                     id: step.to_string(),
@@ -77,7 +87,7 @@ async fn long_task_passes_both_normal_limits_and_speaks_only_the_review() {
     .await
     .unwrap();
     let state = hooks.endurance.as_ref().unwrap().state();
-    assert_eq!((state.rounds, state.tools), (27, 24));
+    assert_eq!((state.rounds, state.tools), (31, 24));
     assert!(state.tokens_used > 0 && state.draft.is_empty());
     assert_eq!(history.last().unwrap().content, "Geprüftes Ergebnis");
     let log = log.lock().unwrap();
@@ -196,4 +206,143 @@ async fn planning_never_executes_a_model_supplied_action() {
         .unwrap()
         .iter()
         .any(|ev| matches!(ev, UiEvent::Activity { .. })));
+}
+
+struct RequestBatch(Vec<providers::ToolCall>);
+#[async_trait]
+impl Provider for RequestBatch {
+    fn id(&self) -> &'static str {
+        "test"
+    }
+    async fn run(&self, turn: Turn<'_>, sink: &mut providers::Sink<'_>) -> anyhow::Result<()> {
+        if turn.tools.is_empty() || turn.messages.iter().any(|m| m.role == "tool") {
+            sink(Chunk::Text("Ergebnis".into()));
+        } else {
+            for call in &self.0 {
+                sink(Chunk::ToolCall(call.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Approvals(Mutex<Vec<(String, bool)>>);
+#[async_trait]
+impl Confirmer for Approvals {
+    async fn ask(&self, _: &str, _: &str, detail: &str, voice: bool) -> bool {
+        self.0.lock().unwrap().push((detail.into(), voice));
+        // Keine Netzaufrufe, nur lokale Notizen für diesen Test erlauben.
+        detail.contains("Werkzeug: add_note")
+    }
+}
+
+#[tokio::test]
+async fn one_click_prompt_for_exact_page_list_and_no_network_after_denial() {
+    let (emit, log) = emitter();
+    let user = Approvals::default();
+    let batch = RequestBatch(
+        ["a", "b", "c"]
+            .into_iter()
+            .map(|id| providers::ToolCall {
+                id: id.into(),
+                name: "read_webpage".into(),
+                arguments: json!({"url":format!("https://example.org/{id}")}),
+            })
+            .collect(),
+    );
+    run_turn_with_hooks(
+        &batch,
+        &Registry::standard(),
+        &ctx(),
+        &emit,
+        &user,
+        "",
+        &mut vec![Msg::user("Vergleich")],
+        1,
+        &hooks(&emit),
+    )
+    .await
+    .unwrap();
+    let approvals = user.0.lock().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert!(!approvals[0].1);
+    for id in ["a", "b", "c"] {
+        assert!(approvals[0]
+            .0
+            .contains(&format!("https://example.org/{id}")));
+    }
+    assert_eq!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e,UiEvent::Activity{status,..} if status=="denied"))
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn separate_local_writes_keep_individual_consent_and_duplicates_are_skipped_before_prompting()
+{
+    let (emit, _) = emitter();
+    let user = Approvals::default();
+    let mut context = ctx();
+    context.permissions.quick = false;
+    let batch = RequestBatch(
+        ["Eintrag eins", "Eintrag zwei", "Eintrag eins"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| providers::ToolCall {
+                id: i.to_string(),
+                name: "add_note".into(),
+                arguments: json!({"text":text}),
+            })
+            .collect(),
+    );
+    run_turn_with_hooks(
+        &batch,
+        &Registry::standard(),
+        &context,
+        &emit,
+        &user,
+        "",
+        &mut vec![Msg::user("Notizen")],
+        1,
+        &hooks(&emit),
+    )
+    .await
+    .unwrap();
+    assert_eq!(user.0.lock().unwrap().len(), 2);
+    assert_eq!(context.db.list_notes().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn no_provider_call_when_the_next_prompt_exceeds_the_budget() {
+    let (emit, _) = emitter();
+    let mut options = limits();
+    options.tokens = 50_000;
+    let hooks = TurnHooks {
+        endurance: Some(Run::new(
+            Checkpoint::new(options, "test".into()),
+            emit.clone(),
+        )),
+        ..Default::default()
+    };
+    let provider = LongTask(AtomicUsize::new(0));
+    let err = run_turn_with_hooks(
+        &provider,
+        &Registry::standard(),
+        &ctx(),
+        &emit,
+        &DenyAll,
+        "",
+        &mut vec![Msg::user("x".repeat(180_000))],
+        1,
+        &hooks,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("Tokenbudget"));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
 }

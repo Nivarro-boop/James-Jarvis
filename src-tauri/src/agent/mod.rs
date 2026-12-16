@@ -519,6 +519,7 @@ async fn run_turn_at(
     let recorder = hooks.and_then(|h| h.recorder.as_deref());
     let mut remaining_calls = crate::security::MAX_TOOL_CALLS;
     let mut recent_batches = std::collections::VecDeque::new();
+    let mut batches_since_summary = 0;
     let steps = if endurance.is_some() && depth == 0 {
         endurance::MAX_ROUNDS
     } else {
@@ -529,12 +530,24 @@ async fn run_turn_at(
             anyhow::bail!(CANCELLED);
         }
         let phase = endurance.map_or(endurance::Phase::Single, |run| {
-            run.phase(depth, provider.id())
+            let phase = run.phase(depth, provider.id());
+            if phase == endurance::Phase::Work
+                && batches_since_summary >= endurance::SUMMARY_INTERVAL
+            {
+                endurance::Phase::Summarize
+            } else {
+                phase
+            }
         });
         let request_history = endurance.map(|run| endurance::context(history, phase, &run.state()));
         let instruction = endurance.map(|_| format!("{system}{}", phase.instruction()));
-        if let Some(rec) = hooks.and_then(|h| h.recorder.as_ref()) {
-            rec.on_model_step(&format!("Schritt {}: Modellantwort abrufen", step + 1));
+        if let Some(rec) = recorder {
+            let label = if endurance.is_some() {
+                format!("{} · Schritt {}", phase.label(), step + 1)
+            } else {
+                format!("Schritt {}: Modellantwort abrufen", step + 1)
+            };
+            rec.on_model_step(&label);
         }
         emit(UiEvent::State {
             state: "thinking".into(),
@@ -654,7 +667,7 @@ async fn run_turn_at(
                 anyhow::bail!(CANCELLED);
             }
             if phase.text_only() && !calls.is_empty() {
-                anyhow::bail!("In der Planungs- und Prüfphase sind keine Werkzeugaufrufe erlaubt.");
+                anyhow::bail!("In der Planungs-, Zusammenfassungs- und Prüfphase sind keine Werkzeugaufrufe erlaubt.");
             }
             run.reserve_tools(calls.len())?;
         } else {
@@ -696,7 +709,15 @@ async fn run_turn_at(
                     recent_batches.pop_front();
                 }
                 run.save(recorder)?;
-            } else if matches!(phase, endurance::Phase::Plan | endurance::Phase::Work) {
+            } else if matches!(
+                phase,
+                endurance::Phase::Plan | endurance::Phase::Work | endurance::Phase::Summarize
+            ) {
+                if phase == endurance::Phase::Summarize {
+                    batches_since_summary = 0;
+                    // Keine alten Screenshots oder großen Textsammlungen im Arbeitsspeicher behalten.
+                    compact_tool_results(history, OLD_TOOL_RESULT_BYTES);
+                }
                 run.advance(phase, buffer);
                 run.save(recorder)?;
                 continue;
@@ -727,6 +748,7 @@ async fn run_turn_at(
         // gleichzeitig ausführen. Die Ergebnisse landen in der Reihenfolge der Aufrufe im Verlauf.
         let batch_pages = endurance.and_then(|_| endurance::page_batch(&calls));
         let mut batch_approved = false;
+        let mut batch_actions = std::collections::HashSet::new();
         let mut results: Vec<Option<Msg>> = vec![None; calls.len()];
         let mut ready: Vec<(usize, std::sync::Arc<dyn crate::tools::Tool>, String)> = Vec::new();
         for (index, call) in calls.iter().enumerate() {
@@ -789,6 +811,25 @@ async fn run_turn_at(
                 continue;
             }
             let label: String = tool.label(&call.arguments).chars().take(180).collect();
+            if let Some(hooks) = hooks.filter(|h| h.endurance.is_some()) {
+                if !crate::jobs::external_kind_for(&call.name).is_empty() {
+                    let key = crate::jobs::action_fingerprint(&call.name, &call.arguments);
+                    if hooks.attempted_actions.lock().unwrap().contains(&key)
+                        || !batch_actions.insert(key)
+                    {
+                        let detail = "Diese Aktion wurde bereits angefordert. Vor einer Wiederholung den Status prüfen.";
+                        emit(UiEvent::Activity {
+                            id: call.id.clone(),
+                            tool: call.name.clone(),
+                            label,
+                            status: "denied".into(),
+                            detail: Some(detail.into()),
+                        });
+                        results[index] = Some(Msg::tool_result(&call.id, detail));
+                        continue;
+                    }
+                }
+            }
             if hooks.is_some_and(|hooks| {
                 !hooks.skip_actions.is_empty()
                     && hooks
@@ -818,21 +859,21 @@ async fn run_turn_at(
                 detail: None,
             });
 
+            if denied_tools.lock().unwrap().contains(&call.name) {
+                emit(UiEvent::Activity {
+                    id: call.id.clone(),
+                    tool: call.name.clone(),
+                    label,
+                    status: "denied".into(),
+                    detail: Some("In diesem Nutzerauftrag bereits abgelehnt.".into()),
+                });
+                results[index] = Some(Msg::tool_result(
+                    &call.id,
+                    "Freigabe bereits abgelehnt. Warte auf einen neuen Nutzerauftrag.",
+                ));
+                continue;
+            }
             if tool.risk() == Risk::Confirm && !ctx.permissions.skips_confirmation(&call.name) {
-                if denied_tools.lock().unwrap().contains(&call.name) {
-                    emit(UiEvent::Activity {
-                        id: call.id.clone(),
-                        tool: call.name.clone(),
-                        label,
-                        status: "denied".into(),
-                        detail: Some("In diesem Nutzerauftrag bereits abgelehnt.".into()),
-                    });
-                    results[index] = Some(Msg::tool_result(
-                        &call.id,
-                        "Freigabe bereits abgelehnt. Warte auf einen neuen Nutzerauftrag.",
-                    ));
-                    continue;
-                }
                 let arguments = if call.name == "add_task_list" {
                     call.arguments["lines"]
                         .as_str()
@@ -1032,6 +1073,9 @@ async fn run_turn_at(
                     results[index] = Some(Msg::tool_result(&call.id, format!("Fehler: {e}")));
                 }
             }
+        }
+        if phase == endurance::Phase::Work {
+            batches_since_summary += 1;
         }
         for (index, call) in calls.iter().enumerate() {
             history.push(

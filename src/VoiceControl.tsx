@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCAL_TRANSCRIPTION, canListen } from "./localStt";
 import { transcribeLocally } from "./voiceHost";
+import { DEFAULT_ENDURANCE, spokenEndurance } from "./enduranceLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
@@ -142,8 +143,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     if (command) { runAppCommand(command); return "Erledigt"; }
     // Während einer Antwort oder Freigabe geht nichts Neues an James.
     if (pending || responsePending()) return "";
-    await store.send(said);
-    return "Verstanden";
+    const task = spokenEndurance(said);
+    await store.send(task ?? said, [], task ? DEFAULT_ENDURANCE : undefined);
+    return task ? "Ausdauer gestartet" : "Verstanden";
   }
 
   // Nach einer gesprochenen Antwort kurz ohne „Hey James“ weiterreden.

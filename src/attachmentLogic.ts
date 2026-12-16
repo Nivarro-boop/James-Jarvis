@@ -47,7 +47,8 @@ export const ACCEPTED_EXTENSIONS = ["pdf", "docx", "xlsx", "txt", "csv", "png", 
 export const ACCEPTED_ATTR =
   ".pdf,.docx,.xlsx,.txt,.csv,.png,.jpg,.jpeg,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain,text/csv,image/png,image/jpeg";
 
-const PROVIDER_LABELS: Record<string, string> = {
+export const PROVIDER_LABELS: Record<string, string> = {
+  local: "James (lokal)",
   chatgpt: "ChatGPT",
   openai: "OpenAI",
   anthropic: "Claude",

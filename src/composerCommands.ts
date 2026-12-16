@@ -3,7 +3,7 @@ import type { AppCommand } from "./voiceLogic";
 export type ComposerCommand = {
   name: string;
   description: string;
-  action: AppCommand | "help";
+  action: AppCommand | "help" | "endurance";
   desktopOnly?: boolean;
 };
 
@@ -11,6 +11,7 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "help", description: "Befehle anzeigen", action: "help" },
   { name: "new", description: "Neues Gespräch beginnen", action: "new_chat" },
   { name: "stop", description: "Antwort oder Sprachausgabe stoppen", action: "stop" },
+  { name: "ausdauer", description: "Längeren Auftrag mit Zeit- und Tokenbudget bearbeiten", action: "endurance" },
   { name: "qr", description: "Link als QR-Code aufs Handy holen", action: "qr" },
   { name: "jobs", description: "Aufträge und Freigaben öffnen", action: "jobs", desktopOnly: true },
   { name: "history", description: "Gespeicherte Gespräche öffnen", action: "history" },

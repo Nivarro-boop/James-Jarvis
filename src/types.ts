@@ -1,5 +1,6 @@
 // Spiegel von src-tauri/src/events.rs (UiEvent).
 
+import type { EnduranceProgress } from "./enduranceLogic";
 import type { AttachmentSummary } from "./attachmentLogic";
 
 export type UiEvent =
@@ -27,6 +28,7 @@ export type UiEvent =
   | { type: "routine"; id: number; prompt: string; text: string }
   | { type: "money_engine"; status: unknown }
   | { type: "jobs_changed" }
+  | { type: "endurance"; progress: EnduranceProgress }
   | { type: "settings_changed" }
   | { type: "cloud"; status: import("./backend").CloudStatus };
 
@@ -43,6 +45,7 @@ export interface JobStep {
 }
 
 export interface Job {
+  endurance?: EnduranceProgress;
   id: number;
   title: string;
   status: string;

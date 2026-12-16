@@ -6,6 +6,8 @@ import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { renderMarkdown } from "./markdown";
 import { LiveVoice } from "./LiveVoice";
+import { EnduranceLive, EnduranceSetup } from "./Endurance";
+import { DEFAULT_ENDURANCE, enduranceArgument, type EnduranceLimits } from "./enduranceLogic";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
 import { History } from "./History";
@@ -341,6 +343,10 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
+  const [budget, setBudget] = useState<EnduranceLimits | null>(null);
+  const progress = useStore(s => s.endurance);
+  const enduranceText = enduranceArgument(text);
+  const limits = budget ?? (enduranceText ? DEFAULT_ENDURANCE : null);
   const commandList = useRef<HTMLUListElement>(null);
   const historyCursor = useRef({ position: -1, draft: "" });
   const draftRevision = useRef(0);
@@ -380,6 +386,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
     draftRevision.current += 1;
     historyCursor.current = { position: -1, draft: "" };
     setText("");
+    setBudget(null);
     setCommandMenu("auto");
     setSelectedCommand(-1);
     attach.clear();
@@ -414,7 +421,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
   useEffect(() => {
     if (selectedCommand >= 0) commandList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selectedCommand]);
-  const qrLink = qrArgument(text);
+  const qrLink = qrArgument(enduranceText ?? text);
   const query = commandQuery(text);
   const commands = ready && !live && !suspended && !confirming &&
     (commandMenu === "open" || (commandMenu === "auto" && query !== null))
@@ -435,6 +442,11 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
     setMenu(false);
     setSelectedCommand(-1);
     setCommandMenu(command.action === "help" ? "open" : "auto");
+    if (command.action === "endurance") {
+      setBudget(DEFAULT_ENDURANCE);
+      startTyping();
+      return;
+    }
     if (command.action === "help") field.current?.focus(); else setTyping(false);
     if (command.action !== "help") runAppCommand(command.action);
   };
@@ -455,7 +467,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
       if (command) { executeCommand(command); return; }
       if (query === "") { setCommandMenu("open"); return; }
     }
-    const value = (preset ?? text).trim();
+    if (preset === undefined && enduranceText === "") {
+      updateText("");
+      setBudget(DEFAULT_ENDURANCE);
+      startTyping();
+      return;
+    }
+    const value = (preset ?? enduranceText ?? text).trim();
     const files = attach.ready;
     if ((!value && files.length === 0) || busy || suspended || confirming) return;
     if (attach.reading) { attach.setNotice("Bitte warten, bis alle Dateien ausgelesen sind."); return; }
@@ -466,7 +484,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
     const submittedIds = new Set(attach.files.map(file => file.id));
     if (files.length > 0) track(value === FILE_CARDS_PROMPT ? "learn:file_cards" : "feature:attachments");
     try {
-      await useStore.getState().send(value, files);
+      await useStore.getState().send(value, files, limits ?? undefined);
+      setBudget(null);
       if (draftRevision.current === submittedDraft) {
         historyCursor.current = { position: -1, draft: "" };
         updateText("");
@@ -477,9 +496,9 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
       attach.consumeSent(submittedIds);
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
-  const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
+  const placeholder = limits ? "Was soll James für dich erledigen?" : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
-  const showField = !live && (typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
+  const showField = !live && (limits !== null || typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
   const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
     : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? "Sag „Hey James“ oder klatsche zweimal"
     : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
@@ -493,13 +512,19 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
   }}>
     {download !== null && <p className="composer-note" role="status">Stimme {download.label} wird geladen … {Math.round(download.part * 100)} %
       <progress max={1} value={download.part} /></p>}
+    {progress && <EnduranceLive progress={progress} onJobs={onJobs} />}
+    {!live && !busy && limits && <EnduranceSetup limits={limits} onChange={setBudget} onClose={() => {
+      if (enduranceText !== null) updateText(enduranceText);
+      setBudget(null);
+      startTyping();
+    }} />}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
       <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}
         title="James macht aus den Anhängen Lernkarten; du siehst sie vor dem Speichern"><GraduationCap aria-hidden="true" /> Lernkarten daraus</button>
     </div>}
     {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
-    {!live && qrLink === null && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
+    {!live && qrLink === null && !exactCommand && query !== "" && <RouteNote text={enduranceText ?? text} ready={attach.ready} />}
     {commands.length > 0 && <ul ref={commandList} id="composer-commands" className="composer-commands" aria-label="App-Befehle">
       {commands.map((command, index) => <li key={command.name}>
         <button type="button" disabled={busy && command.action !== "stop"} aria-current={index === selectedCommand || undefined}
@@ -600,6 +625,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onQr }
       <div className="voice-options" hidden={!optionsOpen}>
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || capturing} onActive={onLive} />}
         {/* Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
+        {!live && <button type="button" className="chip" disabled={busy || suspended || confirming}
+          aria-pressed={!!limits} onClick={() => { setMenu(false); setBudget(limits ?? DEFAULT_ENDURANCE); startTyping(); }}>Ausdauer</button>}
         {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}>QR-Code</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}

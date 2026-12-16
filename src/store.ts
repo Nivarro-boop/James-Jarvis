@@ -10,6 +10,7 @@ import { localVoiceLabel, localVoiceStored, nativeRate } from "./localTts";
 import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceGpu } from "./voiceHost";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
+import type { EnduranceLimits, EnduranceProgress } from "./enduranceLogic";
 import type { SendAttachment } from "./attachmentLogic";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earnings";
@@ -63,7 +64,8 @@ interface Store {
   cloudStatus: CloudStatus | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
-  send: (text: string, attachments?: SendAttachment[]) => Promise<void>;
+  endurance: EnduranceProgress | null;
+  send: (text: string, attachments?: SendAttachment[], endurance?: EnduranceLimits) => Promise<void>;
   cancel: () => Promise<void>;
   clearHistory: () => Promise<void>;
   /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
@@ -331,7 +333,8 @@ export const useStore = create<Store>((set, get) => ({
     await initPromise;
   },
 
-  send: async (text, attachments = []) => {
+  endurance: null,
+  send: async (text, attachments = [], endurance) => {
     text = text.trim();
     if (!text && attachments.length === 0) return;
     if (!get().ready || get().submitting || get().state === "thinking") {
@@ -339,7 +342,7 @@ export const useStore = create<Store>((set, get) => ({
     }
     set({ submitting: true, error: null });
     stopReading();
-    try { const backend = await getBackend(); await backend.send(text, attachments); }
+    try { const backend = await getBackend(); await backend.send(text, attachments, endurance); }
     catch (e) { set({ error: String(e) }); throw e; }
     finally { set({ submitting: false }); }
   },
@@ -442,8 +445,11 @@ function syncSpeaking() {
 
 function apply(ev: UiEvent, set: Set, get: () => Store) {
   switch (ev.type) {
+    case "endurance":
+      set({ endurance: ev.progress });
+      break;
     case "state":
-      set({ state: ev.state });
+      set({ state: ev.state, ...(ev.state === "idle" && { endurance: null }) });
       syncSpeaking();
       break;
     case "user_text":

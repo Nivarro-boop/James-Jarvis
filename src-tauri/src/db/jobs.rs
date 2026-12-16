@@ -233,7 +233,8 @@ impl Db {
         let mut stmt = tx.prepare(
             "SELECT id FROM jobs WHERE id != ?2 AND status NOT IN ('running', 'waiting')
              AND NOT EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND external_status = 'unknown')
-             ORDER BY updated DESC, id DESC LIMIT -1 OFFSET ?1",
+             ORDER BY CASE WHEN kind = 'endurance' AND status = 'failed' THEN 0 ELSE 1 END,
+                      updated DESC, id DESC LIMIT -1 OFFSET ?1",
         )?;
         let obsolete = stmt
             .query_map([MAX_STORED_JOBS - 1, id], |r| r.get::<_, i64>(0))?
@@ -400,7 +401,8 @@ impl Db {
              FROM jobs
              ORDER BY CASE WHEN status IN ('running', 'waiting') THEN 0
                            WHEN EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND external_status = 'unknown') THEN 1
-                           ELSE 2 END,
+                           WHEN kind = 'endurance' AND status = 'failed' THEN 2
+                           ELSE 3 END,
                       updated DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt

@@ -5,6 +5,7 @@ import type { WalletDraft, WalletOptions, WalletShare, WalletPhase } from "./wal
 import type { GoogleAccess, GoogleStatus, GoogleCheck } from "./workspaceAccess";
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
+import type { EnduranceLimits } from "./enduranceLogic";
 import type { Job, UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type Grade, type StudyStats } from "./learnLogic";
@@ -81,13 +82,13 @@ interface Backend {
   screenshotText(image: string): Promise<string>;
   extractAttachment(name: string, data: string): Promise<ExtractedAttachment>;
   previewSendRoute(text: string, attachmentBytes: number): Promise<RoutePreview>;
-  send(text: string, attachments?: SendAttachment[]): Promise<void>;
+  send(text: string, attachments?: SendAttachment[], endurance?: EnduranceLimits): Promise<void>;
   cancel(): Promise<void>;
   listJobs(): Promise<Job[]>;
   cancelJob(jobId: number): Promise<void>;
   checkJobActions(jobId: number): Promise<Job[]>;
   resolveJobAction(jobId: number, stepId: number, decision: "skip" | "retry"): Promise<Job[]>;
-  retryJob(jobId: number): Promise<Job[]>;
+  retryJob(jobId: number, endurance?: EnduranceLimits): Promise<Job[]>;
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
@@ -219,13 +220,13 @@ async function realBackend(): Promise<Backend> {
     screenshotText: image => invoke("screenshot_text", { image }),
     extractAttachment: (name, data) => invoke("extract_attachment", { name, data }),
     previewSendRoute: (text, attachmentBytes) => invoke("preview_send_route", { text, attachmentBytes }),
-    send: (text, attachments) => invoke("send_message", { text, attachments: attachments?.length ? attachments : null }),
+    send: (text, attachments, endurance) => invoke("send_message", { text, endurance: endurance ?? null, attachments: attachments?.length ? attachments : null }),
     cancel: () => invoke("cancel_turn"),
     listJobs: () => invoke("list_jobs"),
     cancelJob: jobId => invoke("cancel_job", { jobId }),
     checkJobActions: jobId => invoke("check_job_actions", { jobId }),
     resolveJobAction: (jobId, stepId, decision) => invoke("resolve_job_action", { jobId, stepId, decision }),
-    retryJob: jobId => invoke("retry_job", { jobId }),
+    retryJob: (jobId, endurance) => invoke("retry_job", { jobId, endurance: endurance ?? null }),
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     setSecret: (key, value) => invoke("set_secret", { key, value }),
@@ -503,7 +504,7 @@ function mockBackend(): Backend {
     remember(asked, text);
     countUsage(asked, text, Date.now() - started + 400);
   };
-  const run = async (id: number, text: string, attachments: SendAttachment[] = []) => {
+  const run = async (id: number, text: string, attachments: SendAttachment[] = [], endurance?: EnduranceLimits) => {
     const visibleText = text.trim() || "Bitte werte die angehängten Dateien aus.";
     const summaries: AttachmentSummary[] = attachments.map((a) => ({
       name: a.name,
@@ -514,6 +515,17 @@ function mockBackend(): Backend {
     asked = attachments.length ? `[Anhänge: ${attachments.map((a) => a.name).join(", ")}]\n${visibleText}` : visibleText;
     emit({ type: "user_text", text: visibleText, source: "chat", attachments: summaries });
     emit({ type: "state", state: "thinking" });
+    if (endurance) {
+      // Im Browser wird ausschließlich der Ablauf der Oberfläche demonstriert.
+      for (const [index, phase] of ["Planen", "Bearbeiten", "Prüfen"].entries()) {
+        emit({ type: "endurance", progress: {
+          limits: endurance, provider: "mock", phase: "Demo · " + phase, rounds: index + 1,
+          tools: 0, tokens_used: 0, elapsed: index, draft: "",
+          plan: index ? "Beispielaufgabe einordnen, Demo-Antwort anzeigen." : "",
+        } });
+        if (!await pause(1000)) return;
+      }
+    }
     lastCloud = localRoutePreview(settings, secrets, visibleText, attachments.reduce((s, a) => s + a.text.length, 0), lastCloud).cloud;
     if (!await pause(400)) return;
     if (attachments.length > 0) {
@@ -952,12 +964,12 @@ function mockBackend(): Backend {
       };
     },
     previewSendRoute: async (text, attachmentBytes) => localRoutePreview(settings, secrets, text, attachmentBytes, lastCloud),
-    send: async (text, attachments = []) => {
+    send: async (text, attachments = [], endurance) => {
       if (busy) throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
       busy = true;
       cancelled = false;
       const id = ++turn;
-      void run(id, text, attachments).finally(() => {
+      void run(id, text, attachments, endurance).finally(() => {
         if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
         busy = false;
         emit({ type: "state", state: "idle" });

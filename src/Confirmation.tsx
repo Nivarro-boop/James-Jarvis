@@ -7,6 +7,7 @@ export function Confirmation({ request }: { request: Confirm }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [working, setWorking] = useState(false);
   const listening = useStore(s => s.captureMode !== "off");
+  const canPause = useStore(s => !!s.endurance && s.settings.save_history !== false);
   const canSpeak = useStore(s => !!s.settings.mic_enabled);
   useEffect(() => {
     // Keep the element: React clears the ref before this cleanup runs, and an
@@ -35,6 +36,7 @@ export function Confirmation({ request }: { request: Confirm }) {
       : "Diese Aktion bestätigst du aus Sicherheitsgründen per Klick."}</p>
     <div className="confirm-btns">
       {request.voice && canSpeak && !listening && <button type="button" className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</button>}
+      {canPause && <button type="button" disabled={working} onClick={() => void useStore.getState().cancel()}>Auftrag pausieren</button>}
       <button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</button>
       <button className="primary" disabled={working} onClick={() => void answer(true)}>Einmal erlauben</button>
     </div>

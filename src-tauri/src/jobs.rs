@@ -216,10 +216,12 @@ pub fn prepare_retry(db: &Db, job_id: i64) -> Result<RetryPlan> {
         }
     }
 
-    let mut prompt = format!(
-        "Wiederholung eines fehlgeschlagenen Auftrags.\n\nUrsprünglicher Auftrag:\n{}",
-        job.prompt
-    );
+    let intro = if endurance.is_some() {
+        "Fortsetzung eines Ausdauer-Auftrags. Setze nur offene Punkte fort."
+    } else {
+        "Wiederholung eines fehlgeschlagenen Auftrags."
+    };
+    let mut prompt = format!("{intro}\n\nUrsprünglicher Auftrag:\n{}", job.prompt);
     if !done_lines.is_empty() {
         prompt.push_str("\n\nBereits ausgeführte Aktionen (NICHT erneut ausführen!):\n");
         prompt.push_str(&done_lines.join("\n"));
@@ -233,11 +235,6 @@ pub fn prepare_retry(db: &Db, job_id: i64) -> Result<RetryPlan> {
 
     let mut prior_denials = HashSet::new();
     if endurance.is_some() {
-        prompt = prompt.replacen(
-            "Wiederholung eines fehlgeschlagenen Auftrags.",
-            "Fortsetzung eines Ausdauer-Auftrags. Setze nur offene Punkte fort.",
-            1,
-        );
         let mut results: Vec<_> = steps
             .iter()
             .rev()

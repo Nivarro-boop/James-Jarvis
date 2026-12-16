@@ -2402,11 +2402,19 @@ fn start_chat_turn(
     let mut route = router::Route::Local;
     let mut route_note = None;
     if let Some(cloud) = router::auto_cloud(&base) {
-        let wanted = router::route_request(
-            &job_prompt,
-            attachment_bytes,
-            state.last_cloud.load(Ordering::SeqCst),
-        );
+        let wanted = if let Some(previous) = endurance.as_ref().filter(|_| retry_of.is_some()) {
+            if previous.provider == cloud {
+                router::Route::Cloud("Fortsetzung")
+            } else {
+                router::Route::Local
+            }
+        } else {
+            router::route_request(
+                &job_prompt,
+                attachment_bytes,
+                state.last_cloud.load(Ordering::SeqCst),
+            )
+        };
         route_note = Some("Auf diesem PC".to_string());
         if let router::Route::Cloud(reason) = wanted {
             match pick_provider(
@@ -2580,7 +2588,13 @@ fn start_chat_turn(
         }
 
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
-        let mut local = history.lock().unwrap().clone();
+        let resuming = retry_of.is_some() && endurance.is_some();
+        // Der gespeicherte Auftrag darf keinen fremden, inzwischen geöffneten Chat übernehmen.
+        let mut local = if resuming {
+            Vec::new()
+        } else {
+            history.lock().unwrap().clone()
+        };
         agent::compact_tool_results(&mut local, agent::OLD_TOOL_RESULT_BYTES);
         // Automatisch verdichten: Lokale Modelle haben wenig Gesprächsspeicher, die Cloud kostet je Token.
         let budget = match settings.provider.as_str() {
@@ -2655,12 +2669,23 @@ fn start_chat_turn(
         {
             learner.after_turn(raw_provider, &local, initial_len, &question);
         }
-        // Gesprächsgedächtnis: Kurzfassung des ganzen Gesprächs, bevor der Verlauf weitergeht.
-        let episode = (result.is_ok() && settings.save_history && settings.tool_permissions.memory)
-            .then(|| agent::episode_summary(&local))
-            .flatten();
-        *history.lock().unwrap() = local;
+        if resuming {
+            // Im sichtbaren Gespräch nur die Fortsetzung und die Antwort notieren.
+            // Zwischenschritte des alten Auftrags bleiben in dessen Auftragsprotokoll.
+            if let Some(text) = &answer {
+                let mut visible = history.lock().unwrap();
+                visible.push(Msg::user(question.clone()));
+                visible.push(Msg::assistant(text.clone()));
+            }
+        } else {
+            *history.lock().unwrap() = local;
+        }
         if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
+            let episode = settings
+                .tool_permissions
+                .memory
+                .then(|| agent::episode_summary(&history.lock().unwrap()))
+                .flatten();
             let mut current = conversation.lock().unwrap();
             match ctx.db.save_exchange(*current, &question, &answer) {
                 Ok(id) => {
@@ -2686,21 +2711,32 @@ fn start_chat_turn(
                 message.push_str(" Bereits versuchte Aktionen sind in der Aktivität sichtbar. Bitte vor einem erneuten Versuch prüfen.");
             }
             if let Some(id) = job_id {
-                let step_label = if long_task {
+                let step_label = if long_task && cancelled {
+                    "Pausiert"
+                } else if long_task {
                     "Unterbrochen"
                 } else if cancelled {
                     "Abgebrochen"
                 } else {
                     "Fehlgeschlagen"
                 };
-                let _ = ctx
-                    .db
-                    .update_job_state(id, "failed", step_label, &message, unix_now());
+                let _ = ctx.db.update_job_state(
+                    id,
+                    "failed",
+                    step_label,
+                    if long_task && cancelled { "" } else { &message },
+                    unix_now(),
+                );
             }
             if cancelled || long_task {
                 if long_task {
                     if cancelled {
-                        message = "Ausdauer gestoppt.".into();
+                        message = if job_id.is_some() {
+                            "Ausdauer pausiert."
+                        } else {
+                            "Ausdauer gestoppt."
+                        }
+                        .into();
                     }
                     if job_id.is_some() {
                         message.push_str(" Den Zwischenstand findest du unter „Aufträge“ (/jobs).");

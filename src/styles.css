@@ -238,7 +238,7 @@ button.voice-primary.recording { background: var(--bad); color: #2a0a14; }
 [role=alert], .settings-error { color: var(--bad); }
 /* Unten über dem Eingabefeld: oben rechts verdeckte die Meldung Kopf und Knöpfe offener Fenster. */
 .toast { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 8; box-shadow: 0 10px 30px #0008; display: flex; align-items: center; gap: 10px; max-width: min(460px,91vw); padding: 12px 14px; border: 1px solid #a3475a; color: #ffe0e6; background: #2a121bf2; backdrop-filter: blur(10px); border-radius: 12px; font-size: 13px; }
-.app:has(.consent-card, .composer-commands) .toast { top: 54px; bottom: auto; max-height: 28dvh; overflow-y: auto; }
+.app:has(.consent-card, .composer-commands, .endurance-box) .toast { top: 54px; bottom: auto; max-height: 28dvh; overflow-y: auto; }
 .toast span { overflow-wrap: anywhere; }
 
 /* Tool panels */
@@ -719,8 +719,8 @@ button.type-send { width: 40px; min-height: 40px; padding: 0; border-radius: 11p
 .rail .navigation .new-chat { margin: 6px 0 4px; border-color: var(--line-strong); }
 .rail .sidebar-bottom { padding-top: 12px; }
 .welcome { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 100%; text-align: center; padding-block: 2vh 4vh; }
-.welcome-orb { width: min(300px, 46vh, 70vw); aspect-ratio: 1; display: grid; place-items: center; }
-.welcome-orb .orb { width: 100%; height: 100%; }
+.welcome-orb { width: min(300px, 46vh, 70vw); aspect-ratio: 1; display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; }
+.welcome-orb .orb { width: 100%; height: 100%; min-width: 0; grid-template: minmax(0,1fr) / minmax(0,1fr); }
 .welcome h1 { margin: 4px 0 0; padding-bottom: .06em; font: 650 clamp(32px,3.8vw,48px)/1.1 var(--display); letter-spacing: -.035em; color: #f3f3f6; }
 .welcome .hero-hint { max-width: none; font-size: 14.5px; }
 .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }

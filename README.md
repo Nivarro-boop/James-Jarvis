@@ -10,6 +10,16 @@ Der [Projektplan](PROJEKTPLAN.md) beschreibt Aufbau, Prioritäten und Abnahmekri
 
 Ab B1.1.2 prüft **Einstellungen → Allgemein → Auf Updates prüfen** auf Wunsch die aktuelle Veröffentlichung auf GitHub. Bei einer neueren Version öffnet der Downloadknopf den Installer im Standardbrowser. James führt die Datei nicht automatisch aus. Die Schaltfläche **Downloadseite** führt auch bei einer fehlgeschlagenen Prüfung zur neuesten Veröffentlichung.
 
+## Ausdauer ab Beta 1.1.3
+
+Wähle **⋯ → Ausdauer** für die nächste Texteingabe. Du kannst auch direkt `/ausdauer Vergleiche die beiden Anhänge und prüfe die Berechnungen` eingeben. Per Mikrofon beginnt der Auftrag mit „Im Ausdauermodus, …“. Für die Sprachform gelten die Standardwerte von 30 Minuten und ungefähr 250.000 Tokens. Eine normale Nachricht danach startet wieder im üblichen Modus.
+
+- **Ablauf.** James erstellt einen Arbeitsplan, nutzt die erlaubten Werkzeuge und prüft den Entwurf vor der Antwort. Nach jeweils fünf Werkzeugrunden fasst er Ergebnisse und offene Punkte zusammen. Über „Arbeitsplan“ und „Zwischenstand“ kannst du mitlesen. Für Planung und Schlussprüfung brauchst du ein eingerichtetes KI-Modell. Die Browser-Demo simuliert den Ablauf.
+- **Budget.** Wähle 5 Minuten bis 4 Stunden und 50.000 bis 2 Millionen Tokens. Die Grenzen gelten für den gesamten Lauf einschließlich Wiederholungsversuchen und Hilfsagenten. James beendet fertige Aufgaben früher. Pro Lauf sind höchstens 240 Modellaufrufe und 320 angeforderte Werkzeugaufrufe möglich. Die Tokenzahl wird aus Text, Werkzeugbeschreibungen, Argumenten und Ergebnissen geschätzt. Die tatsächliche Abrechnung des Anbieters kann abweichen, insbesondere bei Sprachmodellen mit internen Denktokens.
+- **Freigaben.** Die Einstellungen unter **Erweitert → Datenschutz und Gedächtnis** gelten weiter. Bis zu sechs gemeinsam angeforderte öffentliche Webseiten kannst du in einem Dialog prüfen und einmalig freigeben. Senden, Überschreiben und Löschen erfordern weiterhin einzelne Klicks. Separate Hintergrundaufträge wie Autopilot oder wiederkehrende Routinen startest du außerhalb des Modus.
+- **Pausieren.** Mit aktiviertem Verlauf speichert James den Arbeitsstand lokal. Über **Pausieren** oder **Esc** kannst du anhalten. Bereits gestartete Werkzeuge dürfen noch fertig werden. Unter **⋯ → Aufträge** oder `/jobs` wählst du beim Fortsetzen ein neues Budget. Das funktioniert auch nach einem Neustart. James verwendet denselben Anbieter, den gespeicherten Plan, die letzten Ergebnisse und gegebenenfalls den Entwurf. Bei unklarem Status einer Schreibaktion musst du ihn zuerst klären. Ohne gespeicherten Verlauf kannst du den Lauf stoppen, aber später nicht fortsetzen.
+- **Während der Arbeit** muss James weiterlaufen. Das Fenster darf im Infobereich bleiben. Im Standby oder nach dem Beenden der App wird die Arbeit unterbrochen. Pausierte Aufträge starten nie von allein.
+
 ## Start und Entwicklung
 
 Voraussetzungen sind Node.js, Rust, die Windows-Buildwerkzeuge und WebView2. Danach im Projektverzeichnis:
