@@ -1,0 +1,21 @@
+dialog.jmini {width:min(1020px,96vw);max-height:94vh;padding:0;border:1px solid var(--line-strong);border-radius:20px;background:var(--surface);color:var(--text);font-size:14px;line-height:1.45}
+.jmini::backdrop {background:#08080bc9;backdrop-filter:blur(7px)}
+.jmini header,.mini-row {display:flex;align-items:center;gap:10px;justify-content:space-between}
+.jmini header {padding:14px 20px;border-bottom:1px solid var(--line);justify-content:flex-start;color:var(--accent)}
+.jmini header button {margin-left:auto}
+.jmini h2 {font-size:19px;color:var(--text)}
+.mini-grid {display:grid;grid-template-columns:minmax(0,1.6fr) minmax(290px,1fr)}
+.jmini section {display:flex;flex-direction:column;min-width:0;gap:12px;padding:18px;overflow-wrap:anywhere}
+.mini-grid section+section {background:var(--raised)}
+.jmini small {font-size:13px;color:#b9b9c5}
+.jmini textarea {resize:vertical}
+.mini-row select {flex:1}
+.mini-stage {border-radius:12px;background:#0f0f12;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;flex:1;min-height:180px;color:var(--muted);text-align:center;overflow:hidden}
+.mini-stage p {max-width:235px}
+.mini-stage > div {max-width:100%;min-width:0}
+.mini-stage img {display:block;max-width:100%;max-height:55vh}
+.mini-stage i {position:absolute;width:24px;height:24px;transform:translate(-50%,-50%);border:3px solid white;box-shadow:0 0 0 3px #5344ff,0 1px 14px #000b;border-radius:50%;background:#5344ff45}
+.mini-proposal {background:var(--bg);border-radius:10px;padding:12px;color:var(--accent-2)}
+.mini-proposal pre,.jmini section p {white-space:pre-wrap;overflow-wrap:anywhere}
+.jmini [role=alert] {color:var(--bad)}
+@media(max-width:680px){.mini-grid{grid-template-columns:100%}}

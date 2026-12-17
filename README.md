@@ -172,3 +172,12 @@ James merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Persone
 - Der Einstellungsdialog unterstützt Tastaturnavigation und Escape nach abgeschlossener Einrichtung.
 
 Validierung: `npm test` prüft Aufnahmezustände, Wake-Word-Fenster, Stilleerkennung, Statusanzeige, Konfigurationsanforderungen, Stimmauswahl und den Vorlesetext. Der Browser nutzt einen Demo-Backend und ersetzt keinen Desktop-/OAuth-Test.
+
+## James Mini ab Beta 1.1.4
+
+Öffne **⋯ → James Mini** oder tippe `/skydive Zeig mir die Schriftgröße`. Du kannst auch „Öffne James Mini“ sagen und deinen Auftrag lokal diktieren. Die Windows-Funktion nutzt [OpenAI Computer Use](https://developers.openai.com/api/docs/guides/tools-computer-use) mit GPT-5.4 mini oder GPT-6.1 Terra. OpenAIs [Skydive für Mac](https://openai.com/de-DE/index/meet-skydive/) ist eine separate Funktion.
+
+1. Aktiviere das PC-Recht und hinterlege unter Einstellungen den OpenAI-API-Schlüssel. Für die kostenpflichtige API reicht ein ChatGPT-Login allein nicht.
+2. Wähle ein geöffnetes Fenster. Prüfe die lokale Vorschau auf private Inhalte. Mit dem Start übermittelst du die Aufgabe und Fensteraufnahmen an OpenAI. James nutzt Einzelbilder ohne Videostream und speichert sie nicht im Chatverlauf.
+3. Standardmäßig gibt James Hinweise und markiert Positionen. Bei unterstützten Programmen wie Editor, Paint und Office kannst du **Bedienen** wählen. Prüfe vor jedem Klick oder Tastendruck das Ziel und den Text. Nach der Freigabe kann James weitere Bilder des Fensters an OpenAI senden. Übernimm sensible Schritte selbst.
+4. Esc schließt Mini. Stoppen verwirft offene Vorschläge. Bereits ausgeführte Eingaben bleiben bestehen. Pro Vorschau gelten fünf Minuten, zehn Modellaufrufe und zwölf freigegebene Eingaben. Wenn sich das Fenster ändert oder eine Aktion unklar bleibt, prüfe das Ergebnis vor dem nächsten Versuch.

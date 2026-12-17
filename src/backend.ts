@@ -5,6 +5,7 @@ import type { WalletDraft, WalletOptions, WalletShare, WalletPhase } from "./wal
 import type { GoogleAccess, GoogleStatus, GoogleCheck } from "./workspaceAccess";
 import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
+import type { MiniTask, MiniView, MiniWindow } from "./miniLogic";
 import type { EnduranceLimits } from "./enduranceLogic";
 import type { Job, UiEvent } from "./types";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
@@ -142,6 +143,10 @@ interface Backend {
   checkConnector(connector: Connector, token?: string): Promise<string[]>;
   checkApiKey(provider: string, value: string): Promise<void>;
   clearHistory(): Promise<void>;
+  miniWindows(): Promise<MiniWindow[]>;
+  miniPreview(sessionId: string, windowId: string): Promise<MiniView>;
+  miniStep(sessionId: string, ticket: string, task: MiniTask | null): Promise<MiniView>;
+  miniCancel(sessionId: string): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
   previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
@@ -264,6 +269,10 @@ async function realBackend(): Promise<Backend> {
     checkConnector: (connector, token) => invoke("check_connector", { connector, token: token || null }),
     checkApiKey: (provider, value) => invoke("check_api_key", { provider, value }),
     clearHistory: () => invoke("clear_history"),
+    miniWindows: () => invoke("mini_windows"),
+    miniPreview: (sessionId, windowId) => invoke("mini_preview", { sessionId, windowId }),
+    miniStep: (sessionId, ticket, task) => invoke("mini_step", { sessionId, ticket, task }),
+    miniCancel: sessionId => invoke("mini_cancel", { sessionId }),
     startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
     previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),
@@ -1198,6 +1207,10 @@ function mockBackend(): Backend {
     voiceServerInstall: async () => { throw new Error("Die Qwen-Stimme lässt sich in der Desktop-App einrichten."); },
     voiceServerStart: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },
     voiceServerSpeak: async () => { throw new Error("Die Qwen-Stimme läuft nur in der Desktop-App."); },
+    miniWindows: async () => [],
+    miniPreview: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
+    miniStep: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
+    miniCancel: async () => {},
     startLive: async () => { throw new Error("James Live ist in der Windows-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
