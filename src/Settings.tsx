@@ -23,7 +23,7 @@ import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, 
 export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
 type Tab = "general" | "voice" | "account" | "connections" | "advanced";
 const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" || section === "connections" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
-type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void };
+type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void; onMini?: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
 /** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
@@ -185,7 +185,7 @@ function Connections() {
   </>;
 }
 
-export function Settings({ initialSection = "general", settings, onSaved, onClose, onModels }: Props) {
+export function Settings({ initialSection = "general", settings, onSaved, onClose, onModels, onMini }: Props) {
   const dialog = useWorkspaceDialog();
   const onboarding = !settings.setup_done;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -510,6 +510,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
     <div className="settings-heading"><div className="dialog-title">{onboarding && <BrandMark />}
       <h2 id="settings-title">{onboarding ? "Willkommen bei James" : "Einstellungen"}</h2></div>
+      {onboarding && isDesktop && onMini && <button type="button" className="setup-mini" disabled={working} onClick={onMini}>Mini offline öffnen</button>}
       {!onboarding && <button type="button" className="icon-btn" disabled={working} onClick={onClose} aria-label="Schließen"><X /></button>}
     </div>
     {onboarding ? <p className="setup-intro">Wie soll James denken? Den Rest richtet James selbst ein.</p> : <nav className="settings-nav" aria-label="Einstellungsbereiche">

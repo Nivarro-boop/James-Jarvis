@@ -1,10 +1,10 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.1.5",
   "type": "module",
   "scripts": {
-    "voice-assets": "node scripts/copy-voice-assets.mjs",
+    "voice-assets": "node scripts/copy-voice-assets.mjs && node scripts/mini-voice-assets.mjs",
     "dev": "npm run voice-assets && vite",
     "build": "npm run voice-assets && tsc --noEmit && vite build",
     "preview": "vite preview",

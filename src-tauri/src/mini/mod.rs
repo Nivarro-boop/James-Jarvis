@@ -1,23 +1,29 @@
-//! Ein ausgewähltes Fenster, ein begrenzter Auftrag und höchstens eine offene Freigabe.
-//! Bilder und das vollständige Responses-Protokoll bleiben nur im Arbeitsspeicher.
-mod api;
+//! James Mini arbeitet im Prozess. Keine externen Anbieter, kein Chatverlauf.
+mod action;
+mod controller;
+mod decision;
+mod planner;
+mod practice;
+pub(crate) use practice::{Practice, PRACTICE};
+mod screen;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use action::Action;
 use anyhow::{anyhow, bail, ensure, Context, Result};
-pub(crate) use api::Action;
-pub(crate) use api::Api;
-use api::Model;
+pub use controller::Controller;
+pub(crate) use decision::{Brain, SYSTEM};
+use planner::{Pointer, Step};
+use screen::normalize;
+pub(crate) use screen::{Point, Screen, Source, Spot};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
 
 const SESSION_LIMIT: Duration = Duration::from_secs(300);
-const MAX_REQUESTS: u8 = 10;
+const MAX_REQUESTS: u8 = 8;
 const MAX_INPUTS: usize = 12;
 const EXPIRED: &str = "Die Freigabe ist abgelaufen. Lade eine neue Vorschau.";
 const CANCELLED: &str = "Mini wurde gestoppt.";
@@ -40,25 +46,6 @@ pub struct Frame {
     pub native: (i32, i32),
     #[serde(skip)]
     pub focus: isize,
-}
-
-#[derive(Clone, Deserialize, Debug)]
-#[serde(deny_unknown_fields)]
-pub struct Task {
-    pub prompt: String,
-    pub model: Model,
-    pub control: bool,
-}
-
-#[derive(Serialize, Debug)]
-pub struct View {
-    phase: &'static str,
-    frame: Frame,
-    ticket: Option<String>,
-    action: Option<Action>,
-    message: String,
-    requests: u8,
-    executed: usize,
 }
 
 #[derive(Clone)]
@@ -92,7 +79,12 @@ impl Stop {
 
 pub trait Desktop: Send + Sync + 'static {
     fn capture(&self, window: &str) -> Result<Frame>;
+    fn inspect(&self, frame: &Frame) -> Result<Screen>;
+    fn point(&self, frame: &Frame, point: Point, stop: &Stop) -> Result<()>;
     fn apply(&self, expected: &Frame, action: &Action, stop: &Stop) -> Result<()>;
+    fn navigate(&self, _frame: &Frame, _actions: &[Action], _stop: &Stop) -> Result<()> {
+        bail!("Navigation wird hier nicht unterstützt.")
+    }
 }
 
 async fn capture(desktop: Arc<dyn Desktop>, window: String) -> Result<Frame> {
@@ -110,254 +102,443 @@ async fn capture(desktop: Arc<dyn Desktop>, window: String) -> Result<Frame> {
     Ok(frame)
 }
 
-pub struct Session {
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Guide,
+    Probe,
+    Drive,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Task {
+    Plan {
+        prompt: String,
+        mode: Mode,
+        pin: Option<Point>,
+        assist: bool,
+    },
+    Pick {
+        index: usize,
+    },
+    Approve {},
+    Navigate {},
+    Next {},
+    Point {},
+    Refresh {},
+}
+
+#[derive(Clone, Copy, Serialize, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Preview,
+    Guide,
+    Probe,
+    Choose,
+    Approval,
+    Done,
+}
+
+#[derive(Clone, Serialize, Debug)]
+pub struct View {
+    phase: Phase,
     frame: Frame,
-    task: Option<Task>,
-    history: Vec<Value>,
-    calls: HashSet<String>,
-    pending: VecDeque<Action>,
-    call_id: Option<String>,
+    ticket: Option<String>,
+    action: Option<Action>,
     message: String,
     requests: u8,
     executed: usize,
+    plan: Vec<String>,
+    index: usize,
+    spots: Vec<Spot>,
+    model: Option<String>,
+    changed: bool,
+    navigation: bool,
+}
+
+pub struct Session {
+    desktop: Arc<dyn Desktop>,
+    view: View,
+    mode: Mode,
+    steps: Vec<Step>,
+    pin: Option<Point>,
+    history: Vec<String>,
+    revisit: bool,
+    assist: bool,
 }
 
 impl Session {
-    pub async fn preview(desktop: Arc<dyn Desktop>, window: String) -> Result<Self> {
-        let frame = capture(desktop, window).await?;
+    pub async fn preview(
+        desktop: Arc<dyn Desktop>,
+        window: String,
+        model: Option<String>,
+    ) -> Result<Self> {
+        let frame = capture(desktop.clone(), window).await?;
         Ok(Self {
-            frame,
-            task: None,
+            desktop,
+            mode: Mode::Guide,
+            steps: vec![],
+            pin: None,
             history: vec![],
-            calls: HashSet::new(),
-            pending: VecDeque::new(),
-            call_id: None,
-            message: String::new(),
-            requests: 0,
-            executed: 0,
+            revisit: false,
+            assist: false,
+            view: View {
+                frame,
+                phase: Phase::Preview,
+                action: None,
+                message: String::new(),
+                ticket: None,
+                requests: 0,
+                executed: 0,
+                plan: vec![],
+                index: 0,
+                spots: vec![],
+                model,
+                changed: true,
+                navigation: false,
+            },
         })
     }
 
-    fn task(&self) -> Result<&Task> {
-        self.task.as_ref().context("Der Auftrag fehlt.")
+    pub fn is_practice(&self) -> bool {
+        self.view.frame.target.id == PRACTICE
+    }
+
+    // Nur ein vollständig bekannter, vom Nutzer geschriebener Navigationsplan.
+    // Keine Modellvorschläge, frei gewählten Koordinaten oder späteren Ziele.
+    fn navigation(&self) -> Option<Vec<Action>> {
+        let v = &self.view;
+        if self.mode != Mode::Drive
+            || v.phase != Phase::Approval
+            || v.index != 0
+            || !v.frame.target.control
+            || v.executed != 0
+            || self.pin.is_some()
+            || !(2..=MAX_INPUTS).contains(&self.steps.len())
+        {
+            return None;
+        }
+        let actions = self
+            .steps
+            .iter()
+            .map(|step| match step {
+                Step::Scroll(_) | Step::Key(_) => step.direct(v.frame.width, v.frame.height, None),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (actions.first() == v.action.as_ref()).then_some(actions)
     }
 
     fn view(&self) -> View {
-        let phase = match &self.task {
-            None => "preview",
-            Some(_) if self.pending.is_empty() => "done",
-            Some(task) if task.control => "approval",
-            Some(_) => "guide",
-        };
-        View {
-            phase,
-            frame: self.frame.clone(),
-            ticket: None,
-            action: self.pending.front().cloned(),
-            message: self.message.clone(),
-            requests: self.requests,
-            executed: self.executed,
+        let mut view = self.view.clone();
+        view.navigation = self.navigation().is_some();
+        if !view.changed {
+            view.frame.image.clear();
         }
+        view
     }
 
     async fn refresh(&mut self, desktop: Arc<dyn Desktop>) -> Result<()> {
-        let next = capture(desktop, self.frame.target.id.clone()).await?;
+        let next = capture(desktop, self.view.frame.target.id.clone()).await?;
         ensure!(
-            next.target.id == self.frame.target.id
-                && next.target.program == self.frame.target.program,
+            next.target.id == self.view.frame.target.id
+                && next.target.program == self.view.frame.target.program,
             "Das ausgewählte Fenster wurde gewechselt."
         );
-        self.frame = next;
+        self.view.changed = next.image != self.view.frame.image;
+        self.view.frame = next;
         Ok(())
     }
 
-    /// Eine Freigabe verbraucht genau die nächste, bereits im Kern festgehaltene Aktion.
-    /// Der Client kann keine Eingaben, Koordinaten oder fremden Bilder nachreichen.
-    pub async fn advance(
+    fn propose(&mut self, action: Action, show_only: bool) -> Result<()> {
+        let f = &self.view.frame;
+        action.validate(f.width, f.height)?;
+        self.view.action = Some(action);
+        self.view.phase = match self.mode {
+            Mode::Probe => Phase::Probe,
+            Mode::Drive if !show_only && f.target.control => Phase::Approval,
+            _ => Phase::Guide,
+        };
+        Ok(())
+    }
+
+    fn locate(&mut self, kind: Pointer, spot: Spot) -> Result<()> {
+        let action = kind.action(&spot);
+        self.view.message = spot.label.clone();
+        self.view.spots = vec![spot];
+        self.propose(action, kind == Pointer::Show)
+    }
+
+    fn finish_text(&mut self, message: String) {
+        self.view.message = message;
+        self.view.phase = if self.mode == Mode::Probe {
+            Phase::Probe
+        } else if self.view.index + 1 < self.steps.len() {
+            Phase::Guide
+        } else {
+            Phase::Done
+        };
+    }
+
+    async fn plan_step(
         &mut self,
         desktop: Arc<dyn Desktop>,
-        api: &Api<'_>,
+        brain: Option<&dyn Brain>,
         stop: &Stop,
-        task: Option<Task>,
     ) -> Result<()> {
         stop.check()?;
-        if let Some(task) = task {
-            ensure!(
-                self.task.is_none(),
-                "Starte einen neuen Auftrag mit einer aktuellen Vorschau."
-            );
-            ensure!(
-                !task.prompt.trim().is_empty() && task.prompt.chars().count() <= 2000,
-                "Gib einen Auftrag mit bis zu 2.000 Zeichen ein."
-            );
-            ensure!(
-                !task.control || self.frame.target.control,
-                "Dieses Fenster unterstützt nur Hinweise."
-            );
-            self.history
-                .push(api::first(&task.prompt, &self.frame.image));
-            self.task = Some(task);
-        } else {
-            ensure!(
-                self.task()?.control && self.frame.target.control,
-                "Der Hinweis-Modus erlaubt keine Eingaben."
-            );
-            let action = self
-                .pending
-                .pop_front()
-                .context("Es steht keine Eingabe aus.")?;
-            action.validate(self.frame.width, self.frame.height)?;
-            ensure!(
-                !action.passive() && self.executed < MAX_INPUTS,
-                "Aktionslimit erreicht."
-            );
-            let (driver, expected, guard) = (desktop.clone(), self.frame.clone(), stop.clone());
-            tokio::task::spawn_blocking(move || {
-                guard.check()?;
-                driver.apply(&expected, &action, &guard)
-            })
-            .await
-            .context("Eingabestatus unklar. Prüfe das Fenster.")??;
-            self.executed += 1;
-            stop.check()?;
-            self.refresh(desktop.clone()).await?;
+        self.view.spots.clear();
+        self.view.action = None;
+        self.revisit = false;
+        let Some(step) = self.steps.get(self.view.index).cloned() else {
+            let message = if self.view.executed == 0 {
+                "Alle Hinweise durchgesehen."
+            } else if self.is_practice() {
+                "Übung abgeschlossen. Alle Änderungen bleiben im Übungsfenster."
+            } else if self.view.changed {
+                "Eingabe ausgeführt. Vergleiche das Ergebnis im aktuellen Fensterbild."
+            } else {
+                "Eingabe gesendet. Das Bild ist unverändert. Prüfe das Ergebnis, bevor du fortfährst."
+            };
+            self.finish_text(message.into());
+            return Ok(());
+        };
+        let (w, h) = (self.view.frame.width, self.view.frame.height);
+        let pin = if self.view.index == 0 { self.pin } else { None };
+        if let Some(action) = step.direct(w, h, pin) {
+            self.view.message = step.title();
+            return self.propose(action, false);
         }
-
-        let mut passive = 0;
-        loop {
-            stop.check()?;
-            while let Some(action) = self.pending.front() {
-                action.validate(self.frame.width, self.frame.height)?;
-                if !action.passive() {
+        if let Step::Point(kind, ref label) = step {
+            if label.is_empty() {
+                return self.locate(
+                    kind,
+                    Spot::pin(
+                        pin.context("Klicke zuerst auf die gewünschte Stelle in der Vorschau.")?,
+                    ),
+                );
+            }
+        }
+        // Nur bei Bedarf OCR und barrierefreie Beschriftungen lesen, nie beim Live-Aktualisieren.
+        let frame = self.view.frame.clone();
+        let mut screen = tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio::task::spawn_blocking(move || desktop.inspect(&frame)),
+        )
+        .await
+        .context("Die Fenstererkennung dauerte zu lange.")?
+        .context("Fenstererkennung unterbrochen.")??;
+        stop.check()?;
+        screen.spots.retain(|s| s.visible(w, h));
+        match step {
+            Step::Point(kind, label) => {
+                let mut hits = screen.matches(&label);
+                if hits.is_empty() {
+                    self.view.phase = if self.mode == Mode::Probe {
+                        Phase::Probe
+                    } else {
+                        Phase::Done
+                    };
+                    self.view.message = format!("„{label}“ ist nicht sichtbar. Markiere die Stelle in einem neuen Auftrag oder öffne zuerst das passende Menü.");
+                } else if hits.len() == 1
+                    && (kind == Pointer::Show || normalize(&hits[0].label) == normalize(&label))
+                {
+                    return self.locate(kind, hits.remove(0));
+                } else {
+                    self.view.phase = Phase::Choose;
+                    self.view.message = format!("Welches Ziel für „{label}“ meinst du?");
+                    self.view.spots = hits;
+                }
+            }
+            Step::Overview => {
+                self.view.spots = screen.numbered().into_iter().take(12).cloned().collect();
+                if self.view.spots.is_empty() {
+                    self.finish_text(
+                        "Keine Beschriftungen erkannt. Markiere eine Stelle im Bild.".into(),
+                    );
+                } else {
+                    self.view.phase = Phase::Choose;
+                    self.view.message = "Wähle eine Nummer, um die Stelle zu zeigen.".to_string();
+                }
+            }
+            Step::Read => {
+                let text = screen.text();
+                self.finish_text(if text.is_empty() {
+                    "Kein Text erkannt. Prüfe die installierten Windows-Sprachpakete.".into()
+                } else {
+                    text
+                });
+            }
+            Step::Ask(goal) => {
+                if !self.assist || brain.is_none() {
+                    let hits = screen.matches(&goal);
+                    if !hits.is_empty() {
+                        self.view.spots = hits;
+                        self.view.phase = Phase::Choose;
+                        self.view.message = "Gefundene Stellen · zum Zeigen auswählen".into();
+                    } else {
+                        self.finish_text("Versuche „Übersicht“, „Zeige …“, „Tippe …“ oder „Scrolle nach unten“. Für freie Fragen brauchst du ein installiertes lokales GGUF-Modell.".into());
+                    }
                     return Ok(());
                 }
-                let wait = matches!(action, Action::Wait {});
-                self.pending.pop_front();
-                passive += 1;
                 ensure!(
-                    passive <= 3,
-                    "Zu viele aufeinanderfolgende Bildschirmabfragen."
+                    self.view.requests < MAX_REQUESTS,
+                    "Die Grenze von acht KI-Schritten wurde erreicht."
                 );
-                if wait {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
+                self.view.requests += 1;
+                let suggestion = tokio::time::timeout(
+                    Duration::from_secs(75),
+                    decision::decide(brain.unwrap(), &goal, &screen, &self.history, (w, h)),
+                )
+                .await
+                .context("Die lokale KI brauchte zu lange. Versuche einen direkten Befehl.")??;
+                if let Some(action) = suggestion.action {
+                    if self.history.last() == Some(&format!("{action:?}")) && !self.view.changed {
+                        self.finish_text(
+                            "Das Bild ist unverändert. Der letzte Schritt wird nicht wiederholt."
+                                .into(),
+                        );
+                        return Ok(());
+                    }
+                    self.view.message = suggestion.message;
+                    self.view.spots = suggestion.spot.into_iter().collect();
+                    self.revisit = suggestion.more;
+                    return self.propose(action, !suggestion.more);
+                }
+                self.finish_text(suggestion.message);
+            }
+            _ => bail!("Unbekannter Schritt."),
+        }
+        Ok(())
+    }
+
+    pub async fn advance(
+        &mut self,
+        brain: Option<&dyn Brain>,
+        stop: &Stop,
+        task: Task,
+    ) -> Result<()> {
+        stop.check()?;
+        let desktop = self.desktop.clone();
+        self.view.changed = false;
+        match task {
+            Task::Plan {
+                prompt,
+                mode,
+                pin,
+                assist,
+            } => {
+                ensure!(
+                    self.view.phase == Phase::Preview,
+                    "Öffne eine neue Vorschau."
+                );
+                let f = &self.view.frame;
+                ensure!(
+                    mode != Mode::Drive || f.target.control,
+                    "Dieses Fenster unterstützt nur Hinweise."
+                );
+                ensure!(
+                    pin.is_none_or(|p| p.x < f.width && p.y < f.height),
+                    "Die Markierung liegt außerhalb des Bildes."
+                );
+                self.pin = pin;
+                self.mode = mode;
+                self.assist = assist && self.view.model.is_some();
+                self.steps = planner::parse(&prompt)?;
+                self.view.plan = self.steps.iter().map(Step::title).collect();
+            }
+            Task::Refresh {} => {
+                ensure!(
+                    self.view.phase == Phase::Preview,
+                    "Aktualisieren nur vor einem Auftrag."
+                );
+                return self.refresh(desktop).await;
+            }
+            Task::Pick { index } => {
+                ensure!(self.view.phase == Phase::Choose, "Keine Auswahl offen.");
+                let spot = self
+                    .view
+                    .spots
+                    .get(index)
+                    .context("Ungültige Auswahl.")?
+                    .clone();
+                let kind = match self.steps[self.view.index] {
+                    Step::Point(kind, _) => kind,
+                    _ => Pointer::Show,
+                };
+                return self.locate(kind, spot);
+            }
+            Task::Point {} => {
+                let (x, y) = self
+                    .view
+                    .action
+                    .as_ref()
+                    .and_then(Action::point)
+                    .context("Kein Ziel zum Zeigen.")?;
+                let (frame, guard) = (self.view.frame.clone(), stop.clone());
+                return tokio::task::spawn_blocking(move || {
+                    desktop.point(&frame, Point { x, y }, &guard)
+                })
+                .await
+                .context("Markierung beendet.")?;
+            }
+            Task::Navigate {} => {
+                let actions = self
+                    .navigation()
+                    .context("Nur reine Navigationsfolgen sind gemeinsam freigebbar.")?;
+                let (driver, expected, guard) =
+                    (desktop.clone(), self.view.frame.clone(), stop.clone());
+                tokio::task::spawn_blocking(move || {
+                    guard.check()?;
+                    driver.navigate(&expected, &actions, &guard)
+                })
+                .await
+                .context("Navigation unterbrochen. Prüfe das Fenster.")??;
+                self.view.executed = self.steps.len();
+                self.view.index = self.steps.len();
+                stop.check()?;
+                self.refresh(desktop.clone()).await?;
+            }
+            Task::Approve {} | Task::Next {} => {
+                let action = self.view.action.clone();
+                if matches!(task, Task::Approve {}) {
+                    ensure!(
+                        self.view.phase == Phase::Approval
+                            && self.mode == Mode::Drive
+                            && self.view.frame.target.control,
+                        "Keine Eingabe freigegeben."
+                    );
+                    ensure!(
+                        self.view.executed < MAX_INPUTS,
+                        "Maximal zwölf Eingaben pro Auftrag."
+                    );
+                    let approved = action.clone().context("Kein offener Schritt.")?;
+                    let (driver, expected, guard) =
+                        (desktop.clone(), self.view.frame.clone(), stop.clone());
+                    tokio::task::spawn_blocking(move || {
+                        guard.check()?;
+                        driver.apply(&expected, &approved, &guard)
+                    })
+                    .await
+                    .context("Eingabestatus unklar. Prüfe das Fenster.")??;
+                    self.view.executed += 1;
+                } else {
+                    ensure!(
+                        self.view.phase == Phase::Guide,
+                        "Kein manueller Schritt offen."
+                    );
+                }
+                if let Some(action) = action {
+                    self.history.push(format!("{action:?}"));
+                }
+                if !self.revisit {
+                    self.view.index += 1;
                 }
                 stop.check()?;
                 self.refresh(desktop.clone()).await?;
             }
-            if let Some(id) = self.call_id.take() {
-                self.history.push(api::observation(&id, &self.frame.image));
-            }
-            ensure!(
-                self.requests < MAX_REQUESTS,
-                "Die Grenze von zehn Modellaufrufen wurde erreicht."
-            );
-            self.requests += 1;
-            stop.check()?;
-            let response = api.request(self.task()?.model, &self.history).await?;
-            let reply = api::parse(response, self.frame.width, self.frame.height)?;
-            self.message = reply.message;
-            let Some((id, actions)) = reply.call else {
-                return Ok(());
-            };
-            ensure!(
-                self.requests < MAX_REQUESTS,
-                "Keine Eingabe ohne verbleibende Ergebnisprüfung. Das Modelllimit wurde erreicht."
-            );
-            ensure!(
-                self.calls.insert(id.clone()),
-                "Doppelte Aktionskennung. Mini hat angehalten."
-            );
-            ensure!(
-                self.executed + actions.iter().filter(|a| !a.passive()).count() <= MAX_INPUTS,
-                "Maximal zwölf Eingaben pro Auftrag."
-            );
-            self.history.extend(reply.output);
-            self.pending = actions.into();
-            self.call_id = Some(id);
         }
-    }
-}
-
-#[derive(Default, Clone)]
-pub struct Controller(Arc<Mutex<Option<Slot>>>);
-struct Slot {
-    id: String,
-    stop: Stop,
-    cancel: watch::Sender<bool>,
-    waiting: Option<(String, Session)>,
-}
-
-impl Controller {
-    pub fn expire(&self, id: String, mut stop: Stop) {
-        let controller = self.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _=stop.cancelled.changed()=>{},
-                _=tokio::time::sleep_until(stop.deadline.into())=>controller.cancel(Some(&id)),
-            }
-        });
-    }
-
-    pub fn begin(&self, id: &str) -> Result<Stop> {
-        ensure!(Uuid::parse_str(id).is_ok(), "Ungültige Sitzung.");
-        let (cancel, cancelled) = watch::channel(false);
-        let stop = Stop {
-            deadline: Instant::now() + SESSION_LIMIT,
-            cancelled,
-        };
-        let mut active = self.0.lock().unwrap();
-        ensure!(
-            active.as_ref().is_none_or(|s| s.id != id),
-            "Die Sitzung ist bereits aktiv."
-        );
-        *active = Some(Slot {
-            id: id.to_owned(),
-            stop: stop.clone(),
-            cancel,
-            waiting: None,
-        });
-        Ok(stop)
-    }
-
-    pub fn cancel(&self, id: Option<&str>) {
-        let mut active = self.0.lock().unwrap();
-        if active
-            .as_ref()
-            .is_some_and(|s| id.is_none_or(|i| i == s.id))
-        {
-            if let Some(slot) = active.take() {
-                slot.cancel.send_replace(true);
-            }
-        }
-    }
-
-    pub fn checkout(&self, id: &str, ticket: &str) -> Result<(Stop, Session)> {
-        let mut active = self.0.lock().unwrap();
-        let slot = active.as_mut().filter(|s| s.id == id).context(EXPIRED)?;
-        slot.stop.check()?;
-        ensure!(
-            slot.waiting.as_ref().is_some_and(|(key, _)| key == ticket),
-            "Diese Freigabe ist nicht mehr gültig."
-        );
-        let (_, session) = slot.waiting.take().context(EXPIRED)?;
-        Ok((slot.stop.clone(), session))
-    }
-
-    pub fn publish(&self, id: &str, stop: &Stop, session: Session) -> Result<View> {
-        let mut active = self.0.lock().unwrap();
-        let slot = active
-            .as_mut()
-            .filter(|s| s.id == id)
-            .ok_or_else(|| anyhow!(CANCELLED))?;
-        stop.check()?;
-        let mut view = session.view();
-        if matches!(view.phase, "preview" | "approval") {
-            let ticket = Uuid::new_v4().to_string();
-            slot.waiting = Some((ticket.clone(), session));
-            view.ticket = Some(ticket);
-        } else {
-            *active = None;
-        }
-        Ok(view)
+        self.plan_step(desktop, brain, stop).await
     }
 }

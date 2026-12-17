@@ -120,7 +120,7 @@ const APP_COMMANDS: [AppCommand, string[]][] = [
   ["stop", ["stopp", "stop", "halt", "sei still", "ruhe", "hör auf", "aufhören", "abbrechen", "psst", "pst", "schweig", "sei ruhig"]],
   ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
   ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
-  ["mini", ["james mini", "öffne james mini", "mini öffnen", "öffne mini", "skydive", "skydive mini", "öffne skydive", "öffne skydive mini", "sky dive mini"]],
+  ["mini", ["james mini", "öffne james mini", "mini öffnen", "öffne mini", "skydive", "skydive mini", "öffne skydive", "öffne skydive mini", "sky dive mini", "freefall", "free fall", "öffne freefall", "öffne free fall"]],
   ["qr", ["qr code", "qrcode", "qr code erstellen", "erstelle einen qr code", "öffne den qr code"]],
   ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
   ["models", ["modelle", "modelle öffnen", "öffne modelle", "öffne die modelle", "zeig modelle", "zeig die modelle", "modell laden", "modelle laden"]],

@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "1.1.4"
+version = "1.1.5"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
 
@@ -68,6 +68,7 @@ windows = { version = "0.58", features = [
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Accessibility",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",

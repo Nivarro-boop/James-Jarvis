@@ -124,3 +124,17 @@ export async function localVoiceRemove(voice: LocalVoice): Promise<void> {
   tts.stop();
   await removeVoiceFiles(voice);
 }
+
+/** Je Mini-Fenster ein eigener, abbrechbarer Offline-Erkenner. */
+export function miniDictation() {
+  const worker = new VoiceWorker();
+  let stopped = false;
+  return {
+    async recognize(blob: Blob) {
+      const audio = await decode(blob);
+      if (stopped) throw new Error("Diktat abgebrochen.");
+      return worker.call<string>("mini.recognize", [audio]);
+    },
+    close() { stopped = true; worker.stop(); },
+  };
+}

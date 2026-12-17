@@ -1,14 +1,49 @@
 use crate::{
-    mini::{Api, Controller, Session, Target, Task, View},
+    agent::providers::{local::LocalProvider, Chunk, Msg, Provider, Turn},
+    mini::{Brain, Controller, Desktop, Practice, Session, Target, Task, View, PRACTICE, SYSTEM},
     tools::system::mini_desktop::{windows, Windows},
     AppState, BusyReset,
 };
 use std::sync::{atomic::Ordering, Arc};
 use tauri::State;
 
+// Nur das lokal konfigurierte, schon installierte Modell ist zulässig.
+// Kein Provider-Routing, keine Schlüssel, keine Server (auch kein localhost).
+fn local_file(state: &AppState) -> Option<String> {
+    let file = state.settings.lock().unwrap().model_for("local");
+    crate::engine::model_path(&file)
+        .filter(|p| p.is_file())
+        .map(|_| file)
+}
+
+#[async_trait::async_trait]
+impl Brain for LocalProvider {
+    async fn generate(&self, input: String) -> anyhow::Result<String> {
+        let messages = [Msg::user(input)];
+        let turn = Turn {
+            system: SYSTEM,
+            messages: &messages,
+            tools: &[],
+        };
+        let mut text = String::new();
+        let mut unexpected = false;
+        self.run(turn, &mut |chunk| match chunk {
+            Chunk::Text(s) => text.push_str(&s),
+            Chunk::Done => {}
+            _ => unexpected = true,
+        })
+        .await?;
+        anyhow::ensure!(
+            !unexpected,
+            "Die lokale KI lieferte keinen gültigen Hinweis."
+        );
+        Ok(text)
+    }
+}
+
 fn allowed(state: &AppState) -> Result<(), String> {
     let settings = state.settings.lock().unwrap();
-    if !settings.setup_done || !settings.tool_permissions.pc {
+    if !settings.tool_permissions.pc {
         return Err("Aktiviere das Recht „PC“ in den Datenschutzeinstellungen.".into());
     }
     Ok(())
@@ -19,7 +54,6 @@ fn reserve(state: &AppState) -> Result<BusyReset, String> {
         return Err("Beende zuerst den anderen laufenden Auftrag.".into());
     }
     let guard = BusyReset(state.busy.clone());
-    allowed(state)?;
     Ok(guard)
 }
 
@@ -36,11 +70,17 @@ pub async fn mini_preview(
     window_id: String,
 ) -> Result<View, String> {
     let _guard = reserve(&state)?;
+    let desktop: Arc<dyn Desktop> = if window_id == PRACTICE {
+        Arc::new(Practice::default())
+    } else {
+        allowed(&state)?;
+        Arc::new(Windows)
+    };
     let controller = state.mini.clone();
     let stop = controller.begin(&session_id).map_err(|e| e.to_string())?;
     controller.expire(session_id.clone(), stop.clone());
     let result = stop
-        .until(Session::preview(Arc::new(Windows), window_id))
+        .until(Session::preview(desktop, window_id, local_file(&state)))
         .await;
     finish(&controller, &session_id, &stop, result)
 }
@@ -65,25 +105,22 @@ pub async fn mini_step(
     state: State<'_, AppState>,
     session_id: String,
     ticket: String,
-    task: Option<Task>,
+    task: Task,
 ) -> Result<View, String> {
     let _guard = reserve(&state)?;
-    let key = state
-        .secrets
-        .get("openai_api_key")
-        .ok_or("Hinterlege einen OpenAI-API-Schlüssel in den Einstellungen.")?;
-    let api = Api {
-        client: &state.http,
-        key: &key,
-        #[cfg(test)]
-        fixture: None,
-    };
+    let local = local_file(&state).map(|file| LocalProvider { file });
     let (stop, mut session) = state
         .mini
         .checkout(&session_id, &ticket)
         .map_err(|e| e.to_string())?;
+    if !session.is_practice() {
+        if let Err(message) = allowed(&state) {
+            state.mini.cancel(Some(&session_id));
+            return Err(message);
+        }
+    }
     let result = stop
-        .until(session.advance(Arc::new(Windows), &api, &stop, task))
+        .until(session.advance(local.as_ref().map(|model| model as &dyn Brain), &stop, task))
         .await;
     finish(&state.mini, &session_id, &stop, result.map(|_| session))
 }

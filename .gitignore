@@ -19,3 +19,6 @@ src-tauri/gen/schemas/
 .claude/launch.json
 desktop.ini
 builds/
+
+# Prüfbare Sprachgewichte für die Offline-Installation
+public/mini-voice/

@@ -1,151 +1,233 @@
-import { useEffect, useRef, useState } from "react";
-import { ScanEye, RefreshCw, X, Mic } from "lucide-react";
-import { getBackend } from "./backend";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  ArrowRight, Check, ChevronRight, CircleStop, Crosshair, Eye, Layers, ListOrdered,
+  LoaderCircle, LockKeyhole, Mic, Monitor, MousePointer2, RefreshCw, RotateCcw,
+  ScanText, Square, Volume2, X, Zap,
+} from "lucide-react";
 import { stopReading, useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
-import { actionLabel, marker, type MiniWindow, type MiniView, type MiniModel } from "./miniLogic";
-import { transcribeLocally } from "./voiceHost";
+import { actionLabel, marker, pinFromClick, type MiniMode, type MiniView } from "./miniLogic";
+import { useMiniSession } from "./useMiniSession";
+import { useMiniVoice } from "./useMiniVoice";
 import "./mini.css";
 
-export default function Mini({initial,onClose,onSettings}:{initial:string;onClose:()=>void;onSettings:(page:"general"|"privacy")=>void}) {
-  const dialog=useWorkspaceDialog();
-  const pc=useStore(s=>s.settings.tool_permissions?.pc!==false);
-  const key=useStore(s=>!!s.secrets.openai);
-  const mic=useStore(s=>!!s.settings.mic_enabled);
-  const [windows,list]=useState<MiniWindow[]>([]);
-  const [view,show]=useState<MiniView|null>(null);
-  const [prompt,edit]=useState(initial);
-  const [control,enable]=useState(false);
-  const [model,choose]=useState<MiniModel>("gpt-5.4-mini");
-  const [busy,status]=useState("");
-  const [error,warn]=useState("");
-  const session=useRef("");
-  const recorder=useRef<MediaRecorder|null>(null);
-  const generation=useRef(0);
-  const lock=useRef(false);
-  function release(){
-    generation.current++;
-    const id=session.current;
-    session.current="";
-    if(id) void getBackend().then(b=>b.miniCancel(id)).catch(()=>{});
-    const rec=recorder.current;
-    if(rec){rec.onstop=null;rec.stream.getTracks().forEach(t=>t.stop());recorder.current=null;}
-    lock.current=false;
-  }
-  function stop(){
-    release();show(null);status("");warn("");enable(false);
-  }
-  async function load(){
-    stop();
-    if(!pc)return;
-    const token=generation.current;
-    try{
-      const items=await (await getBackend()).miniWindows();
-      if(token===generation.current) list(items);
-    }catch(e){if(token===generation.current)warn(String(e));}
-  }
-  useEffect(()=>{
+const modes = [
+  { id: "guide", label: "Zeigen", icon: Eye, hint: "Mini markiert die Stelle. Du führst den Schritt selbst aus.", run: "Hinweis zeigen" },
+  { id: "probe", label: "Probelauf", icon: Layers, hint: "Sieh den Ablauf und das erste Ziel, ohne etwas zu ändern.", run: "Ablauf prüfen" },
+  { id: "drive", label: "Bedienen", icon: MousePointer2, hint: "Prüfe jede Eingabe, bevor Mini sie im Fenster ausführt.", run: "Eingabe vorbereiten" },
+] as const;
+const phases = { preview: "Auftrag", choose: "Ziel auswählen", guide: "Dein Hinweis", probe: "Probelauf", approval: "Eingabe prüfen", done: "Ergebnis" };
+
+function Logo() {
+  return <svg className="mini-logo" viewBox="0 0 42 42" aria-hidden="true">
+    <path d="M3 16 39 4 25 39 18 23Z" fill="#6ef3cf"/>
+    <path d="M18 23 39 4 14 20 3 16Z" fill="#dcfff6"/>
+    <path d="M14 20 39 4 18 23 13 32Z" fill="#209e8d"/>
+    <path d="M13 32 18 23 20.5 28Z" fill="#c2f9ed"/>
+  </svg>;
+}
+
+function ActionCard({ view }: { view: MiniView }) {
+  const { action, message, phase } = view;
+  if (!action) return <p className="mini-text" dir="auto">{message}</p>;
+  const label = action.type === "move" && phase !== "approval" ? "Markierte Stelle" : actionLabel(action);
+  return <div className="mini-suggestion">
+    <strong>{label}</strong>
+    {"x" in action && <code>{action.x} × {action.y} px</code>}
+    {action.type === "type" ? <pre dir="auto">{action.text}</pre>
+      : action.type === "keypress" ? <kbd>{action.key.toUpperCase()}</kbd>
+      : message !== label && <p dir="auto">{message}</p>}
+  </div>;
+}
+
+export default function Mini({ initial, onClose, onSettings }: {
+  initial: string;
+  onClose: () => void;
+  onSettings: (page: "voice" | "privacy") => void;
+}) {
+  const dialog = useWorkspaceDialog();
+  const pc = useStore(s => s.settings.tool_permissions?.pc !== false);
+  const mic = useStore(s => !s.settings.setup_done || !!s.settings.mic_enabled);
+  const [prompt, edit] = useState(initial);
+  const [mode, setMode] = useState<MiniMode>("guide");
+  const [assist, setAssist] = useState(true);
+  const [hot, setHot] = useState<number | null>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const talkKey = useRef(false);
+  const session = useMiniSession(pc);
+  const { windows, view, pin, target, busy, error, live, send, setLive, setPin, open, stop } = session;
+  const voice = useMiniVoice(text => edit(value => [value.trim(), text].filter(Boolean).join("\n")));
+  const practice = target === "practice";
+  const preview = view?.phase === "preview";
+  const frozen = !!busy || !!voice.stage;
+  const point = view && marker(view, pin);
+  const active = modes.find(m => m.id === mode)!;
+  const message = voice.stage === "starting" ? "Mikrofon wird geöffnet …" : voice.stage === "recording" ? "Ich höre zu …" :
+    voice.stage === "decoding" ? "Erkenne Sprache lokal …" : busy;
+  const canStart = preview && !frozen && !!prompt.trim() && (mode !== "drive" || view.frame.target.control);
+
+  useEffect(() => {
     stopReading();
-    void load();
-    const hidden=()=>{if(document.hidden){release();onClose();}};
-    document.addEventListener("visibilitychange",hidden);
-    return ()=>{document.removeEventListener("visibilitychange",hidden);release();};
-  },[pc,onClose]);
-  async function run(windowId?:string){
-    if(lock.current)return;
-    if(windowId){stop();session.current=crypto.randomUUID();}
-    const id=session.current;
-    if(!id||(!windowId&&!view?.ticket))return;
-    lock.current=true;
-    const token=generation.current;
-    status(windowId?"Lokale Vorschau …":view?.phase==="approval"?"Schritt wird geprüft …":"OpenAI prüft das Fenster …");
-    warn("");
-    try{
-      const b=await getBackend();
-      if(token!==generation.current)return;
-      const next=windowId?await b.miniPreview(id,windowId):await b.miniStep(id,view!.ticket!,
-        view!.phase==="preview"?{prompt:prompt.trim(),model,control}:null);
-      if(token===generation.current)show(next);
-    }catch(e){
-      if(token===generation.current){stop();warn(String(e)+(view?.phase==="approval"?" Prüfe vor einem neuen Versuch den Stand im Fenster.":""));}
-    }finally{if(token===generation.current){lock.current=false;status("");}}
+    const hidden = () => { if (document.hidden) onClose(); };
+    document.addEventListener("visibilitychange", hidden);
+    return () => document.removeEventListener("visibilitychange", hidden);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (preview && document.activeElement === document.body) picker.current?.focus();
+  }, [preview]);
+
+  function select(id: string) {
+    voice.cancel();
+    setHot(null);
+    if (id !== target) setMode("guide");
+    void open(id);
   }
-  async function dictate(){
-    if(recorder.current){recorder.current.stop();status("Erkenne Sprache lokal …");return;}
-    if(lock.current)return;
-    lock.current=true;
-    const token=generation.current;
-    status("Mikrofon wird geöffnet …");warn("");
-    let stream:MediaStream|undefined;
-    const fail=(e:unknown)=>{
-      stream?.getTracks().forEach(t=>t.stop());
-      if(token===generation.current){status("");warn(String(e));lock.current=false;recorder.current=null;}
-    };
-    try{
-      stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(token!==generation.current){stream.getTracks().forEach(t=>t.stop());return;}
-      const rec=new MediaRecorder(stream);
-      recorder.current=rec;
-      const data:Blob[]=[];
-      rec.ondataavailable=e=>data.push(e.data);
-      rec.onerror=()=>fail("Aufnahme fehlgeschlagen.");
-      rec.onstop=async()=>{
-        rec.stream.getTracks().forEach(t=>t.stop());
-        if(token!==generation.current)return;
-        recorder.current=null;
-        status("Erkenne Sprache lokal …");
-        try{
-          const text=await transcribeLocally(new Blob(data,{type:rec.mimeType}));
-          if(!text.trim())throw new Error("Keine Sprache erkannt.");
-          if(token===generation.current){edit(p=>(p+" "+text).trim());status("");lock.current=false;}
-        }catch(e){fail(e);}
-      };
-      rec.start();status("Aufnahme läuft");
-      window.setTimeout(()=>{if(rec.state==="recording")rec.stop();},45000);
-    }catch(e){fail(e);}
+  function example(text: string) {
+    edit(text);
+    field.current?.focus();
   }
-  const action=view?.action;
-  const point=view&&marker(view);
-  const preview=!view||view.phase==="preview";
-  return <dialog className="jmini" ref={dialog} aria-labelledby="mini-heading" onCancel={e=>{e.preventDefault();release();onClose();}}>
-    <header><ScanEye/><h2 id="mini-heading">James Mini</h2><small>OpenAI Computer Use</small>
-      <button className="icon-btn" aria-label="Schließen" onClick={()=>{release();onClose();}}><X/></button></header>
-    {!pc?<section>Aktiviere das Recht „PC“ für die Fensterwahl. <button onClick={()=>onSettings("privacy")}>Datenschutz öffnen</button></section>:
+  function start() {
+    if (!canStart) return;
+    voice.cancel();
+    setHot(null);
+    void send({ kind: "plan", prompt, mode, pin, assist: assist && !!view.model });
+  }
+  function listen() {
+    if (!mic) return onSettings("voice");
+    if (voice.stage) return voice.finish();
+    if (!preview || busy) return;
+    setLive(false);
+    void voice.start();
+  }
+
+  return <dialog ref={dialog} className="jmini" aria-labelledby="mini-title" onCancel={e => { e.preventDefault(); onClose(); }}
+    onKeyDown={e => {
+      if (e.nativeEvent.isComposing || e.repeat) return;
+      if (e.key.toLowerCase() === "l" && e.ctrlKey) { e.preventDefault(); picker.current?.focus(); }
+      if (e.key === "." && e.ctrlKey && point && !preview && !practice && !frozen) {
+        e.preventDefault();
+        voice.quiet();
+        void send({ kind: "point" });
+      }
+      if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); start(); }
+      if (e.key === "F8" && preview && mic && !frozen) { e.preventDefault(); talkKey.current = true; listen(); }
+    }}
+    onKeyUp={e => { if (e.key === "F8" && talkKey.current) { talkKey.current = false; voice.finish(); } }}>
+    <header>
+      <Logo/><h2 id="mini-title">James <span>Mini</span></h2>
+      <span className="mini-local"><i/> Offline</span>
+      <span className="mini-private"><LockKeyhole/> Bleibt auf diesem PC</span>
+      <button className="mini-icon" aria-label="Mini schließen" title="Schließen (Esc)" onClick={onClose}><X/></button>
+    </header>
     <div className="mini-grid">
-      <section>
-        <div className="mini-row"><select aria-label="Fenster wählen" disabled={!!busy} value={view?.frame.target.id??""} onChange={e=>e.target.value?void run(e.target.value):stop()}>
-          <option value="">Fenster wählen …</option>
-          {windows.map(w=><option key={w.id} value={w.id}>{w.program} · {w.title}</option>)}
-        </select><button title="Fensterliste aktualisieren" disabled={!!busy} onClick={()=>void load()}><RefreshCw/></button></div>
-        <div className="mini-stage">{view?<div style={{position:"relative",width:"fit-content"}}>
-          <img alt="Aufnahme des ausgewählten Fensters" src={view.frame.image}/>
-          {point&&<i style={point}/>}
-        </div>:<p>{windows.length?"Wähle ein Fenster für die lokale Vorschau.":"Öffne ein Programm und aktualisiere die Liste."}</p>}</div>
-        <small>{view&&!preview?`${view.requests} von 10 Modellaufrufen · ${view.executed} Eingaben`:"Die Vorschau bleibt bis zum Start auf diesem PC."}</small>
+      <section className="mini-visual" aria-label="Fenstervorschau">
+        <div className="mini-row mini-picker">
+          <div className="mini-select"><Monitor/>
+            <select ref={picker} title="Fenster auswählen (Strg+L)" aria-label="Fenster auswählen" value={target} onChange={e => select(e.target.value)} disabled={frozen}>
+              <option value="practice">Atlas · Übungsfenster</option>
+              {windows.map(w => <option key={w.id} value={w.id}>{w.title} · {w.program}</option>)}
+              {target && !practice && !windows.some(w => w.id === target) && <option value={target}>Fenster nicht mehr in der Liste</option>}
+            </select>
+          </div>
+          <button className="mini-icon" aria-label="Fensterliste aktualisieren" disabled={frozen} title="Fensterliste und Vorschau aktualisieren"
+            onClick={() => { void session.list(); if (preview && !practice) void send({ kind: "refresh" }); }}><RefreshCw/></button>
+          {!practice && preview && <button className="mini-live" disabled={frozen || !!pin} aria-pressed={live}
+            title="Vorschau regelmäßig aktualisieren" onClick={() => setLive(!live)}><i/>Live</button>}
+        </div>
+        <div className="mini-stage">
+          {view ? <div className="mini-picture" style={{ "--ratio": view.frame.width / view.frame.height } as CSSProperties}>
+            <img src={view.frame.image} draggable={false} alt={practice ? "Atlas mit Suche und Merken" : "Lokales Bild des ausgewählten Fensters"}
+              data-markable={preview && !frozen} onClick={e => {
+                if (!preview || frozen) return;
+                setLive(false);
+                setPin(pinFromClick(view.frame, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY));
+              }}/>
+            {point && <i className="mini-dot" style={point}/>}
+            {view.phase === "choose" && view.spots.map((s, i) => <button key={i} style={marker(view, s) ?? {}}
+              className={'mini-spot' + (i === hot ? ' hot' : '')} onMouseEnter={() => setHot(i)} onMouseLeave={() => setHot(null)}
+              disabled={frozen} aria-label={`Ziel ${i+1} · ${s.label}`} onClick={() => void send({ kind: "pick", index: i })}>{i+1}</button>)}
+          </div> : <div className="mini-empty">{busy ? <LoaderCircle className="mini-spin"/> : <Monitor/>}
+            {busy || "Wähle ein Fenster oder lade die Vorschau neu."}</div>}
+        </div>
+        <div className="mini-row mini-caption">
+          {pin ? <><Crosshair/><span>Markierung {pin.x} × {pin.y}</span>
+            <button disabled={frozen} onClick={() => setPin(null)}>Entfernen</button></>
+            : <><span>{practice ? "Übung · Änderungen sind nur hier sichtbar" : preview ? "Klick ins Bild setzt eine Markierung" : view?.frame.target.title}</span>
+              {view && <code>{view.frame.width} × {view.frame.height}</code>}</>}
+        </div>
+        {!pc && <button onClick={() => onSettings("privacy")}>PC-Zugriff für echte Fenster einrichten</button>}
       </section>
-      <section>
-        {preview?<><div className="mini-row"><strong>Dein Auftrag</strong>{mic&&<button disabled={!!busy&&busy!=="Aufnahme läuft"} onClick={()=>void dictate()}><Mic/>{busy==="Aufnahme läuft"?"Aufnahme beenden":"Lokal diktieren"}</button>}</div>
-          <textarea aria-label="Dein Auftrag" disabled={!!busy} rows={3} value={prompt} maxLength={2000} onChange={e=>edit(e.target.value)} placeholder="Zeig mir, wo ich die Schriftgröße ändere."/>
-          <select aria-label="OpenAI-Modell" value={model} disabled={!!busy} onChange={e=>choose(e.target.value as MiniModel)}>
-            <option value="gpt-5.4-mini">GPT-5.4 mini</option><option value="gpt-6.1-terra">GPT-6.1 Terra</option>
-          </select>
-          <label><input type="checkbox" checked={control} disabled={!view?.frame.target.control||!!busy} onChange={e=>enable(e.target.checked)}/> Bedienen mit Einzelfreigabe</label>
-          <small>{control?"Prüfe jede Eingabe vor dem Freigeben.":"Nur zeigen. James gibt nichts ein."} {view&&!view.frame.target.control&&"Diese App erlaubt nur Hinweise."}</small>
-          <small>Beim Start gehen Auftrag und Fensterbilder an OpenAI. Keine vertraulichen Daten zeigen. Kostenpflichtige API · bis 5 Minuten.</small>
-          {key?<button className="primary" disabled={!view||!prompt.trim()||prompt.length>2000||!!busy} onClick={()=>void run()}>Mit OpenAI starten</button>:
-          <button onClick={()=>onSettings("general")}>OpenAI API-Schlüssel einrichten</button>}
-        </>:<>
-          <strong>{view.phase==="done"?"Antwort":view.phase==="guide"?"Hinweis · keine Eingabe":"Nächste Eingabe prüfen"}</strong>
-          {view.message&&<p>{view.message}</p>}
-          {action&&<div className="mini-proposal">{actionLabel(action)}
-            {action.type==="type"?<pre>{JSON.stringify(action.text)}</pre>:action.type==="keypress"?<pre>{action.keys.join(" ")}</pre>:<p>Position {action.x}, {action.y}</p>}</div>}
-          {!busy&&<button onClick={()=>void run(view.frame.target.id)}>{view.phase==="approval"?"Ablehnen und ändern":"Neue Vorschau"}</button>}
-          {view.phase==="approval"&&!busy&&<button key={view.ticket} className="primary" onClick={()=>void run()}>Einmal erlauben und Folgebild teilen</button>}
+      <section className="mini-panel" aria-label="Mini steuern">
+        {view && preview && <>
+          <div className="mini-modes" role="group" aria-label="Modus">
+            {modes.map(({ id, label, icon: Icon }) => <button key={id} disabled={frozen || (id === "drive" && !view.frame.target.control)}
+              aria-pressed={mode === id} onClick={() => setMode(id)}><Icon/>{label}</button>)}
+          </div>
+          <p className="mini-hint">{active.hint}{!view.frame.target.control && " Für dieses Fenster ist Bedienen gesperrt."}</p>
+          <div className="mini-row"><label htmlFor="mini-goal">Was soll ich tun?</label>
+            <button className="mini-dictate" aria-pressed={voice.stage === "recording"} onClick={listen}
+              disabled={!!busy || voice.stage === "decoding"} title={mic ? "Offline diktieren · F8 halten" : "Mikrofon in den Einstellungen aktivieren"}>
+              {voice.stage === "recording" ? <><Square/>Fertig</> : <><Mic/>{mic ? "Diktieren" : "Mikrofon aktivieren"}{mic && <kbd>F8</kbd>}</>}
+            </button>
+          </div>
+          <textarea id="mini-goal" ref={field} value={prompt} maxLength={2000}
+            spellCheck={false} autoComplete="off" disabled={frozen} onChange={e => edit(e.target.value)}
+            placeholder={pin ? "Klicke hier" : practice ? "Klicke auf Suche, dann tippe Alpen" : "Zeige mir die Suche"}/>
+          <div className="mini-chips">
+            {pin && <button disabled={frozen} onClick={() => example(mode === "drive" ? "Klicke hier" : "Zeige hier")}><Crosshair/>Hier</button>}
+            <button disabled={frozen} onClick={() => example("Übersicht")}><ListOrdered/>Übersicht</button>
+            <button disabled={frozen} onClick={() => example("Lies den Text")}><ScanText/>Text lesen</button>
+            <button disabled={frozen} onClick={() => example(practice ? "Klicke auf Suche, dann tippe Alpen" : "Scrolle nach unten")}><Zap/>{practice ? "Suchfolge" : "Scrollen"}</button>
+          </div>
+          <div className="mini-note">{view.model ? <label title={view.model}>
+            <input type="checkbox" checked={assist} disabled={frozen} onChange={e => setAssist(e.target.checked)}/>Lokale KI für freie Fragen</label> :
+            "Bis zu 12 Schritte. Trenne sie mit „dann“ oder einer neuen Zeile."}</div>
         </>}
-        {busy&&<p role="status">{busy}</p>}
-        {(busy||view?.phase==="approval")&&<button onClick={stop}>Stoppen</button>}
-        {error&&<p role="alert">{error}</p>}
+        {view && !preview && <>
+          <div className="mini-row mini-progress"><h3>{phases[view.phase]}</h3>
+            <code>{Math.min(view.index + 1, view.plan.length)} / {view.plan.length}</code>
+          </div>
+          {view.plan.length > 1 && <ol className="mini-plan">{view.plan.map((name, i) =>
+            <li key={i} aria-current={i === view.index ? "step" : undefined}><span>{i+1}</span>{name}</li>)}</ol>}
+          <ActionCard view={view}/>
+          {view.phase === "choose" && <div className="mini-choices">{view.spots.map((s,i) =>
+            <button key={i} disabled={frozen} className={i === hot ? "hot" : ""} onClick={() => void send({ kind: "pick", index: i })}
+              onFocus={() => setHot(i)} onBlur={() => setHot(null)} onMouseEnter={() => setHot(i)} onMouseLeave={() => setHot(null)}>
+              <b>{i+1}</b><span>{s.label}</span><ChevronRight/></button>)}</div>}
+          {view.phase === "probe" && <p className="mini-note">Nur Vorschau. Weitere Ziele werden erst beim jeweiligen Schritt gesucht.</p>}
+          {view.phase === "guide" && <p className="mini-note">{practice ? "Für Änderungen in der Übung wähle „Bedienen“." : "Führe den Schritt selbst aus. Mini wartet hier."}</p>}
+          {view.phase === "approval" && <p className="mini-note">{view.navigation ? "Du kannst diese Navigation gemeinsam freigeben. Esc oder eigene Eingaben stoppen die Folge." : practice ? "Nur im Übungsfenster." : "Nur dieser Schritt wird freigegeben. Lass Maus und Tastatur kurz los."}</p>}
+          {view.executed > 0 && <p className="mini-note">{view.executed} {view.executed === 1 ? "Eingabe" : "Eingaben"} · {practice ? "Übung" : view.frame.target.program}</p>}
+          <div className="mini-tools">
+            {view.navigation && <button disabled={frozen} onClick={e => {
+              if (e.detail > 1) return;
+              voice.quiet();
+              void send({ kind: "navigate" });
+            }}><Zap/>Alle {view.plan.length} Navigationsschritte ausführen</button>}
+            {point && !practice && <button title="Im Fenster zeigen (Strg+.)" disabled={frozen} onClick={() => { voice.quiet(); void send({ kind: "point" }); }}><Crosshair/>Im Fenster zeigen</button>}
+            {view.message && <button disabled={frozen} onClick={() => voice.read(view.message)}><Volume2/>{voice.reading ? "Anhalten" : "Vorlesen"}</button>}
+          </div>
+        </>}
+        {(error || voice.error) && <p role="alert">{error || voice.error}</p>}
+        <div className="mini-bottom">
+          {message && <div role="status">{voice.stage === "recording" ? <i/> : <LoaderCircle className="mini-spin"/>}{message}</div>}
+          {frozen ? <button onClick={() => { if (voice.stage) voice.cancel(); else stop(); }}><CircleStop/>Abbrechen</button>
+            : preview ? <button className="mini-go" title="Starten (Strg+Enter)" disabled={!canStart} onClick={start}>{active.run}<ArrowRight/></button>
+            : !view ? <button className="mini-go" onClick={() => select(target)}><RefreshCw/>Vorschau laden</button>
+            : <div className="mini-actions">
+                <button onClick={() => { if (view.phase === "done") edit(""); select(target); }}><RotateCcw/>
+                  {view.phase === "approval" ? "Ablehnen" : view.phase === "done" ? "Neuer Auftrag" : "Ändern"}</button>
+                {view.phase === "guide" && <button className="mini-go" onClick={() => { voice.quiet(); void send({ kind: "next" }); }}>Weiter<ArrowRight/></button>}
+                {view.phase === "approval" && <button className="mini-go" onClick={e => {
+                  if (e.detail > 1) return;
+                  voice.quiet();
+                  void send({ kind: "approve" });
+                }}><Check/>Einmal ausführen</button>}
+              </div>}
+        </div>
       </section>
-    </div>}
+    </div>
   </dialog>;
 }

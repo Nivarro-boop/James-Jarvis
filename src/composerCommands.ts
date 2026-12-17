@@ -12,7 +12,7 @@ const COMMANDS: readonly ComposerCommand[] = [
   { name: "new", description: "Neues Gespräch beginnen", action: "new_chat" },
   { name: "stop", description: "Antwort oder Sprachausgabe stoppen", action: "stop" },
   { name: "ausdauer", description: "Längeren Auftrag mit Zeit- und Tokenbudget bearbeiten", action: "endurance" },
-  { name: "mini", description: "James Mini · Ein Fenster mit OpenAI ansehen oder bedienen", action: "mini", desktopOnly: true },
+  { name: "mini", description: "James Mini · Fenster offline erkunden und bedienen", action: "mini", desktopOnly: true },
   { name: "qr", description: "Link als QR-Code aufs Handy holen", action: "qr" },
   { name: "jobs", description: "Aufträge und Freigaben öffnen", action: "jobs", desktopOnly: true },
   { name: "history", description: "Gespeicherte Gespräche öffnen", action: "history" },
@@ -40,7 +40,7 @@ export function qrArgument(text: string): string | null {
 }
 
 const aliases = new Map([
-  ["skydive", "mini"], ["hilfe", "help"], ["neu", "new"], ["stopp", "stop"], ["verlauf", "history"],
+  ["skydive", "mini"], ["freefall", "mini"], ["hilfe", "help"], ["neu", "new"], ["stopp", "stop"], ["verlauf", "history"],
   ["aufträge", "jobs"], ["verbrauch", "status"], ["modell", "model"], ["modelle", "models"],
   ["gedächtnis", "memory"], ["lernen", "learn"], ["konto", "account"], ["vorlesen", "repeat"],
 ]);

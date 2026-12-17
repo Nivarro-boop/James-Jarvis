@@ -1446,9 +1446,6 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
             return Err(problem.into());
         }
     }
-    if key == "openai_api_key" {
-        state.mini.cancel(None);
-    }
     state
         .secrets
         .set(&key, value.trim())

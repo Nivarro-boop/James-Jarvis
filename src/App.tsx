@@ -723,6 +723,11 @@ export function App() {
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready) { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setOverlay("general"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setOverlay("history"); }
+      else if (isDesktop && !live && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "m" &&
+        store.ready && !store.submitting && store.state !== "thinking" && !store.confirms.length && store.captureMode !== "once" && store.voice === "idle") {
+        e.preventDefault();
+        setOverlay({ mini: "" });
+      }
       else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); window.dispatchEvent(new Event("james:type")); }
       else if (e.key === " " && !e.ctrlKey && !e.altKey && !e.metaKey && e.target instanceof Element &&
         !e.target.closest('button, input, textarea, select, a, summary, [role=button], [contenteditable=true], [tabindex="0"]')) {
@@ -841,8 +846,8 @@ export function App() {
       {ready && overlay === "memory" && <Suspense fallback={<p role="status">Gedächtnis wird geladen …</p>}><Memory onClose={() => setOverlay(null)} onPrivacy={() => setOverlay("privacy")} /></Suspense>}
       <ErrorToast onSettings={() => setOverlay("general")} />
       <ReminderAlerts />
-      {ready && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
-        <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)} onModels={() => setOverlay("models")}
+      {ready && !miniOpen && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
+        <Settings onMini={() => setOverlay({ mini: "" })} initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)} onModels={() => setOverlay("models")}
           onSaved={next => { updateSettings(next); setOverlay(null); }} />
       </Suspense>}
       {ready && overlay === "history" && <History onClose={() => setOverlay(null)} />}

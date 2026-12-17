@@ -145,7 +145,7 @@ interface Backend {
   clearHistory(): Promise<void>;
   miniWindows(): Promise<MiniWindow[]>;
   miniPreview(sessionId: string, windowId: string): Promise<MiniView>;
-  miniStep(sessionId: string, ticket: string, task: MiniTask | null): Promise<MiniView>;
+  miniStep(sessionId: string, ticket: string, task: MiniTask): Promise<MiniView>;
   miniCancel(sessionId: string): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;

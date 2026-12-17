@@ -1,7 +1,9 @@
 //! Mini nimmt ausschließlich die Clientfläche des gewählten HWND auf.
 //! Keine Aufnahme des Monitorrechtecks, auch nicht als Ausweichlösung.
+mod beacon;
+mod observe;
 use super::{encode_jpeg, fit_size, win, Capture};
-use crate::mini::{Action, Desktop, Frame, Stop, Target};
+use crate::mini::{Action, Desktop, Frame, Point, Screen, Stop, Target};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::mem::size_of;
@@ -272,15 +274,15 @@ fn inputs(action: &Action) -> Result<Vec<INPUT>> {
         Action::DoubleClick { .. } => [click, click].concat(),
         Action::Move { .. } => vec![],
         Action::Scroll { scroll_y, .. } => {
-            let ticks = ((*scroll_y).unsigned_abs().div_ceil(120) as i32) * (-scroll_y.signum());
+            let ticks = -*scroll_y;
             vec![mouse(MOUSEEVENTF_WHEEL, ticks * 120)]
         }
         Action::Type { text } => text
             .encode_utf16()
             .flat_map(|u| key(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE))
             .collect(),
-        Action::Keypress { keys } => {
-            let vk = match keys[0].to_ascii_lowercase().as_str() {
+        Action::Keypress { key: name } => {
+            let vk = match name.as_str() {
                 "up" | "arrowup" => VK_UP,
                 "down" | "arrowdown" => VK_DOWN,
                 "left" | "arrowleft" => VK_LEFT,
@@ -303,14 +305,13 @@ fn inputs(action: &Action) -> Result<Vec<INPUT>> {
             )
             .to_vec()
         }
-        _ => bail!("Kein Eingabeschritt."),
     })
 }
 
 fn check_keys() -> Result<()> {
     for vk in [
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN,
-        VK_ESCAPE,
+        VK_ESCAPE, VK_RETURN, VK_SPACE,
     ] {
         ensure!(
             unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0,
@@ -408,13 +409,40 @@ impl Desktop for Windows {
         })
     }
 
+    fn inspect(&self, frame: &Frame) -> Result<Screen> {
+        observe::inspect(frame)
+    }
+
+    fn point(&self, frame: &Frame, point: Point, stop: &Stop) -> Result<()> {
+        beacon::show(frame, point, stop)
+    }
+
     fn apply(&self, expected: &Frame, action: &Action, stop: &Stop) -> Result<()> {
+        self.apply_checked(expected, std::slice::from_ref(action), stop)
+    }
+
+    fn navigate(&self, expected: &Frame, actions: &[Action], stop: &Stop) -> Result<()> {
+        ensure!(
+            (2..=12).contains(&actions.len())
+                && actions
+                    .iter()
+                    .all(|a| matches!(a, Action::Scroll { .. } | Action::Keypress { .. })),
+            "Nur Navigation."
+        );
+        self.apply_checked(expected, actions, stop)
+    }
+}
+
+impl Windows {
+    fn apply_checked(&self, expected: &Frame, actions: &[Action], stop: &Stop) -> Result<()> {
         let _dpi = Pixels::new();
-        action.validate(expected.width, expected.height)?;
+        for action in actions {
+            action.validate(expected.width, expected.height)?;
+        }
         let id = &expected.target.id;
         let (hwnd, target) = find(id)?;
         ensure!(target.control && target == expected.target, "{CHANGED}");
-        if let Action::Type { text } = action {
+        if let Action::Type { text } = &actions[0] {
             ensure!(
                 !matches!(
                     target.program.to_ascii_lowercase().as_str(),
@@ -435,13 +463,28 @@ impl Desktop for Windows {
         );
         ensure!(unsafe { SetForegroundWindow(hwnd) }.as_bool(), "{FOCUS}");
         std::thread::sleep(Duration::from_millis(95));
-        let result = send(hwnd, expected, action, stop, stamp);
+        let mut previous = stamp;
+        let result = (|| -> Result<()> {
+            let mut context = expected.clone();
+            for (index, action) in actions.iter().enumerate() {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(330));
+                    ensure!(find(id)?.1 == target, "{CHANGED}");
+                    context.focus = focus(hwnd)?.0 as isize;
+                }
+                stop.check()?;
+                check_keys()?;
+                send(hwnd, &context, action, stop, previous)?;
+                previous = last_input()?;
+            }
+            Ok(())
+        })();
         std::thread::sleep(Duration::from_millis(320));
-        if unsafe { GetForegroundWindow() } == hwnd {
+        if unsafe { GetForegroundWindow() } == hwnd && last_input().ok() == Some(previous) {
             let _ = unsafe { SetForegroundWindow(prior) };
             std::thread::sleep(Duration::from_millis(150));
         } else if result.is_ok() {
-            bail!("Das aktive Fenster hat gewechselt. Prüfe bitte den letzten Schritt.");
+            bail!("Fensterwechsel oder weitere Eingabe erkannt. Prüfe bitte den letzten Schritt.");
         }
         result
     }

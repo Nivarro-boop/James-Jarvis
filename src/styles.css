@@ -348,6 +348,7 @@ dialog::backdrop, dialog.history::backdrop { background: #050507cc; backdrop-fil
 .settings-heading { flex: none; justify-content: space-between; }
 .settings-heading h2, .confirmation-dialog h2 { font: 650 24px/1.2 var(--display); letter-spacing: -.02em; }
 .settings-heading > button { margin-left: auto; }
+.settings-heading .setup-mini { color: #97ecda; background: #64e9c411; border-color: #64e9c43d; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .setup-dialog { width: min(620px,calc(100% - 32px)); background: var(--surface); }
 .settings-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 3px; }
 .settings-content { min-width: 0; border: 0; padding: 2px 4px; margin: 0; }

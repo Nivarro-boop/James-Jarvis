@@ -1,3 +1,4 @@
+import { recognizeMini } from "./miniSpeech";
 // Rechnet Spracherkennung und lokale Stimmen außerhalb des Fensters. voiceHost.ts startet diesen Worker bei Bedarf
 // und beendet ihn nach einer Pause: Erst dann gibt WebView2 den Speicher der Modelle an Windows zurück
 // (WebAssembly-Speicher wächst nur und schrumpft nie, solange die Seite lebt).
@@ -20,6 +21,7 @@ async function handle({ id, op, args }: VoiceRequest): Promise<unknown> {
   switch (op) {
     case "gpu": setVoiceGpu(args[0] === true); return undefined;
     case "stt.load": await loadLocalStt(progress(id)); return undefined;
+    case "mini.recognize": return recognizeMini(args[0] as Float32Array);
     case "stt.recognize": return recognize(args[0] as Float32Array);
     case "tts.download": await localVoiceDownload(args[0] as LocalVoice, progress(id)); return undefined;
     case "tts.synthesize": return localVoiceSynthesize(args[0] as string, args[1] as LocalVoice, args[2] as number);

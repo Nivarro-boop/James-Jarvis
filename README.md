@@ -173,11 +173,24 @@ James merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Persone
 
 Validierung: `npm test` prüft Aufnahmezustände, Wake-Word-Fenster, Stilleerkennung, Statusanzeige, Konfigurationsanforderungen, Stimmauswahl und den Vorlesetext. Der Browser nutzt einen Demo-Backend und ersetzt keinen Desktop-/OAuth-Test.
 
-## James Mini ab Beta 1.1.4
+## James Mini offline · Beta 1.1.5
 
-Öffne **⋯ → James Mini** oder tippe `/skydive Zeig mir die Schriftgröße`. Du kannst auch „Öffne James Mini“ sagen und deinen Auftrag lokal diktieren. Die Windows-Funktion nutzt [OpenAI Computer Use](https://developers.openai.com/api/docs/guides/tools-computer-use) mit GPT-5.4 mini oder GPT-6.1 Terra. OpenAIs [Skydive für Mac](https://openai.com/de-DE/index/meet-skydive/) ist eine separate Funktion.
+Mini ist ein eigenständiger Windows-Assistent, inspiriert von [Freefall](https://github.com/walidboulanouar/freefall). Die Fensterfunktionen laufen direkt in James. Sie brauchen weder ein Konto noch einen API-Schlüssel, einen Modellserver oder eine Internetverbindung. Die Anbieterwahl im normalen James-Chat bleibt unabhängig davon.
 
-1. Aktiviere das PC-Recht und hinterlege unter Einstellungen den OpenAI-API-Schlüssel. Für die kostenpflichtige API reicht ein ChatGPT-Login allein nicht.
-2. Wähle ein geöffnetes Fenster. Prüfe die lokale Vorschau auf private Inhalte. Mit dem Start übermittelst du die Aufgabe und Fensteraufnahmen an OpenAI. James nutzt Einzelbilder ohne Videostream und speichert sie nicht im Chatverlauf.
-3. Standardmäßig gibt James Hinweise und markiert Positionen. Bei unterstützten Programmen wie Editor, Paint und Office kannst du **Bedienen** wählen. Prüfe vor jedem Klick oder Tastendruck das Ziel und den Text. Nach der Freigabe kann James weitere Bilder des Fensters an OpenAI senden. Übernimm sensible Schritte selbst.
-4. Esc schließt Mini. Stoppen verwirft offene Vorschläge. Bereits ausgeführte Eingaben bleiben bestehen. Pro Vorschau gelten fünf Minuten, zehn Modellaufrufe und zwölf freigegebene Eingaben. Wenn sich das Fenster ändert oder eine Aktion unklar bleibt, prüfe das Ergebnis vor dem nächsten Versuch.
+**Ausprobieren** – Beim ersten Start **Mini offline öffnen** wählen. Nach der Einrichtung geht es auch über **⋯ → James Mini**, **Strg+Umschalt+M** in James oder die Befehle `/mini`, `/freefall` und `/skydive`. Im Übungsfenster **Atlas** auf **Bedienen → Suchfolge → Eingabe vorbereiten** klicken. Bestätige erst den Klick und dann den Text. Der Ablauf bleibt isoliert und setzt sich bei einem neuen Auftrag zurück.
+
+**Im eigenen Fenster** – Mit **Strg+L** ein geöffnetes, nicht minimiertes Fenster wählen. Dafür muss das Recht **PC** aktiviert sein. Mini liest dessen Clientbereich per Windows-Fensteraufnahme. **Live** aktualisiert die Vorschau etwa alle 1,4 Sekunden bis zum Start. Die Erkennung nutzt lokale Windows-Bedienelemente und, falls installiert, die Windows-Texterkennung. Eine Markierung per Klick ins Bild funktioniert auch ohne Sprachpaket.
+
+| Modus | Beispiel | Wirkung |
+| --- | --- | --- |
+| Zeigen | `Zeige mir die Schriftgröße` | Markiert den Treffer. **Im Fenster zeigen** oder **Strg+.** legt einen kurzen Ring darüber. |
+| Zeigen | `Übersicht` oder `Lies den Text` | Nummeriert sichtbare Ziele oder zeigt erkannten Text. Zum Vorlesen ist eine lokale deutsche Windows-Stimme nötig. |
+| Probelauf | `Klicke auf Suche, dann tippe Köln` | Zeigt den Ablauf und das erste Ziel ohne Eingabe. Spätere Ziele können sich noch verändern. |
+| Bedienen | `Klicke hier` | Bereitet einen Klick auf die eigene Markierung vor. Prüfe Fenster, Ziel und Text vor jeder Eingabe. |
+| Bedienen | `Drücke Tab, dann scrolle drei Mal nach unten` | Reine Navigationsfolgen ohne eigene Markierung lassen sich gemeinsam freigeben. |
+
+**Diktat** – Bei aktivem Mikrofon **F8** halten oder **Diktieren** anklicken. Nach spätestens 30 Sekunden übernimmt das mitgelieferte Whisper Tiny die Erkennung auf dem PC. Prüfe den Text und starte mit **Strg+Enter**. Direkte Befehle laufen ohne Sprachmodell für den Chat. Freie Fragen kann ein bereits installiertes, unter „Auf diesem PC“ ausgewähltes GGUF-Modell bearbeiten. Es bekommt erkannte Beschriftungen, den Auftrag und die bisherigen Schritte. Mini lädt kein Modell nach und sendet nichts an den Chat.
+
+**Grenzen** – Die Eingabesteuerung ist auf ausgewählte Programme wie Editor, Paint und Office beschränkt. Geschützte, verdeckt gerenderte oder ständig wechselnde Fenster können unerkannt bleiben. Prüfe sensible Schritte selbst. Pro Sitzung gelten fünf Minuten, bis zu zwölf Schritte und höchstens acht lokale KI-Aufrufe. Trenne Schritte durch Zeilenumbrüche oder `→`. Der Text hinter „tippe“ bleibt bis zum Zeilenende oder Pfeil wörtlich. **Esc** schließt Mini, eigene Eingaben stoppen die laufende Navigationsfolge. Bereits gesendete Eingaben bleiben bestehen.
+
+**Selbst bauen** – `npm run build` lädt beim ersten Bau die sieben Dateien von [Whisper Tiny ONNX](https://huggingface.co/onnx-community/whisper-tiny/tree/ff4177021cc41f7db950912b73ea4fdf7d01d8e7) mit festem Stand und geprüften SHA-256-Werten. Die Lizenztexte liegen unter [public/licenses](public/licenses). Die Gewichte und die WASM-Laufzeit werden mit der App ausgeliefert.
