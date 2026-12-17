@@ -17,7 +17,7 @@ type Run = {
   target: string;
   view: MiniView | null;
   pending?: MiniTask["kind"];
-  queued?: Extract<MiniTask, { kind: "plan" }>;
+  queued?: { task: Extract<MiniTask, { kind: "plan" }>; highlight: boolean };
 };
 
 export function useMiniSession(pc: boolean) {
@@ -72,13 +72,13 @@ export function useMiniSession(pc: boolean) {
     } catch (e) { if (active.current === run) stop(String(e)); }
   }, [stop]);
 
-  const send = useCallback(async function dispatch(task: MiniTask): Promise<void> {
+  const send = useCallback(async function dispatch(task: MiniTask, highlight = false): Promise<void> {
     const run = active.current;
     if (!run?.view?.ticket) return;
     if (run.pending) {
       // Ein Start mitten im Live-Abruf wartet auf dessen neues Einmalticket.
       if (run.pending === "refresh" && task.kind === "plan" && !run.queued) {
-        run.queued = task;
+        run.queued = { task, highlight };
         setLive(false);
         setBusy(progress.plan);
       }
@@ -101,10 +101,15 @@ export function useMiniSession(pc: boolean) {
       run.pending = undefined;
       if (next.changed) setPin(null);
       setView(run.view);
+      // Freihändig nur zeigen. Weder ein Modell noch ein Diktat kann damit Eingaben bestätigen.
+      if (highlight && task.kind === "plan" && task.mode === "guide" && next.phase === "guide"
+        && next.action && "x" in next.action && run.target !== "practice" && document.hasFocus()) {
+        return dispatch({ kind: "point" });
+      }
       if (run.queued) {
         const queued = run.queued;
         run.queued = undefined;
-        if (!queued.pin || !next.changed) return dispatch(queued);
+        if (!queued.task.pin || !next.changed) return dispatch(queued.task, queued.highlight);
         setError("Das Fenster hat sich geändert. Markiere das Ziel erneut.");
       }
       setBusy("");

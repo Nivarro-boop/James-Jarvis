@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { miniDictation } from "./voiceHost";
 
-type Take = { rec?: MediaRecorder; timer?: number };
+type Take = { held: boolean; rec?: MediaRecorder; timer?: number };
 type Stage = "starting" | "recording" | "decoding" | "";
-export function useMiniVoice(append: (text: string) => void) {
+export function useMiniVoice(append: (text: string, held: boolean) => void) {
   const [stage, setStage] = useState<Stage>("");
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
@@ -18,6 +18,11 @@ export function useMiniVoice(append: (text: string) => void) {
       setReading(false);
     }
   }, []);
+
+  function clearFeedback() {
+    quiet();
+    setError("");
+  }
 
   const cancel = useCallback(() => {
     const take = recording.current;
@@ -41,12 +46,12 @@ export function useMiniVoice(append: (text: string) => void) {
     else if (take.rec.state === "recording") take.rec.stop();
   }, [cancel]);
 
-  async function start() {
+  async function start(held = false) {
     if (recording.current) return;
     quiet();
     setStage("starting");
     setError("");
-    const take: Take = {};
+    const take: Take = { held };
     recording.current = take;
     let stream: MediaStream | undefined;
     function fail(e: unknown) {
@@ -76,7 +81,7 @@ export function useMiniVoice(append: (text: string) => void) {
           if (recording.current !== take) return;
           if (!text.trim()) throw new Error("Keine Sprache erkannt.");
           recording.current = null;
-          append(text.trim());
+          append(text.trim(), take.held);
           setStage("");
         } catch (e) { fail(e); }
       };
@@ -103,9 +108,19 @@ export function useMiniVoice(append: (text: string) => void) {
   }
 
   useEffect(() => {
+    // Beim Aufnehmen kann der Fokus vom Eingabefeld auf das Dokument wechseln.
+    // Auch dann muss das Loslassen der Taste die Aufnahme sofort beenden.
+    const releaseKey = (event: KeyboardEvent) => {
+      if (event.key === "F8" && recording.current?.held) finish();
+    };
+    window.addEventListener("keyup", releaseKey, true);
     window.addEventListener("blur", finish);
-    return () => { window.removeEventListener("blur", finish); cancel(); };
+    return () => {
+      window.removeEventListener("keyup", releaseKey, true);
+      window.removeEventListener("blur", finish);
+      cancel();
+    };
   }, [finish, cancel]);
 
-  return { stage, error, start, finish, cancel, read, reading, quiet };
+  return { stage, error, start, finish, cancel, read, reading, quiet, clearFeedback };
 }

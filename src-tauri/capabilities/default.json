@@ -38,6 +38,7 @@
     "allow-mini-preview",
     "allow-mini-step",
     "allow-mini-cancel",
+    "allow-mini-dock",
     "allow-start-live",
     "allow-transcribe-audio",
     "allow-preview-voice",

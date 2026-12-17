@@ -147,6 +147,7 @@ interface Backend {
   miniPreview(sessionId: string, windowId: string): Promise<MiniView>;
   miniStep(sessionId: string, ticket: string, task: MiniTask): Promise<MiniView>;
   miniCancel(sessionId: string): Promise<void>;
+  miniDock(pinned: boolean): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
   previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
@@ -273,6 +274,7 @@ async function realBackend(): Promise<Backend> {
     miniPreview: (sessionId, windowId) => invoke("mini_preview", { sessionId, windowId }),
     miniStep: (sessionId, ticket, task) => invoke("mini_step", { sessionId, ticket, task }),
     miniCancel: sessionId => invoke("mini_cancel", { sessionId }),
+    miniDock: pinned => invoke("mini_dock", { pinned }),
     startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
     previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),
@@ -1211,6 +1213,7 @@ function mockBackend(): Backend {
     miniPreview: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
     miniStep: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
     miniCancel: async () => {},
+    miniDock: async () => {},
     startLive: async () => { throw new Error("James Live ist in der Windows-App verfügbar."); },
     transcribeAudio: async () => { throw new Error("Spracherkennung ist nur in der Desktop-App verfügbar."); },
     connectChatgpt: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },

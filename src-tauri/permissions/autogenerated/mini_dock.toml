@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-dock"
+description = "Enables the mini_dock command without any pre-configured scope."
+commands.allow = ["mini_dock"]
+
+[[permission]]
+identifier = "deny-mini-dock"
+description = "Denies the mini_dock command without any pre-configured scope."
+commands.deny = ["mini_dock"]

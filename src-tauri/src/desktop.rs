@@ -85,6 +85,7 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
                 if let Some(state) = w.try_state::<crate::AppState>() {
                     state.wallet.cancel(None);
                     state.mini.cancel(None);
+                    let _ = crate::mini_dock::restore(&w, &state);
                 }
                 let _ = w.hide();
             }

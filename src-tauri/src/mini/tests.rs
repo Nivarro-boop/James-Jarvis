@@ -437,3 +437,40 @@ async fn practice_run_never_executes_markup_or_switches_to_a_real_window() {
     .unwrap();
     assert!(svg.contains("&lt;title&gt;&amp;") && !svg.contains("<title>"));
 }
+
+#[test]
+fn spoken_requests_ignore_the_wake_phrase_and_preserve_quoted_text() {
+    assert_eq!(
+        planner::parse("Hey James, zeig mir bitte die Suche.").unwrap(),
+        vec![Step::Point(Pointer::Show, "Suche".into())]
+    );
+    assert_eq!(
+        planner::parse("Bitte klicke den Button „Merken“ an, dann tippe James, bitte.").unwrap(),
+        vec![
+            Step::Point(Pointer::Click, "Merken".into()),
+            Step::Type("James, bitte.".into())
+        ]
+    );
+    assert_eq!(
+        planner::parse("James Mini, scrolle ein Mal nach unten.").unwrap(),
+        vec![Step::Scroll(1)]
+    );
+    assert_eq!(
+        planner::parse("Show me the Search").unwrap(),
+        vec![Step::Point(Pointer::Show, "Search".into())]
+    );
+}
+
+#[tokio::test]
+async fn a_spoken_exact_label_only_guides_even_when_drive_and_a_model_are_available() {
+    let (_c, stop, d, mut s) = setup("edit").await;
+    let local = Local("unused".into());
+    *d.labels.lock().unwrap() = vec![item("Merken", 25)];
+    s.advance(Some(&local), &stop, plan("Merken", Mode::Drive))
+        .await
+        .unwrap();
+    assert_eq!(s.view.phase, Phase::Guide);
+    assert_eq!(s.view.requests, 0);
+    assert!(s.advance(None, &stop, Task::Approve {}).await.is_err());
+    assert!(d.input.lock().unwrap().is_empty());
+}

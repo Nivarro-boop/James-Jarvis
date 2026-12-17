@@ -133,11 +133,17 @@ impl Screen {
 
     // Kurze Übersicht für die lokale KI. Keine Dateien, Screenshots oder nicht sichtbaren Werte.
     pub fn numbered(&self) -> Vec<&Spot> {
-        let mut items = Vec::new();
+        let mut items: Vec<&Spot> = Vec::new();
         let mut bytes = 0;
         for spot in self.spots.iter().filter(|s| s.source != Source::Word) {
             if items.len() >= 100 || bytes + spot.label.len() > 5400 {
                 break;
+            }
+            // UI-Automatisierung und OCR melden oft dieselbe Schaltfläche.
+            if items.iter().any(|other| {
+                other.overlaps(spot) && normalize(&other.label) == normalize(&spot.label)
+            }) {
+                continue;
             }
             items.push(spot);
             bytes += spot.label.len();

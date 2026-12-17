@@ -25,6 +25,7 @@ mod local_llm;
 mod memory;
 mod mini;
 mod mini_commands;
+mod mini_dock;
 mod models_hub;
 mod money_engine;
 mod network;
@@ -158,6 +159,7 @@ struct AppState {
     learner: Arc<learning::Learner>,
     active_chat: Arc<ActiveChat>,
     mini: mini::Controller,
+    mini_layout: Mutex<Option<mini_dock::Layout>>,
     /// Automatik: Die letzte Antwort kam aus der Cloud (kurze Rückfragen bleiben dort).
     last_cloud: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
@@ -870,6 +872,7 @@ impl AppState {
             learner: Arc::new(learning::Learner::default()),
             active_chat: Arc::new(ActiveChat::default()),
             mini: mini::Controller::default(),
+            mini_layout: Mutex::new(None),
             last_cloud: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
@@ -3467,7 +3470,9 @@ fn window_minimize(app: AppHandle) {
 #[tauri::command]
 fn window_hide(app: AppHandle, state: State<'_, AppState>) {
     state.wallet.cancel(None);
+    state.mini.cancel(None);
     if let Some(w) = app.get_webview_window("main") {
+        let _ = mini_dock::restore(&w, &state);
         let _ = w.hide();
     }
 }
@@ -3647,6 +3652,7 @@ pub fn run() {
             mini_commands::mini_preview,
             mini_commands::mini_step,
             mini_commands::mini_cancel,
+            mini_dock::mini_dock,
             start_live,
             transcribe_audio,
             preview_voice,

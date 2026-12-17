@@ -10,7 +10,10 @@ use tauri::State;
 // Nur das lokal konfigurierte, schon installierte Modell ist zulässig.
 // Kein Provider-Routing, keine Schlüssel, keine Server (auch kein localhost).
 fn local_file(state: &AppState) -> Option<String> {
-    let file = state.settings.lock().unwrap().model_for("local");
+    let mut file = state.settings.lock().unwrap().model_for("local");
+    if file.is_empty() {
+        file = crate::engine::STANDARD_FILE.into();
+    }
     crate::engine::model_path(&file)
         .filter(|p| p.is_file())
         .map(|_| file)

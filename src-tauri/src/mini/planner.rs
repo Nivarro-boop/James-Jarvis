@@ -127,9 +127,19 @@ fn unquote(text: &str) -> &str {
 }
 
 fn one(raw: &str) -> Result<Step> {
-    static TYPE: OnceLock<Regex> = OnceLock::new();
+    static INTRO: OnceLock<Regex> = OnceLock::new();
+    let intro = INTRO.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:(?:hey|hallo|hello|ok|okay)\s+)?(?:james(?: mini)?|mini|freefall)[,.!:]?\s+",
+        )
+        .unwrap()
+    });
     let raw = raw.trim();
-    let literal=TYPE.get_or_init(||Regex::new(r"(?i)^(?:bitte\s+)?(?:tippe?|schreib(?:e)?|type|text eingeben|gib ein)(?:\s*:\s*|\s+)(.+)$").unwrap());
+    let raw = intro.find(raw).map_or(raw, |m| &raw[m.end()..]);
+    static TYPE: OnceLock<Regex> = OnceLock::new();
+    let literal = TYPE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:bitte\s+)?(?:tippe?|schreib(?:e)?|type|text eingeben|gib ein)(?:\s*:\s*|\s+)(.+)$").unwrap()
+    });
     if let Some(c) = literal.captures(raw) {
         let text = unquote(c.get(1).unwrap().as_str()).to_string();
         let step = Step::Type(text);
@@ -152,6 +162,10 @@ fn one(raw: &str) -> Result<Step> {
             | "was steht hier"
             | "was steht da"
             | "was steht im fenster"
+            | "was steht auf dem bildschirm"
+            | "lies mir den text vor"
+            | "lies mir das vor"
+            | "lies das fenster vor"
             | "read text"
     ) {
         return Ok(Step::Read);
@@ -160,6 +174,14 @@ fn one(raw: &str) -> Result<Step> {
         s,
         "uebersicht"
             | "zeige alles"
+            | "zeig alles"
+            | "zeig mir alles"
+            | "zeige mir alles"
+            | "nummeriere die schaltflaechen"
+            | "zeige mir die schaltflaechen"
+            | "was siehst du hier"
+            | "was kann ich hier anklicken"
+            | "overview"
             | "bedienelemente"
             | "was siehst du"
             | "was ist hier"
@@ -188,16 +210,9 @@ fn one(raw: &str) -> Result<Step> {
     if matches!(
         s,
         "weiter runter" | "weiter nach unten" | "nach unten" | "runter" | "nach oben" | "hoch"
-    ) || [
-        "scroll ",
-        "scrolle ",
-        "scrollen ",
-        "rolle ",
-        "blättere ",
-        "blaettere ",
-    ]
-    .iter()
-    .any(|v| s.starts_with(v))
+    ) || ["scroll ", "scrolle ", "scrollen ", "rolle ", "blaettere "]
+        .iter()
+        .any(|v| s.starts_with(v))
     {
         let mut direction = 0;
         let mut count = None;
@@ -238,7 +253,17 @@ fn one(raw: &str) -> Result<Step> {
         return Ok(Step::Scroll(direction * count));
     }
     static POINTER: OnceLock<Regex> = OnceLock::new();
-    let pattern=POINTER.get_or_init(||Regex::new(r"(?i)^(?:bitte\s+)?(doppelklick(?:e)?|double click|klick(?:e)?|click|zeig(?:e)?(?: mir)?|markier(?:e)?|finde?|such(?:e)?|wo ist|wo finde ich|wo sehe ich|bewege (?:die maus|den mauszeiger)|move)(?:\s+|$)(?:(?:auf|zu|zum|zur)\s+)?(?:(?:das feld|die schaltfläche|den button|den|die|das|der)\s+)?(.*)$").unwrap());
+    let pattern = POINTER.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:(?:bitte|please)\s+)?",
+            r"(doppelklick(?:e)?|double click|klick(?:e)?|click|zeig(?:e)?(?: mir)?|markier(?:e)?|",
+            r"finde?|such(?:e)?|wo ist|wo finde ich|wo sehe ich|wo steckt|wo gibt es|",
+            r"show(?: me)?|where is|bewege (?:die maus|den mauszeiger)|move)",
+            r"(?:\s+|$)(?:(?:bitte|please)\s+)?(?:(?:auf|zu|zum|zur|on|to)\s+)?",
+            r"(?:(?:das feld|die schaltfläche|den button|den|die|das|der|the)\s+)?(.*)$"
+        ))
+        .unwrap()
+    });
     if let Some(c) = pattern.captures(raw) {
         let verb = c[1].to_lowercase();
         let kind = if verb.starts_with('d') {
@@ -251,10 +276,23 @@ fn one(raw: &str) -> Result<Step> {
             Pointer::Show
         };
         let label = c[2].trim().trim_end_matches(['.', '?', '!']).trim_end();
+        let label = label
+            .strip_suffix(" bitte")
+            .unwrap_or(label)
+            .trim_end_matches(',')
+            .trim_end();
+        let label = if matches!(kind, Pointer::Click | Pointer::Double) {
+            label.strip_suffix(" an").unwrap_or(label)
+        } else {
+            label
+        };
         let label = unquote(label);
+        if label.is_empty() && verb == "suche" {
+            return Ok(Step::Point(Pointer::Show, "Suche".into()));
+        }
         let label = if matches!(
             normalize(label).as_str(),
-            "hier" | "dort" | "markierung" | "den punkt" | "punkt"
+            "hier" | "dort" | "hierhin" | "here" | "there" | "markierung" | "den punkt" | "punkt"
         ) {
             ""
         } else {
@@ -269,8 +307,10 @@ fn one(raw: &str) -> Result<Step> {
 pub fn parse(input: &str) -> Result<Vec<Step>> {
     static NEXT: OnceLock<Regex> = OnceLock::new();
     let sep = NEXT.get_or_init(|| {
-        Regex::new(r"(?i)(?:\s*→\s*|(?:[,.;]\s*|\s+)(?:und\s+)?(?:dann|danach|anschließend)\s+)")
-            .unwrap()
+        Regex::new(
+            r"(?i)(?:\s*→\s*|(?:[,.;]\s*|\s+)(?:und\s+)?(?:dann|danach|anschließend|then)\s+)",
+        )
+        .unwrap()
     });
     ensure!(
         input.chars().count() <= 2000,

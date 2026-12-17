@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowRight, Check, ChevronRight, CircleStop, Crosshair, Eye, Layers, ListOrdered,
-  LoaderCircle, LockKeyhole, Mic, Monitor, MousePointer2, RefreshCw, RotateCcw,
+  LoaderCircle, LockKeyhole, Mic, Monitor, MousePointer2, Pin, PinOff, RefreshCw, RotateCcw,
   ScanText, Square, Volume2, X, Zap,
 } from "lucide-react";
+import { getBackend } from "./backend";
 import { stopReading, useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import { actionLabel, marker, pinFromClick, type MiniMode, type MiniView } from "./miniLogic";
@@ -51,13 +52,22 @@ export default function Mini({ initial, onClose, onSettings }: {
   const [prompt, edit] = useState(initial);
   const [mode, setMode] = useState<MiniMode>("guide");
   const [assist, setAssist] = useState(true);
+  const [instant, setInstant] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [resizing, setResizing] = useState(false);
+  const [layoutError, setLayoutError] = useState("");
+  const docked = useRef(false);
   const [hot, setHot] = useState<number | null>(null);
   const picker = useRef<HTMLSelectElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const talkKey = useRef(false);
   const session = useMiniSession(pc);
   const { windows, view, pin, target, busy, error, live, send, setLive, setPin, open, stop } = session;
-  const voice = useMiniVoice(text => edit(value => [value.trim(), text].filter(Boolean).join("\n")));
+  const voice = useMiniVoice((text, held) => {
+    edit(value => [value.trim(), text].filter(Boolean).join("\n"));
+    if (held && instant && mode === "guide" && !prompt.trim() && view?.phase === "preview") {
+      void send({ kind: "plan", prompt: text, mode: "guide", pin, assist: assist && !!view.model }, true);
+    }
+  });
   const practice = target === "practice";
   const preview = view?.phase === "preview";
   const frozen = !!busy || !!voice.stage;
@@ -71,17 +81,32 @@ export default function Mini({ initial, onClose, onSettings }: {
     stopReading();
     const hidden = () => { if (document.hidden) onClose(); };
     document.addEventListener("visibilitychange", hidden);
-    return () => document.removeEventListener("visibilitychange", hidden);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      if (docked.current) void getBackend().then(b => b.miniDock(false)).catch(() => {});
+    };
   }, [onClose]);
 
   useEffect(() => {
     if (preview && document.activeElement === document.body) picker.current?.focus();
   }, [preview]);
 
+  async function togglePin() {
+    if (resizing) return;
+    setResizing(true);
+    setLayoutError("");
+    docked.current = true;
+    try {
+      await (await getBackend()).miniDock(!pinned);
+      docked.current = !pinned;
+      setPinned(!pinned);
+    } catch (e) { setLayoutError(String(e)); }
+    finally { setResizing(false); }
+  }
   function select(id: string) {
-    voice.cancel();
+    voice.clearFeedback();
     setHot(null);
-    if (id !== target) setMode("guide");
+    if (id !== target) { setMode("guide"); setInstant(false); }
     void open(id);
   }
   function example(text: string) {
@@ -90,19 +115,19 @@ export default function Mini({ initial, onClose, onSettings }: {
   }
   function start() {
     if (!canStart) return;
-    voice.cancel();
+    voice.clearFeedback();
     setHot(null);
     void send({ kind: "plan", prompt, mode, pin, assist: assist && !!view.model });
   }
-  function listen() {
+  function listen(held = false) {
     if (!mic) return onSettings("voice");
     if (voice.stage) return voice.finish();
     if (!preview || busy) return;
     setLive(false);
-    void voice.start();
+    void voice.start(held);
   }
 
-  return <dialog ref={dialog} className="jmini" aria-labelledby="mini-title" onCancel={e => { e.preventDefault(); onClose(); }}
+  return <dialog ref={dialog} className={pinned ? "jmini mini-pinned" : "jmini"} aria-labelledby="mini-title" onCancel={e => { e.preventDefault(); onClose(); }}
     onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.repeat) return;
       if (e.key.toLowerCase() === "l" && e.ctrlKey) { e.preventDefault(); picker.current?.focus(); }
@@ -112,13 +137,15 @@ export default function Mini({ initial, onClose, onSettings }: {
         void send({ kind: "point" });
       }
       if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); start(); }
-      if (e.key === "F8" && preview && mic && !frozen) { e.preventDefault(); talkKey.current = true; listen(); }
-    }}
-    onKeyUp={e => { if (e.key === "F8" && talkKey.current) { talkKey.current = false; voice.finish(); } }}>
-    <header>
-      <Logo/><h2 id="mini-title">James <span>Mini</span></h2>
+      if (e.key === "F8" && preview && mic && !frozen) { e.preventDefault(); listen(true); }
+    }}>
+    <header data-tauri-drag-region>
+      <Logo/><h2 id="mini-title" data-tauri-drag-region>James <span data-tauri-drag-region>Mini</span></h2>
       <span className="mini-local"><i/> Offline</span>
       <span className="mini-private"><LockKeyhole/> Bleibt auf diesem PC</span>
+      <button className="mini-icon mini-pin" aria-label={pinned ? "Große Ansicht" : "Mini anheften"}
+        title={pinned ? "Zur vorherigen Fenstergröße" : "Klein und immer im Vordergrund"} aria-pressed={pinned}
+        disabled={frozen || resizing} onClick={() => void togglePin()}>{pinned ? <PinOff/> : <Pin/>}</button>
       <button className="mini-icon" aria-label="Mini schließen" title="Schließen (Esc)" onClick={onClose}><X/></button>
     </header>
     <div className="mini-grid">
@@ -167,13 +194,13 @@ export default function Mini({ initial, onClose, onSettings }: {
           </div>
           <p className="mini-hint">{active.hint}{!view.frame.target.control && " Für dieses Fenster ist Bedienen gesperrt."}</p>
           <div className="mini-row"><label htmlFor="mini-goal">Was soll ich tun?</label>
-            <button className="mini-dictate" aria-pressed={voice.stage === "recording"} onClick={listen}
+            <button className="mini-dictate" aria-pressed={voice.stage === "recording"} onClick={() => listen()}
               disabled={!!busy || voice.stage === "decoding"} title={mic ? "Offline diktieren · F8 halten" : "Mikrofon in den Einstellungen aktivieren"}>
               {voice.stage === "recording" ? <><Square/>Fertig</> : <><Mic/>{mic ? "Diktieren" : "Mikrofon aktivieren"}{mic && <kbd>F8</kbd>}</>}
             </button>
           </div>
           <textarea id="mini-goal" ref={field} value={prompt} maxLength={2000}
-            spellCheck={false} autoComplete="off" disabled={frozen} onChange={e => edit(e.target.value)}
+            spellCheck={false} autoComplete="off" readOnly={frozen} onChange={e => edit(e.target.value)}
             placeholder={pin ? "Klicke hier" : practice ? "Klicke auf Suche, dann tippe Alpen" : "Zeige mir die Suche"}/>
           <div className="mini-chips">
             {pin && <button disabled={frozen} onClick={() => example(mode === "drive" ? "Klicke hier" : "Zeige hier")}><Crosshair/>Hier</button>}
@@ -181,6 +208,10 @@ export default function Mini({ initial, onClose, onSettings }: {
             <button disabled={frozen} onClick={() => example("Lies den Text")}><ScanText/>Text lesen</button>
             <button disabled={frozen} onClick={() => example(practice ? "Klicke auf Suche, dann tippe Alpen" : "Scrolle nach unten")}><Zap/>{practice ? "Suchfolge" : "Scrollen"}</button>
           </div>
+          {mic && mode === "guide" && !prompt.trim() && <label className="mini-instant">
+            <input type="checkbox" checked={instant} disabled={frozen} onChange={e => setInstant(e.target.checked)}/>
+            Beim Loslassen von F8 direkt zeigen
+          </label>}
           <div className="mini-note">{view.model ? <label title={view.model}>
             <input type="checkbox" checked={assist} disabled={frozen} onChange={e => setAssist(e.target.checked)}/>Lokale KI für freie Fragen</label> :
             "Bis zu 12 Schritte. Trenne sie mit „dann“ oder einer neuen Zeile."}</div>
@@ -210,7 +241,7 @@ export default function Mini({ initial, onClose, onSettings }: {
             {view.message && <button disabled={frozen} onClick={() => voice.read(view.message)}><Volume2/>{voice.reading ? "Anhalten" : "Vorlesen"}</button>}
           </div>
         </>}
-        {(error || voice.error) && <p role="alert">{error || voice.error}</p>}
+        {(error || voice.error || layoutError) && <p role="alert">{error || voice.error || layoutError}</p>}
         <div className="mini-bottom">
           {message && <div role="status">{voice.stage === "recording" ? <i/> : <LoaderCircle className="mini-spin"/>}{message}</div>}
           {frozen ? <button onClick={() => { if (voice.stage) voice.cancel(); else stop(); }}><CircleStop/>Abbrechen</button>

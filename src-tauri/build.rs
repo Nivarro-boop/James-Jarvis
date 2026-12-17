@@ -147,6 +147,7 @@ fn main() {
             "mini_preview",
             "mini_step",
             "mini_cancel",
+            "mini_dock",
             "start_live",
             "transcribe_audio",
             "preview_voice",

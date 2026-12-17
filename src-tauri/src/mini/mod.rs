@@ -4,7 +4,6 @@ mod controller;
 mod decision;
 mod planner;
 mod practice;
-pub(crate) use practice::{Practice, PRACTICE};
 mod screen;
 #[cfg(test)]
 mod tests;
@@ -14,6 +13,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 pub use controller::Controller;
 pub(crate) use decision::{Brain, SYSTEM};
 use planner::{Pointer, Step};
+pub(crate) use practice::{Practice, PRACTICE};
 use screen::normalize;
 pub(crate) use screen::{Point, Screen, Source, Spot};
 use serde::{Deserialize, Serialize};
@@ -371,8 +371,11 @@ impl Session {
                 });
             }
             Step::Ask(goal) => {
+                let mut hits = screen.matches(&goal);
+                if hits.len() == 1 && normalize(&hits[0].label) == normalize(&goal) {
+                    return self.locate(Pointer::Show, hits.remove(0));
+                }
                 if !self.assist || brain.is_none() {
-                    let hits = screen.matches(&goal);
                     if !hits.is_empty() {
                         self.view.spots = hits;
                         self.view.phase = Phase::Choose;
