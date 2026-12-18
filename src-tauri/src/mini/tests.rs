@@ -665,6 +665,8 @@ async fn local_question_formats_only_matching_visible_rows_as_readable_text() {
             r#"{"aktion":"antwort","text":"[3, \"Überschrift\", \"Bergsee\"]"}"#,
             title,
         ),
+        ("[3, Überschrift, Bergsee]", title),
+        ("[3,Überschrift,Bergsee]", title),
         (r#"[3, "Überschrift", "Bergsee"]"#, title),
         ("```json\n[[3,\"Überschrift\",\"Bergsee\"]]\n```", title),
         (
@@ -688,6 +690,10 @@ async fn invalid_or_mixed_model_rows_are_never_passed_on() {
         spots: vec![item("Suche", 10)],
     };
     for response in [
+        "[0, Element, Suche]",
+        "[1, Schaltfläche, Suche]",
+        "[1, Element, Suche, Weiter]",
+        "[18446744073709551616, Element, Suche]",
         r#"[0,"Element","Suche"]"#,
         r#"[2,"Element","Suche"]"#,
         r#"[1,"Schaltfläche","Suche"]"#,
@@ -709,5 +715,23 @@ async fn invalid_or_mixed_model_rows_are_never_passed_on() {
             "{response}"
         );
         assert!(reply.action.is_none() && reply.spot.is_none() && !reply.more);
+    }
+}
+
+#[tokio::test]
+async fn plain_model_rows_preserve_commas_and_cannot_extend_a_label() {
+    let screen = Screen {
+        spots: vec![item("Suche", 10), item("Bergsee, Tirol", 60)],
+    };
+    for (row, matches) in [
+        ("[2, Element, Bergsee, Tirol]", true),
+        ("[2, Element, Bergsee]", false),
+        ("[2, Element, Bergsee, Tirol, Weiter]", false),
+    ] {
+        let reply = decision::answer(&Local(row.into()), "Welcher Ort?", &screen)
+            .await
+            .unwrap();
+        assert_eq!(reply.message == "Element „Bergsee, Tirol“", matches);
+        assert!(reply.action.is_none());
     }
 }

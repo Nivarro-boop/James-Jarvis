@@ -56,19 +56,34 @@ fn payload(response: &str) -> &str {
 
 // Kleine Modelle geben mitunter die ganze Zeile aus der Beobachtung zurück.
 // Nummer, Rolle und Text müssen zum selben aktuell sichtbaren Element gehören.
-fn quote(row: &Value, labels: &[&Spot]) -> Option<String> {
-    let [id, role, name] = row.as_array()?.as_slice() else {
-        return None;
-    };
-    let index = usize::try_from(id.as_u64()?).ok()?.checked_sub(1)?;
-    let spot = labels.get(index)?;
-    if role.as_str()? != spot.role.name() || name.as_str()? != spot.label {
-        return None;
+#[derive(Deserialize)]
+struct Quote(usize, String, String);
+
+impl Quote {
+    // Qwen gibt diese Kurzform auch ohne JSON-Anführungszeichen aus.
+    // Nur an den ersten beiden Kommas teilen. Namen können Kommas enthalten.
+    fn plain(line: &str) -> Option<Self> {
+        let row = line.strip_prefix('[')?.strip_suffix(']')?;
+        let (id, rest) = row.split_once(',')?;
+        let (role, name) = rest.split_once(',')?;
+        Some(Self(
+            id.trim().parse().ok()?,
+            role.trim().into(),
+            name.trim().into(),
+        ))
     }
-    Some(match spot.role {
-        Role::Title => format!("Die Überschrift lautet „{}“.", spot.label),
-        _ => format!("{} „{}“", spot.role.name(), spot.label),
-    })
+
+    fn display(&self, labels: &[&Spot]) -> Option<String> {
+        let Self(id, role, name) = self;
+        let spot = labels.get(id.checked_sub(1)?)?;
+        if role != spot.role.name() || name != &spot.label {
+            return None;
+        }
+        Some(match spot.role {
+            Role::Title => format!("Die Überschrift lautet „{}“.", spot.label),
+            _ => format!("{} „{}“", spot.role.name(), spot.label),
+        })
+    }
 }
 
 fn answer_text(response: &str, labels: &[&Spot]) -> Option<String> {
@@ -86,14 +101,19 @@ fn readable_text(text: &str, labels: &[&Spot]) -> Option<String> {
     if !text.starts_with('[') {
         return (!text.is_empty() && !text.starts_with('{')).then(|| text.to_string());
     }
-    let value: Value = serde_json::from_str(text).ok()?;
-    if let Some(line) = quote(&value, labels) {
-        return Some(line);
+    if let Some(row) = serde_json::from_str::<Quote>(text)
+        .ok()
+        .or_else(|| Quote::plain(text))
+    {
+        return row.display(labels);
     }
-    let rows = value.as_array().filter(|r| (1..=12).contains(&r.len()))?;
+    let rows = serde_json::from_str::<Vec<Quote>>(text).ok()?;
+    if !(1..=12).contains(&rows.len()) {
+        return None;
+    }
     let lines = rows
         .iter()
-        .map(|r| quote(r, labels))
+        .map(|row| row.display(labels))
         .collect::<Option<Vec<_>>>()?;
     Some(lines.join("\n"))
 }
