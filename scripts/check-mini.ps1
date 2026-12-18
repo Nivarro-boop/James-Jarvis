@@ -34,7 +34,7 @@ function Invoke-JamesControl([string]$Name) {
     $pat.Invoke()
   } else {
     $el.SetFocus()
-    Send-TestKeys '{SPACE}'
+    Send-TestKeys ' '
   }
   Start-Sleep -Milliseconds 520
 }

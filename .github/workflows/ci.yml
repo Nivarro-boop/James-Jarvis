@@ -20,6 +20,7 @@ jobs:
       - name: Windows-Test vorbereiten
         shell: powershell
         run: |
+          $ProgressPreference = "SilentlyContinue"
           New-Item -ItemType Directory verify | Out-Null
           Copy-Item scripts/installer-smoke.mjs verify
           Copy-Item scripts/mini-smoke.mjs verify
@@ -34,7 +35,7 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           github-token: ${{ github.token }}
-          run-id: 50086603140
+          run-id: 50242230092
           name: Jarvis-Setup
           path: verify
       - name: Mini mit einem lokalen Testfenster prüfen
@@ -63,6 +64,7 @@ jobs:
               }
           }
           '@ -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly MiniFixture.exe -OutputType WindowsApplication
+          $env:EXPECT_DOCK = 'yes'
           node installer-smoke.mjs 1.1.5 James_1.1.5_x64-setup.exe
       - name: Optionales lokales Standardmodell in der installierten App
         working-directory: verify
