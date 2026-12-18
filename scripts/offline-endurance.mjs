@@ -2,7 +2,7 @@
 import {spawn,execFileSync} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
 import {readFileSync,writeFileSync,mkdirSync,existsSync} from "node:fs";
-import {join,resolve} from "node:path";
+import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import assert from "node:assert/strict";
 assert.equal(process.platform,"win32");
@@ -39,7 +39,7 @@ try {
    "foreach($key in @('^k','^a','/ausdauer Welcher Ort ist das Ziel im folgenden Satz? Wir reisen von Wien nach Graz. Nenne nur den Zielort. Nutze keine Werkzeuge.','{ENTER}')){[System.Windows.Forms.SendKeys]::SendWait($key);Start-Sleep -Milliseconds 230}"
   ].join("\n")],{timeout:15000});
   let job,lastStep;
-  for(let i=0;i<320;i++){
+  for(let i=0;i<510;i++){
     job=read("select id,kind,status,current_step,last_error from jobs where id>"+lastId+" order by id desc limit 1");
     if(!job&&i>15)throw new Error("Auftrag fehlt");
     if(job && job.current_step!==lastStep){lastStep=job.current_step;console.log("Ausdauer",lastStep);}
@@ -52,9 +52,12 @@ try {
   const check=JSON.parse(read("select checkpoint from job_endurance where job_id="+job.id).checkpoint);
   console.log("GGUF",check.provider,check.phase,check.rounds,"Runden",check.tools,"Werkzeuge",check.tokens_used,"geschätzte Tokens");
   assert.equal(check.provider,"local");
-  assert.ok(check.rounds>=3&&check.plan.length&&check.draft.length&&check.tokens_used>0);
+  assert.ok(check.rounds>=3&&check.plan.length&&check.tokens_used>0);
+  assert.equal(check.phase, "Prüfen");
+  assert.equal(check.draft,"","Nach der Schlussprüfung wird nur die fertige Antwort benötigt.");
   assert.equal(check.tools,0);
   const answer=read("select text from messages order by id desc limit 1").text;
+  assert.ok(!answer.includes("Welcher Ort ist das Ziel"),"Es fehlt die Antwort von James.");
   console.log("Antwort",answer.slice(0,200));
   assert.match(answer,/\bGraz\b/i);
   console.log("Ausdauer mit Qwen 3.5 2B erfolgreich, ohne Konto und ohne Modellserver.");

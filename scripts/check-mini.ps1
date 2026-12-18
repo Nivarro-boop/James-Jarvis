@@ -210,6 +210,9 @@ try {
       Invoke-JamesControl 'Hinweis zeigen'
       $null=Find-JamesElement 'Neuer Auftrag' 'Button' 265
       $el=Find-JamesElement '*Bergsee*' 'Text'
+      if($el.Current.Name.TrimStart().StartsWith('[') -or $el.Current.Name.TrimStart().StartsWith('{')){
+         throw 'Technische Modellantwort statt lesbarem Hinweis.'
+      }
       $null=Find-JamesElement 'Lokale KI*' 'Text'
       Write-Host "GGUF-Fensterfrage im installierten James erfolgreich:" $el.Current.Name
     }
