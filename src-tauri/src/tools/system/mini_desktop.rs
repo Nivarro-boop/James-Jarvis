@@ -1,6 +1,7 @@
 //! Mini nimmt ausschließlich die Clientfläche des gewählten HWND auf.
 //! Keine Aufnahme des Monitorrechtecks, auch nicht als Ausweichlösung.
 mod beacon;
+mod focus;
 mod observe;
 use super::{encode_jpeg, fit_size, win, Capture};
 use crate::mini::{Action, Desktop, Frame, Point, Screen, Stop, Target};
@@ -22,10 +23,10 @@ use windows::Win32::{
         },
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{
-            GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
-            GetGUIThreadInfo, GetWindowDisplayAffinity, GetWindowLongW, GetWindowThreadProcessId,
-            IsHungAppWindow, IsIconic, IsWindowVisible, SetCursorPos, SetForegroundWindow,
-            WindowFromPoint, GA_ROOT, GUITHREADINFO, GWL_STYLE, PW_RENDERFULLCONTENT,
+            GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+            GetWindowDisplayAffinity, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+            IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint, GA_ROOT,
+            PW_RENDERFULLCONTENT,
         },
     },
 };
@@ -144,37 +145,6 @@ fn dimensions(hwnd: HWND) -> Result<(i32, i32)> {
         "Passe die Fenstergröße für die Aufnahme an."
     );
     Ok((w, h))
-}
-
-fn focus(hwnd: HWND) -> Result<HWND> {
-    let mut info = GUITHREADINFO {
-        cbSize: size_of::<GUITHREADINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        let thread = GetWindowThreadProcessId(hwnd, None);
-        ensure!(thread != 0, "{CHANGED}");
-        GetGUIThreadInfo(thread, &mut info)?;
-        ensure!(
-            info.hwndMenuOwner.is_invalid()
-                && info.hwndCapture.is_invalid()
-                && info.hwndMoveSize.is_invalid(),
-            "{FOCUS}"
-        );
-        if !info.hwndFocus.is_invalid() {
-            ensure!(GetAncestor(info.hwndFocus, GA_ROOT) == hwnd, "{FOCUS}");
-            let mut class = [0u16; 128];
-            let length = GetClassNameW(info.hwndFocus, &mut class).max(0) as usize;
-            if String::from_utf16_lossy(&class[..length])
-                .to_lowercase()
-                .contains("edit")
-                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & 0x20 != 0
-            {
-                bail!("Bitte bediene Passwortfelder selbst.");
-            }
-        }
-        Ok(info.hwndFocus)
-    }
 }
 
 fn pixels(hwnd: HWND, width: i32, height: i32) -> Result<Capture> {
@@ -338,7 +308,7 @@ fn send(hwnd: HWND, expected: &Frame, action: &Action, stop: &Stop, stamp: u32) 
             GetForegroundWindow() == hwnd && dimensions(hwnd)? == expected.native,
             "{FOCUS}"
         );
-        let focused = focus(hwnd)?;
+        let focused = focus::current(hwnd)?;
         if let Some((x, y)) = action.point() {
             let mut point = POINT {
                 x: (x as i32) * width / expected.width as i32,
@@ -363,10 +333,12 @@ fn send(hwnd: HWND, expected: &Frame, action: &Action, stop: &Stop, stamp: u32) 
             );
         } else {
             ensure!(
-                !focused.is_invalid()
-                    && focused.0 as isize == expected.focus
-                    && last_input()? == stamp,
-                "{FOCUS}"
+                !focused.is_invalid() && focused.0 as isize == expected.focus,
+                "Das aktive Feld passt nicht zur Vorschau. Wähle das Textfeld erneut und lade ein neues Bild."
+            );
+            ensure!(
+                last_input()? == stamp,
+                "Weitere Benutzereingabe erkannt. Mini hält an."
             );
         }
         check_keys()?;
@@ -392,7 +364,7 @@ impl Desktop for Windows {
         let _dpi = Pixels::new();
         let (hwnd, target) = find(window)?;
         let native = dimensions(hwnd)?;
-        let focus = focus(hwnd)?.0 as isize;
+        let focus = focus::expected(hwnd, &target.program)?.0 as isize;
         let image = pixels(hwnd, native.0, native.1)?;
         ensure!(
             find(window)?.1 == target && dimensions(hwnd)? == native,
@@ -442,6 +414,10 @@ impl Windows {
         let id = &expected.target.id;
         let (hwnd, target) = find(id)?;
         ensure!(target.control && target == expected.target, "{CHANGED}");
+        ensure!(
+            actions[0].point().is_some() || expected.focus != 0,
+            "Das Eingabefeld ist nicht eindeutig. Wähle es im Fenster und lade eine neue Vorschau."
+        );
         if let Action::Type { text } = &actions[0] {
             ensure!(
                 !matches!(
@@ -470,7 +446,7 @@ impl Windows {
                 if index > 0 {
                     std::thread::sleep(Duration::from_millis(330));
                     ensure!(find(id)?.1 == target, "{CHANGED}");
-                    context.focus = focus(hwnd)?.0 as isize;
+                    context.focus = focus::current(hwnd)?.0 as isize;
                 }
                 stop.check()?;
                 check_keys()?;
