@@ -643,3 +643,71 @@ fn duplicate_labels_prefer_the_real_control_in_both_orders() {
         );
     }
 }
+
+#[tokio::test]
+async fn local_question_formats_only_matching_visible_rows_as_readable_text() {
+    let screen = Screen {
+        spots: vec![
+            item("Suche", 10),
+            Spot {
+                role: Role::Button,
+                ..item("Merken", 40)
+            },
+            Spot {
+                role: Role::Title,
+                ..item("Bergsee", 70)
+            },
+        ],
+    };
+    let title = "Die Überschrift lautet „Bergsee“.";
+    for (response, expected) in [
+        (
+            r#"{"aktion":"antwort","text":"[3, \"Überschrift\", \"Bergsee\"]"}"#,
+            title,
+        ),
+        (r#"[3, "Überschrift", "Bergsee"]"#, title),
+        ("```json\n[[3,\"Überschrift\",\"Bergsee\"]]\n```", title),
+        (
+            r#"[[2,"Schaltfläche","Merken"],[3,"Überschrift","Bergsee"]]"#,
+            "Schaltfläche „Merken“\nDie Überschrift lautet „Bergsee“.",
+        ),
+        (r#"{"aktion":"antwort","text":"  Bergsee  "}"#, "Bergsee"),
+        ("Das Ziel ist Bergsee.", "Das Ziel ist Bergsee."),
+    ] {
+        let reply = decision::answer(&Local(response.into()), "Was steht hier?", &screen)
+            .await
+            .unwrap();
+        assert_eq!(reply.message, expected);
+        assert!(reply.action.is_none() && reply.spot.is_none() && !reply.more);
+    }
+}
+
+#[tokio::test]
+async fn invalid_or_mixed_model_rows_are_never_passed_on() {
+    let screen = Screen {
+        spots: vec![item("Suche", 10)],
+    };
+    for response in [
+        r#"[0,"Element","Suche"]"#,
+        r#"[2,"Element","Suche"]"#,
+        r#"[1,"Schaltfläche","Suche"]"#,
+        r#"[1,"Element","Anderer Text"]"#,
+        r#"[1,"Element","Suche","Weiter"]"#,
+        r#"[[1,"Element","Suche"],[2,"Element","Unbekannt"]]"#,
+        r#"{"aktion":"klick","nummer":1,"text":"Weiter","zusatz":true}"#,
+        "```json\n{\"aktion\":\"tippen\",\"text\":\"Weiter\"}\n```",
+        "[",
+        "[]",
+        "{}",
+        "```json\n```",
+    ] {
+        let reply = decision::answer(&Local(response.into()), "Was steht hier?", &screen)
+            .await
+            .unwrap();
+        assert!(
+            reply.message.contains("keine eindeutige Antwort"),
+            "{response}"
+        );
+        assert!(reply.action.is_none() && reply.spot.is_none() && !reply.more);
+    }
+}
