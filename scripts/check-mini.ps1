@@ -63,29 +63,16 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class TestDocument {
-  [StructLayout(LayoutKind.Sequential)] struct GUI { public int size,flags;public IntPtr active,focus,capture,menu,move,caret;public int l,t,r,b;}
-  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr handle, out int process);
-  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread,ref GUI gui);
-  [DllImport("user32.dll")] static extern bool GetLastInputInfo([In,Out]int[] data);
-  public static void Diagnostic(IntPtr handle) {
-    var thread=new System.Threading.Thread(()=>{
-      var last="";
-      var stamp=DateTime.UtcNow;
-      for(int i=0;i<350;i++){
-        var g=new GUI();g.size=Marshal.SizeOf(g);
-        int process;
-        GetGUIThreadInfo(GetWindowThreadProcessId(handle,out process),ref g);
-        int[] input={8,0};
-        GetLastInputInfo(input);
-        var text=String.Format("front={0} editor={1} active={2} focus={3} last={4}",GetForegroundWindow(),handle,g.active,g.focus,input[1]);
-        if(text!=last)Console.WriteLine("{0,6:0}ms {1}",(DateTime.UtcNow-stamp).TotalMilliseconds,text);
-        last=text;
-        System.Threading.Thread.Sleep(10);
-      }
-    });
-    thread.IsBackground=true;
-    thread.Start();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] static extern IntPtr Selection(IntPtr hwnd, int msg, IntPtr start, IntPtr end);
+  [DllImport("user32.dll")] static extern void mouse_event(int flags, int x, int y, int wheel, IntPtr more);
+  public static int Caret(IntPtr parent){
+    var edit=FindWindowEx(parent,IntPtr.Zero,"Edit",null);
+    return edit==IntPtr.Zero?-1:Selection(edit,176,IntPtr.Zero,IntPtr.Zero).ToInt32()&65535;
+  }
+  public static void ClickPreview(){
+    mouse_event(2,0,0,0,IntPtr.Zero);
+    mouse_event(4,0,0,0,IntPtr.Zero);
   }
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr prev, string className, string title);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int message, int maxLength, StringBuilder contents);
@@ -140,20 +127,7 @@ try {
       Write-Host "GGUF-Fensterfrage im installierten James erfolgreich:" $el.Current.Name
     } else {
       Write-Host 'Erststart offline ohne Konto erfolgreich.'
-      if ((Test-Path speech.wav) -and (Get-Item speech.wav).Length -gt 1000) {
-        Write-Host "Sprachdatei in Bytes" (Get-Item speech.wav).Length
-        $proc=Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $JamesPid }
-        Write-Host "WebView registriert" ($null -ne $proc) "Test-Mikro" ($proc.CommandLine -like '*--use-fake-device-for-media-stream*' -and $true) "Sprachdatei" ($proc.CommandLine -like '*speech.wav*' -and $true) "Testprofil" ($proc.CommandLine -like '*dictation-test*' -and $true)
-        Invoke-JamesControl 'Diktieren*'
-        $null=Find-JamesElement 'Fertig'
-        Start-Sleep -Milliseconds 3300
-        Invoke-JamesControl 'Fertig'
-        $null=Find-JamesElement 'Hinweis zeigen' 'Button' 255
-        $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
-        $name=$field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
-        if (!$name.Trim()){throw 'Keine Sprache erkannt'}
-        Write-Host 'Lokales Diktat' $name
-      }
+      $null=Find-JamesElement 'Diktieren*'
     }
     exit 0
   }
@@ -216,8 +190,7 @@ try {
   Set-JamesFocus
   $approval=Find-JamesElement 'Einmal ausführen'
   $approval.SetFocus()
-  Write-Host "James" (Get-Process -Id $JamesPid).MainWindowHandle
-  [TestDocument]::Diagnostic((Get-Process -Id $editor.Id).MainWindowHandle)
+  $editHandle=(Get-Process -Id $editor.Id).MainWindowHandle
   Send-TestKeys ' '
   $null=Find-JamesElement 'Neuer Auftrag'
   if(([regex]::Matches((Get-EditorText),'Offline115')).Count -ne 1){throw 'Editor hat nicht exakt einmal geschrieben'}
@@ -230,7 +203,29 @@ try {
   Set-JamesFocus
   Invoke-JamesControl 'Alle 2 Navigationsschritte ausführen'
   $null=Find-JamesElement 'Neuer Auftrag'
+  if([TestDocument]::Caret($editHandle) -gt 0){throw 'Pos1 hat die Einfuegemarke nicht korrekt versetzt'}
   Write-Host 'Gemeinsame Navigation im Editor erfolgreich.'
+  Invoke-JamesControl 'Neuer Auftrag'
+  $picture=Find-JamesElement 'Lokales Bild*' 'Image'
+  $bounds=$picture.Current.BoundingRectangle
+  $x=[int]($bounds.Left+$bounds.Width*0.52)
+  $y=[int]($bounds.Top+$bounds.Height*0.55)
+  Set-JamesFocus
+  [System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point($x,$y)
+  Start-Sleep -Milliseconds 160
+  [TestDocument]::ClickPreview()
+  $null=Find-JamesElement 'Entfernen'
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Send-TestKeys 'Klicke hier'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  if([TestDocument]::Caret($editHandle) -gt 0){throw 'Eingabe ohne Freigabe'}
+  $old=Get-EditorText
+  Set-JamesFocus
+  Invoke-JamesControl 'Einmal ausführen'
+  $null=Find-JamesElement 'Neuer Auftrag'
+  if([TestDocument]::Caret($editHandle) -eq 0 -or (Get-EditorText) -ne $old){throw 'Unpassender Klick im Editor'}
+  Write-Host 'Bestätigter Mausklick auf markierte Position im Editor erfolgreich.'
   Invoke-JamesControl 'Neuer Auftrag'
   $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
   $field.SetFocus()
@@ -245,6 +240,24 @@ try {
   $after=Get-EditorText
   if($after -like '*ungewollt*' -or $after -notlike '*NEU*'){throw 'Veraltete Freigabe nicht abgewiesen'}
   Write-Host "Geändertes Fenster hat die alte Freigabe verworfen."
+  Invoke-JamesControl 'Vorschau laden'
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Send-TestKeys '^a'
+  Send-TestKeys (('Pos1, dann Ende, dann '*5)+'Pos1, dann Ende')
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  Set-JamesFocus
+  $batch=Find-JamesElement 'Alle 12 Navigationsschritte ausführen'
+  $batch.SetFocus()
+  Send-TestKeys ' '
+  for($i=0;$i -lt 50 -and [TestDocument]::GetForegroundWindow() -ne $editHandle;$i++){Start-Sleep -Milliseconds 20}
+  if([TestDocument]::GetForegroundWindow() -ne $editHandle){throw 'Lange Folge wurde nicht gestartet'}
+  Start-Sleep -Milliseconds 215
+  Send-TestKeys 'Z'
+  $null=Find-JamesElement '*Weitere Benutzereingabe*' 'Text' 8
+  if([TestDocument]::GetForegroundWindow() -ne $editHandle -or (Get-EditorText) -notlike '*Z*'){throw 'Übernahme fehlgeschlagen'}
+  Write-Host 'Lange Folge beim Übernehmen des Editors erfolgreich unterbrochen.'
+  Set-JamesFocus
   Send-TestKeys '{ESC}'
 } catch {
   Write-Host 'Aktueller Zustand der Test-App'

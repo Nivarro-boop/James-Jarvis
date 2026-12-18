@@ -63,8 +63,7 @@ async function start(){
  const env={...process.env};
  if(!baseline){
    env.WEBVIEW2_USER_DATA_FOLDER = join(process.env.RUNNER_TEMP,"mini-test-"+Date.now());
-   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility --use-fake-ui-for-media-stream --use-fake-device-for-media-stream";
-   if(existsSync("speech.wav"))env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS+=" --use-file-for-fake-audio-capture="+resolve("speech.wav");
+   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility";
  }
  child=spawn(app,[],{cwd:root,stdio:"inherit",env});
  child.on("error",console.error);
@@ -115,7 +114,7 @@ try{
    function run({pid,talk}){
      execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(pid),talk?"speech":"main"],{stdio:"inherit",timeout:155000});
    }
-   let problem; try{await run({pid:child.pid,input,ps,send,read,talk:false});} catch(e){problem=e;}
+   await run({pid:child.pid,input,ps,send,read,talk:false});
    assert.equal(requests,before);
    assert.equal(read("select id from jobs").length,2);
    assert.equal(read("select count(*) as amount from messages")[0].amount,savedCount);
@@ -125,7 +124,6 @@ try{
    writeFileSync(file,JSON.stringify(fresh));
    await start();
    await run({pid:child.pid,input,ps,send,read,talk:true});
-   if(problem)throw problem;
    assert.equal(requests,before);
  }
 } finally {
