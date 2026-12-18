@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowRight, Check, ChevronRight, CircleStop, Crosshair, Eye, Layers, ListOrdered,
   LoaderCircle, LockKeyhole, Mic, Monitor, MousePointer2, Pin, PinOff, RefreshCw, RotateCcw,
@@ -88,8 +88,12 @@ export default function Mini({ initial, onClose, onSettings }: {
   }, [onClose]);
 
   useEffect(() => {
-    if (preview && document.activeElement === document.body) picker.current?.focus();
-  }, [preview]);
+    if (!preview || frozen) return;
+    const frame = requestAnimationFrame(() => {
+      if (dialog.current?.open && document.activeElement === document.body) picker.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [dialog, preview, frozen]);
 
   async function togglePin() {
     if (resizing) return;
@@ -127,18 +131,35 @@ export default function Mini({ initial, onClose, onSettings }: {
     void voice.start(held);
   }
 
-  return <dialog ref={dialog} className={pinned ? "jmini mini-pinned" : "jmini"} aria-labelledby="mini-title" onCancel={e => { e.preventDefault(); onClose(); }}
-    onKeyDown={e => {
-      if (e.nativeEvent.isComposing || e.repeat) return;
-      if (e.key.toLowerCase() === "l" && e.ctrlKey) { e.preventDefault(); picker.current?.focus(); }
-      if (e.key === "." && e.ctrlKey && point && !preview && !practice && !frozen) {
-        e.preventDefault();
-        voice.quiet();
-        void send({ kind: "point" });
-      }
-      if (e.key === "Enter" && e.ctrlKey) { e.preventDefault(); start(); }
-      if (e.key === "F8" && preview && mic && !frozen) { e.preventDefault(); listen(true); }
-    }}>
+  // Wenn ein Steuerelement während einer Aufnahme deaktiviert wird, kann der
+  // Fokus beim Dokument liegen. Kürzel gelten nur im offenen Mini-Dialog.
+  const hotkey = useEffectEvent((event: KeyboardEvent) => {
+    const modal = dialog.current;
+    if (!modal?.open || event.defaultPrevented || event.isComposing || event.repeat) return;
+    if (document.activeElement !== document.body && !modal.contains(document.activeElement)) return;
+    if (event.ctrlKey && event.key.toLowerCase() === "l") {
+      event.preventDefault();
+      picker.current?.focus();
+    } else if (event.ctrlKey && event.key === "." && point && !preview && !practice && !frozen) {
+      event.preventDefault();
+      voice.quiet();
+      void send({ kind: "point" });
+    } else if (event.ctrlKey && event.key === "Enter") {
+      event.preventDefault();
+      start();
+    } else if (event.key === "F8" && preview && mic && !frozen) {
+      event.preventDefault();
+      listen(true);
+    }
+  });
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => hotkey(event);
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+
+  return <dialog ref={dialog} className={pinned ? "jmini mini-pinned" : "jmini"} aria-labelledby="mini-title" onCancel={e => { e.preventDefault(); onClose(); }}>
     <header data-tauri-drag-region>
       <Logo/><h2 id="mini-title" data-tauri-drag-region>James <span data-tauri-drag-region>Mini</span></h2>
       <span className="mini-local"><i/> Offline</span>
