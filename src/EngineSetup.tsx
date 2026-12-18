@@ -1,15 +1,13 @@
 import { useEffect, useState } from "react";
 import { getBackend, type EngineState } from "./backend";
-import { FEATURED, STANDARD_MODEL, formatBytes, modelTitle } from "./modelsLogic";
+import { JAMES_MODELS, STANDARD_MODEL, formatBytes, jamesLabel, modelTitle } from "./modelsLogic";
 import { useStore } from "./store";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
-const STANDARD = FEATURED.find(m => m.model === STANDARD_MODEL)!;
-const standardSize = `${(STANDARD.size / 1e9).toLocaleString("de-AT", { maximumFractionDigits: 1 })} GB`;
 
 /**
  * KI direkt in James (eingebaute Engine): zeigt, ob das gewählte Modell auf dem PC liegt, und lädt
- * das Standardmodell nur auf Knopfdruck. Startet kein anderes Programm und lädt nichts in den Speicher.
+ * das gewählte Modell nur auf Knopfdruck. Startet kein anderes Programm und lädt nichts in den Speicher.
  */
 export function EngineSetup({ model, onModel, onReady, onModels, onboarding }: {
   model: string;
@@ -24,11 +22,13 @@ export function EngineSetup({ model, onModel, onReady, onModels, onboarding }: {
   const progress = useStore(s => s.modelDownload);
   const files = (engine?.files ?? []).filter(f => !f.incomplete);
   const chosen = model || STANDARD_MODEL;
+  const selected = (JAMES_MODELS.find(m => m.file === chosen) ?? JAMES_MODELS[0]).entry;
+  const standardSize = formatBytes(selected.size);
   const ready = files.some(f => f.file === chosen);
   // Läuft schon ein Download aus dem Modelle-Fenster, zeigt die Karte ihn auch an.
   const elsewhere = !busy && !!engine?.pulling && engine.pulling.kind !== "compress";
   const downloading = busy || elsewhere;
-  const loadingName = elsewhere && engine?.pulling ? modelTitle(engine.pulling.model) : STANDARD.name;
+  const loadingName = elsewhere && engine?.pulling ? modelTitle(engine.pulling.model) : selected.name;
 
   const load = async () => {
     try { setEngine(await (await getBackend()).engineModels()); }
@@ -42,15 +42,11 @@ export function EngineSetup({ model, onModel, onReady, onModels, onboarding }: {
     return () => window.clearInterval(timer);
   }, [elsewhere]);
   useEffect(() => { onReady(ready); }, [ready]);
-  // Liegt das gewählte Modell nicht hier, aber ein anderes: das nehmen.
-  useEffect(() => {
-    if (engine && !ready && files.length > 0) onModel(files.some(f => f.file === STANDARD_MODEL) ? STANDARD_MODEL : files[0].file);
-  }, [engine]);
 
   const download = async () => {
     setBusy(true); setError("");
     try {
-      const file = await (await getBackend()).engineDownload(STANDARD.repo, STANDARD.quant);
+      const file = await (await getBackend()).engineDownload(selected.repo, selected.quant);
       onModel(file);
     } catch (e) { setError(messageOf(e)); }
     finally { setBusy(false); await load(); }
@@ -67,11 +63,12 @@ export function EngineSetup({ model, onModel, onReady, onModels, onboarding }: {
         <button type="button" className="link-btn" onClick={cancel}>Abbrechen</button></span>
       : ready ? <span className="connection">Bereit · {modelTitle(chosen)}</span>
       : <div className="setting-actions">
-        <button type="button" className="primary" onClick={() => void download()}>{STANDARD.name} laden ({standardSize}, einmalig)</button>
+        <button type="button" className="primary" onClick={() => void download()}>{selected.name} laden ({standardSize}, einmalig)</button>
       </div>}
     {error && <p className="local-error">{error}</p>}
-    {files.length > 1 && <label>Modell<select value={chosen} onChange={e => onModel(e.target.value)}>
-      {files.map(f => <option key={f.file} value={f.file}>{modelTitle(f.file)} · {formatBytes(f.size)}</option>)}</select></label>}
+    <label>Modell<select disabled={downloading} value={chosen} onChange={e => onModel(e.target.value)}>
+      {JAMES_MODELS.map(m => <option key={m.file} value={m.file}>{jamesLabel(m.file)} · {m.detail}{files.some(f => f.file === m.file) ? "" : " · Download nötig"}</option>)}
+      {files.filter(f => !JAMES_MODELS.some(m => m.file === f.file)).map(f => <option key={f.file} value={f.file}>{modelTitle(f.file)} · {formatBytes(f.size)}</option>)}</select></label>
     {onModels && !onboarding && <div className="setting-actions"><button type="button" onClick={onModels}>Weitere Modelle (Hugging Face) …</button></div>}
   </div>;
 }

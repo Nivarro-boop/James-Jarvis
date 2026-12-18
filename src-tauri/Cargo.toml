@@ -1,19 +1,40 @@
 [package]
 name = "jarvis"
-version = "1.1.1"
+version = "1.3.0"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
+default-run = "jarvis"
 
 [lib]
 name = "jarvis_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Native Spracherkennung (Whisper über ONNX Runtime) ist Teil der normalen App.
+# Vulkan lässt die eingebaute KI auf der Grafikkarte rechnen (Grafikspeicher statt nur Prozessor).
+# Beim Bauen wird dafür das Vulkan SDK benötigt (VULKAN_SDK); zur Laufzeit genügt der Grafiktreiber.
+default = ["native-voice", "vulkan"]
+vulkan = ["llama-cpp-2/vulkan"]
+# Native Oberfläche mit Slint statt WebView (Programm james-native), siehe docs/NATIVE-OBERFLAECHE.md.
+native-ui = ["dep:dirs", "dep:slint", "dep:slint-build"]
+native-voice = ["dep:ort", "dep:rodio", "dep:rustfft"]
+
+[[bin]]
+name = "jarvis"
+path = "src/main.rs"
+
+[[bin]]
+name = "james-native"
+path = "src/bin/james-native.rs"
+required-features = ["native-ui"]
+
 [build-dependencies]
+slint-build = { version = "1", optional = true }
 zip = { version = "4", default-features = false }
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
@@ -49,16 +70,25 @@ llama-cpp-2 = { version = "0.1.161", features = ["dynamic-backends"] }
 # Für das Komprimieren von Modellen (llama_model_quantize); dieselbe Fassung wie llama-cpp-2.
 llama-cpp-sys-2 = "0.1.161"
 minijinja = { version = "2", features = ["json", "loop_controls"] }
+# Native Stimme: Sprachausgabe (Supertonic) und Spracherkennung (Whisper) mit ONNX Runtime,
+# Wiedergabe direkt über den Lautsprecher (WASAPI) statt im WebView.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-31"] }
+rodio = { version = "0.23", optional = true, default-features = false, features = ["playback", "wav", "mp3"] }
+rustfft = { version = "6", optional = true }
+dirs = { version = "7", optional = true }
+slint = { version = "1", optional = true }
 minijinja-contrib = { version = "2", features = ["pycompat"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
   "Win32_Foundation",
+  "Devices_Radios",
   "Foundation_Collections",
   "Data_Pdf",
   "Globalization",
   "Graphics_Imaging",
   "Media_Ocr",
+  "Media_SpeechSynthesis",
   "Storage_Streams",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
@@ -74,12 +104,25 @@ windows = { version = "0.58", features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Power",
+  "Win32_System_Registry",
   "Win32_System_Shutdown",
   "Win32_System_Threading",
   "Win32_UI_HiDpi",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Entwicklungs-Builds klein halten: Ohne volle Debug-Infos für fremde Crates wuchs target/ auf
+# fast 100 GB. Eigener Code behält Zeilennummern für Backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# llama.cpp auch in Tests optimiert bauen: kleinere Objektdateien und echte Modelltests laufen schneller.
+[profile.dev.package.llama-cpp-sys-2]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

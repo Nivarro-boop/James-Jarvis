@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CaptureEpoch, SpeechActivity, interpretWake } from "../src/voiceLogic.ts";
+import { CaptureEpoch, SpeechActivity, interpretWake, mightBeWake } from "../src/voiceLogic.ts";
 import { speechPassages } from "../src/speech.ts";
 
 test("stale captures remain invalid after a restart", () => {
@@ -69,6 +69,25 @@ test("quiet speech and a resumed phrase honor the chosen pause length", () => {
   assert.equal(capture.finished(3800, 2000), true);
 });
 
+test("steady background noise after speech still ends the recording at the pause", () => {
+  const capture = new SpeechActivity();
+  let t = 0;
+  for (let i = 0; i < 6; i++) capture.observe(0.002, t += 90);
+  // Spoken command, then a laptop fan or automatic gain lifts the floor above the old release threshold.
+  for (let i = 0; i < 15; i++) capture.observe(0.06, t += 90);
+  assert.equal(capture.detected, true);
+  const lastWord = t;
+  for (let i = 0; i < 20; i++) capture.observe(0.012, t += 90);
+  assert.equal(capture.finished(lastWord + 1300, 1300), true);
+  // A quiet word in the same noise keeps the phrase open.
+  const speaking = new SpeechActivity();
+  t = 0;
+  for (let i = 0; i < 6; i++) speaking.observe(0.002, t += 90);
+  for (let i = 0; i < 10; i++) speaking.observe(0.05, t += 90);
+  for (let i = 0; i < 5; i++) speaking.observe(0.03, t += 90);
+  assert.equal(speaking.finished(t + 100, 1300), false);
+});
+
 test("narration groups short German sentences and removes code before splitting", () => {
   assert.deepEqual(speechPassages("Guten Morgen. Alles klar?\n```rust\nfn main() {}\n```\nBis bald!"), ["Guten Morgen. Alles klar? Bis bald!"]);
   assert.deepEqual(speechPassages("Heute z. B. Regen.\nMorgen Sonne."), ["Heute zum Beispiel Regen. Morgen Sonne."]);
@@ -126,6 +145,13 @@ test("wake word tolerates greetings and typical Whisper spellings", () => {
 test("wake follow-up survives transcription latency", () => {
   assert.equal(interpretWake("Wie spät ist es?", 12000, 20000, 10000).command, "Wie spät ist es?");
   assert.equal(interpretWake("Hey, James, lies vor.", 0, 1).command, "lies vor.");
+  assert.equal(interpretWake("Hey Jame, wie geht's dir?", 0, 1).command, "wie geht's dir?");
+  assert.equal(interpretWake("Hey Jens, mach das Licht an.", 0, 1).command, "mach das Licht an.");
+  assert.deepEqual(interpretWake("Jens kommt morgen", 0, 1), { command: "", armedUntil: 0 });
+  // So schreibt Whisper Small den Satz: mit Satzzeichen nach Gruß und Name.
+  assert.equal(interpretWake("Hey, James! Mach das Licht im Wohnzimmer an!", 0, 1).command, "Mach das Licht im Wohnzimmer an!");
+  assert.equal(interpretWake("Wie geht's dir, James?", 0, 1).command, "Wie geht's dir?");
+  assert.equal(interpretWake("Mach das Licht an James", 0, 1).command, "Mach das Licht an");
 });
 
 test("dates sound like dates in German speech", async () => {
@@ -325,4 +351,30 @@ test("speech span measures only the spoken part of a recording", () => {
   for (let i = 0; i < 10; i++) speech.observe(0.05, t += 100);
   for (let i = 0; i < 5; i++) speech.observe(0.001, t += 100);
   assert.ok(speech.spokenMs >= 800 && speech.spokenMs <= 1000, String(speech.spokenMs));
+});
+
+test("quick recognition hands likely wake words to the exact model", () => {
+  for (const heard of ["Hey James, wie spät ist es?", "Hey Jens", "Hallo.", "Dschejms", "Chames, mach Musik"]) assert.ok(mightBeWake(heard), heard);
+  for (const noise of ["Untertitel im Auftrag des ZDF.", "Vielen Dank.", "Und dann haben wir das gemacht."]) assert.ok(!mightBeWake(noise), noise);
+});
+
+test("steady background noise raises the threshold of the next recording", () => {
+  // Ein Lüfter rauscht gleichmäßig mit 0.012: In der ersten Aufnahme zählt er noch als Sprache.
+  const first = new SpeechActivity();
+  for (let t = 0; t <= 2000; t += 80) first.observe(0.012, t);
+  assert.equal(first.detected, true);
+  // Die nächste Aufnahme kennt das Rauschen und hört nur noch lautere Stimmen.
+  const next = new SpeechActivity(first.noiseFloor);
+  for (let t = 0; t <= 2000; t += 80) next.observe(0.012, t);
+  assert.equal(next.detected, false);
+  for (let t = 2080; t <= 2600; t += 80) next.observe(0.06, t);
+  assert.equal(next.detected, true);
+  // Sehr lautes Rauschen hebt die Schwelle nur begrenzt: Lautes Sprechen kommt immer durch.
+  assert.ok(new SpeechActivity(1).noiseFloor <= 0.03);
+});
+
+test("alarms are recognised by their mark and lose it for display", async () => {
+  const { splitAlarm, ALARM_MARK } = await import("../src/alarmLogic.ts");
+  assert.deepEqual(splitAlarm(`${ALARM_MARK}Aufstehen`), { alarm: true, text: "Aufstehen" });
+  assert.deepEqual(splitAlarm("Wäsche aufhängen"), { alarm: false, text: "Wäsche aufhängen" });
 });

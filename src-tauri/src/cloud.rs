@@ -386,6 +386,11 @@ fn chunks(records: &[CloudRecord]) -> Vec<&[CloudRecord]> {
     chunks
 }
 
+/// Online-Stimmen, die pro vorgelesener Antwort über einen API-Schlüssel abrechnen können.
+fn paid_voice_engine(engine: &Value) -> bool {
+    matches!(engine.as_str(), Some("openai" | "google"))
+}
+
 fn settings_snapshot(settings: &Settings) -> Value {
     let all = serde_json::to_value(settings).unwrap_or_default();
     let mut picked = serde_json::Map::new();
@@ -964,6 +969,10 @@ impl Cloud {
             let mut changed = false;
             for key in SYNCED_SETTINGS {
                 if let Some(remote) = record.data.get(*key) {
+                    // Eine kostenpflichtige Online-Stimme wählt man auf jedem PC selbst.
+                    if *key == "tts_engine" && paid_voice_engine(remote) {
+                        continue;
+                    }
                     if value[*key] != *remote {
                         value[*key] = remote.clone();
                         changed = true;
@@ -1341,6 +1350,16 @@ mod tests {
         assert!(snapshot.get("provider").is_none());
         settings.provider = "ollama".into();
         assert_eq!(settings_snapshot(&settings), snapshot);
+    }
+
+    #[test]
+    fn paid_voices_stay_on_their_pc() {
+        assert!(paid_voice_engine(&json!("openai")));
+        assert!(paid_voice_engine(&json!("google")));
+        for free in ["james", "martin", "qwen", "system", ""] {
+            assert!(!paid_voice_engine(&json!(free)));
+        }
+        assert!(!paid_voice_engine(&Value::Null));
     }
 
     /// Nachgebautes Supabase: Anmeldung, Holen mit Seitenmarke und Hochladen mit Zeilenschutz.

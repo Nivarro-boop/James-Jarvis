@@ -8,6 +8,14 @@ use async_trait::async_trait;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use serde_json::{json, Value};
 
+/// Kennzeichen eines Weckers im Erinnerungstext: Die Oberfläche klingelt dann, bis der Nutzer ihn ausschaltet.
+pub const ALARM_MARK: &str = "⏰ ";
+
+/// Ist diese Erinnerung ein Wecker? Liefert dann den Text ohne Kennzeichen.
+pub fn alarm_text(text: &str) -> Option<&str> {
+    text.strip_prefix(ALARM_MARK)
+}
+
 pub fn unix_now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -28,7 +36,7 @@ pub fn local_stamp(unix: i64) -> String {
 }
 
 /// Ortszeit → Unix-Sekunden. In einer Lücke der Sommerzeit gilt die nächste gültige Stunde.
-fn local_unix(time: NaiveDateTime) -> Result<i64> {
+pub fn local_unix(time: NaiveDateTime) -> Result<i64> {
     Local
         .from_local_datetime(&time)
         .earliest()
@@ -221,7 +229,8 @@ impl Tool for SetReminder {
     }
     fn description(&self) -> &'static str {
         "Erinnert den Nutzer zu einer Zeit mit Windows-Benachrichtigung und Ansage, auch wenn das Fenster verborgen ist. \
-         Entweder in_minutes (relativ) oder at (HH:MM heute bzw. morgen, oder JJJJ-MM-TT HH:MM)."
+         Entweder in_minutes (relativ) oder at (HH:MM heute bzw. morgen, oder JJJJ-MM-TT HH:MM). \
+         Für einen Wecker („weck mich um 7“) alarm = true: Er klingelt, bis der Nutzer ihn ausschaltet."
     }
     fn parameters(&self) -> Value {
         json!({
@@ -229,15 +238,26 @@ impl Tool for SetReminder {
             "properties": {
                 "text": { "type": "string", "description": "Woran erinnert wird, kurz, z. B. 'Wäsche aufhängen'" },
                 "in_minutes": { "type": "integer", "description": "In so vielen Minuten, 1 bis 525600" },
-                "at": { "type": "string", "description": "Uhrzeit HH:MM oder Datum und Uhrzeit JJJJ-MM-TT HH:MM" }
+                "at": { "type": "string", "description": "Uhrzeit HH:MM oder Datum und Uhrzeit JJJJ-MM-TT HH:MM" },
+                "alarm": { "type": "boolean", "description": "true = Wecker, klingelt bis zum Ausschalten" }
             },
             "required": ["text"]
         })
     }
     fn label(&self, args: &Value) -> String {
+        if args["alarm"].as_bool() == Some(true) {
+            return format!("Wecker: {}", text_arg(args, "at"));
+        }
         format!("Erinnerung: {}", text_arg(args, "text"))
     }
+    fn repair(&self, args: &mut Value, _request: &str) {
+        // Ein Wecker braucht keinen eigenen Text.
+        if args["alarm"].as_bool() == Some(true) && text_arg(args, "text").is_empty() {
+            args["text"] = json!("Aufstehen");
+        }
+    }
     async fn run(&self, args: Value, ctx: &ToolCtx) -> Result<Outcome> {
+        let alarm = args["alarm"].as_bool() == Some(true);
         let text = learn_text(&args["text"], 200, "Der Erinnerungstext", true)?;
         let now = unix_now();
         let due = if let Some(minutes) = args["in_minutes"].as_i64() {
@@ -257,6 +277,16 @@ impl Tool for SetReminder {
         } else {
             bail!("Bitte in_minutes oder at angeben.");
         };
+        if alarm {
+            let id = ctx.db.add_reminder(&format!("{ALARM_MARK}{text}"), due)?;
+            return reminders_outcome(
+                format!(
+                    "Wecker {id} gestellt: {} Uhr („{text}“). Er klingelt, bis du ihn ausschaltest; James muss dafür laufen.",
+                    local_stamp(due)
+                ),
+                ctx,
+            );
+        }
         let id = ctx.db.add_reminder(&text, due)?;
         reminders_outcome(
             format!(

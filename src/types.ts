@@ -7,6 +7,7 @@ export type UiEvent =
   | { type: "user_text"; text: string; source: string; attachments?: AttachmentSummary[] }
   | { type: "assistant_delta"; turn: number; text: string }
   | { type: "assistant_done"; turn: number; text: string }
+  | { type: "ticket_search"; turn: number; query: string; cinema: boolean }
   | { type: "speak"; turn: number; text: string }
   | { type: "stop_speaking" }
   | { type: "conversation_cleared" }

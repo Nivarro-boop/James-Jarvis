@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, Cloud, Cpu, Download, Heart, KeyRound, Layers, MemoryStick, MessageCircle, Plus, Search, Shrink, Sparkles, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, Cloud, Cpu, Download, Heart, KeyRound, Layers, MemoryStick, MessageCircle, Plus, Search, Shrink, Trash2, X } from "lucide-react";
 import { getBackend, type EngineState, type HubDetails, type HubModel } from "./backend";
-import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
+import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
 import { useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import { KEY_PROVIDERS, keyProvider, onlineState, type KeyProvider } from "./cloudProviders";
 import { verifyAndSaveKey } from "./setupLogic";
 import "./history.css";
+import { JAMES_MODELS, autoCloudReset, localPlan } from "./modelsLogic";
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const SORTS: [string, string][] = [["trending", "Beliebt gerade"], ["downloads", "Meiste Downloads"], ["likes", "Meiste Likes"], ["updated", "Neueste"]];
@@ -146,11 +147,18 @@ export function Models({ onClose }: { onClose: () => void }) {
     const current = useStore.getState().settings;
     await saveSettings({ provider, models: { ...current.models, [provider]: model } });
   }, `James antwortet jetzt mit ${label}.`);
+  // Ohne Zugang fällt James auf den PC zurück. Die Automatik wird dabei ausgeschaltet, damit ein früher
+  // gewählter kostenpflichtiger API-Anbieter nicht unbemerkt wieder schwere Fragen bekommt.
+  const dropProvider = async (provider: string) => {
+    const current = useStore.getState().settings;
+    const patch = autoCloudReset(current.provider, current.auto_cloud, provider);
+    if (patch) await saveSettings(patch);
+  };
   const disconnectChatgpt = () => act(async () => {
     await (await getBackend()).disconnectChatgpt();
     await refreshSecrets();
     setChatModels([]);
-    if (useStore.getState().settings.provider === "chatgpt") await saveSettings({ provider: "local" });
+    await dropProvider("chatgpt");
   }, "Von ChatGPT abgemeldet.");
   const saveKey = (provider: KeyProvider) => act(async () => {
     await verifyAndSaveKey(await getBackend(), provider, keyInput);
@@ -160,13 +168,19 @@ export function Models({ onClose }: { onClose: () => void }) {
   const removeKey = (provider: KeyProvider) => act(async () => {
     await (await getBackend()).setSecret(`${provider}_api_key`, "");
     await refreshSecrets();
-    if (useStore.getState().settings.provider === provider) await saveSettings({ provider: "local" });
+    await dropProvider(provider);
   }, `Schlüssel für ${keyProvider(provider)?.name} entfernt.`);
 
   const realSystem = engine?.system ?? null;
-  // Die Engine rechnet derzeit auf dem Prozessor: Für die Einschätzung zählt nur der Arbeitsspeicher.
+  // Ist gerade ein Modell geladen, zählt seine tatsächliche Aufteilung; sonst die Fähigkeit des PCs.
+  const loadedModel = engine?.loaded ?? null;
+  const onGpu = loadedModel ? (loadedModel.gpu_layers ?? 0) > 0 : !!engine?.gpu;
+  // Mit Grafikbeschleunigung zählt der Grafikspeicher bei der Einschätzung mit.
   const system = engineSystem(realSystem, engine?.gpu ?? false);
   const files = engine?.files ?? [];
+  const planned = files.filter(f => !f.incomplete).map(f => ({ file: f.file, size: f.size, plan: localPlan(f.size, system) }))
+    .filter(f => f.plan?.fits).sort((a, b) => b.size - a.size)[0];
+  const plan = planned?.plan;
   const installedNames = new Set(files.filter(f => !f.incomplete).map(f => f.file));
   const downloading = !!pulling;
 
@@ -179,7 +193,7 @@ export function Models({ onClose }: { onClose: () => void }) {
     <div className="settings-scroll models-scroll">
       {realSystem && realSystem.ram > 0 && <dl className="models-system" aria-label="Dieser PC">
         <div><dt>Arbeitsspeicher</dt><dd>{formatBytes(realSystem.ram)}</dd></div>
-        <div><dt>Rechnet auf</dt><dd>{engine?.gpu ? "Grafikkarte" : "Prozessor"}</dd></div>
+        <div><dt>Rechnet auf</dt><dd>{onGpu ? "Grafikkarte und Prozessor" : "Prozessor"}</dd></div>
         {realSystem.disk_free > 0 && <div><dt>Frei für Modelle</dt><dd>{formatBytes(realSystem.disk_free)}</dd></div>}
       </dl>}
 
@@ -195,9 +209,37 @@ export function Models({ onClose }: { onClose: () => void }) {
       {notice && <p className="settings-notice" role="status">{notice}</p>}
 
       {details ? variantsView() : <>
+        <section className="models-section" aria-label="James auswählen">
+          <h3>James <small>Qwen 3.5 · lokal</small></h3>
+          <div className="james-tiers">
+            {JAMES_MODELS.map(({ file, tier, size, detail, entry }) => {
+              const installed = installedNames.has(file);
+              const selected = installed && file === active;
+              const blocked = !installed && (!hasSpace(entry.size, system?.disk_free ?? 0) || modelFit(entry.size, system, mode) === "too_big");
+              return <button type="button" key={file} aria-pressed={selected}
+                disabled={!engine || busy || downloading || selected || blocked}
+                onClick={() => void (installed ? use(file) : download(entry.repo, entry.quant))}>
+                <strong>{tier} · {size}</strong><small>{detail}</small>
+                <span>{selected ? "✓ Aktiv" : installed ? "Verwenden" : blocked ? "Zu wenig Speicher" : "Laden · " + downloadSize(entry.size)}</span>
+              </button>;
+            })}
+          </div>
+        </section>
         {engine && <section className="models-section">
+          {plan && <div className="setting-card">
+            <h3><Layers size={17} /> Strata · automatischer Speicherplan</h3>
+            <p>Größtes passendes Modell auf diesem PC <strong>{modelTitle(planned.file)}</strong></p>
+            <p className="muted">Geschätzt {formatBytes(plan.gpu)} Grafikspeicher und {formatBytes(plan.ram)} RAM · {plan.mode === "extra" ? "8.192 Tokens · Q4" : "12.288 Tokens · Q8"} für den Kontext. Die Engine verteilt die Schichten beim Laden nach freiem Speicher.</p>
+            <button type="button" className="primary" disabled={busy || downloading || (active === planned.file && mode === plan.mode)}
+              onClick={() => void act(async () => {
+                await saveSettings({ provider: "local", memory_mode: plan.mode, models: { ...useStore.getState().settings.models, local: planned.file } });
+                await (await getBackend()).warmLocalModel();
+              }, "Speicherplan aktiviert. James bereitet das Modell vor.")}>
+              {active === planned.file && mode === plan.mode ? "Speicherplan aktiv" : "Modell und Speicherplan aktivieren"}
+            </button>
+          </div>}
           <h3>Auf diesem PC <small>laufen direkt in James, ohne Ollama</small></h3>
-          {files.length === 0 ? <p className="muted">Noch keine Modelle. Unten „{modelTitle(STANDARD_MODEL)}“ laden: {downloadSize(FEATURED.find(m => m.model === STANDARD_MODEL)?.size ?? 0)}, läuft auf fast jedem PC.</p>
+          {files.length === 0 ? <p className="muted">Noch keine Modelle. Wähle oben Standard · 2B für den schnellen Start.</p>
             : <ul className="models-list">{files.map(f => <li key={f.file} className={f.file === active ? "active" : ""}>
               <span className="models-name"><strong>{modelTitle(f.file)}</strong>
                 <small>{[f.quant, formatBytes(f.size), f.incomplete ? "unvollständig, bitte neu laden" : ""].filter(Boolean).join(" · ")}</small></span>
@@ -258,7 +300,7 @@ export function Models({ onClose }: { onClose: () => void }) {
         <li className={`online-card${provider === "chatgpt" ? " active" : ""}`}>
           <MessageCircle aria-hidden="true" />
           <span className="models-name"><strong>ChatGPT-Konto</strong>
-            <small>{secrets.chatgpt ? onlineState(true, provider === "chatgpt") : "Mit deinem ChatGPT-Plan, ohne API-Schlüssel"}</small></span>
+            <small>{secrets.chatgpt ? onlineState(true, provider === "chatgpt") : "Mit deinem ChatGPT-Abo, ohne API-Schlüssel und ohne Kosten pro Frage"}</small></span>
           <span className="setting-actions">
             {!secrets.chatgpt ? <button type="button" className="primary" disabled={busy} onClick={() => void connectChatgpt()}>
               {busy ? "Warte auf Anmeldung …" : "Mit ChatGPT anmelden"}</button>
@@ -320,35 +362,33 @@ export function Models({ onClose }: { onClose: () => void }) {
       <div className="loaded-card">
         <MemoryStick aria-hidden="true" />
         {!loaded ? <span className="muted">Gerade ist kein Modell geladen. Der Arbeitsspeicher ist frei; James lädt das Modell erst bei der nächsten Frage.</span>
-          : <span className="loaded-list"><span><strong>{modelTitle(loaded.file)}</strong> belegt rund {formatBytes(loaded.size)} Arbeitsspeicher</span></span>}
+          : <span className="loaded-list"><span><strong>{modelTitle(loaded.file)}</strong> belegt rund {formatBytes(loaded.size)} Speicher</span>
+            <span>{loaded.gpu_layers ? `rechnet mit ${loaded.gpu_layers} von ${loaded.layers ?? loaded.gpu_layers} Schichten auf der Grafikkarte` : "rechnet auf dem Prozessor"}</span></span>}
         {loaded && <button type="button" disabled={busy} onClick={() => void unload()}>Jetzt freigeben</button>}
       </div>
     </section>;
   }
 
   function featuredView() {
-    const standard = standardModel(system, mode);
     // Stärker als der Standard und läuft hier trotzdem flüssig: als Hinweis markiert.
     const strongest = featuredPick(FEATURED, system, mode)?.model;
     return <section className="models-section" aria-labelledby="featured-title">
       <h3 id="featured-title">Empfohlene Modelle <small>laufen komplett auf diesem PC, ohne Internet</small></h3>
-      {/* Der Standard steht vorn, der Rest von groß nach klein. */}
-      <ul className="featured-grid">{[...FEATURED].sort((a, b) => Number(b.model === standard) - Number(a.model === standard))
-        .map(m => featuredCard(m, m.model === standard, m.model === strongest && m.model !== standard))}</ul>
+      <ul className="featured-grid">{FEATURED.filter(m => !JAMES_MODELS.some(j => j.file === m.model))
+        .map(m => featuredCard(m, m.model === strongest))}</ul>
     </section>;
   }
 
-  function featuredCard(m: FeaturedModel, picked: boolean, strongest: boolean) {
+  function featuredCard(m: FeaturedModel, strongest: boolean) {
     const fit = modelFit(m.size, system, mode);
     const space = hasSpace(m.size, system?.disk_free ?? 0);
     const installed = installedNames.has(m.model);
     const label = fitLabel(fit, !!m.active);
     const missingRam = ramNeeded(m.size, system, mode);
     const tight = isTight(m.size, system, mode);
-    return <li key={m.model} className={`featured-card${picked ? " picked" : ""}${m.model === active ? " active" : ""}${fit === "too_big" ? " too-big" : ""}`}>
+    return <li key={m.model} className={`featured-card${m.model === active ? " active" : ""}${fit === "too_big" ? " too-big" : ""}`}>
       <div className="featured-head">
         <span className="featured-title"><strong>{m.name}</strong><small>{m.maker}</small></span>
-        {picked && <em className="models-badge"><Sparkles aria-hidden="true" /> Standard</em>}
         {strongest && <em className="models-badge subtle">Stärkstes für diesen PC</em>}
       </div>
       <p className="featured-about">{m.about}</p>
@@ -367,7 +407,7 @@ export function Models({ onClose }: { onClose: () => void }) {
       <div className="featured-actions">
         {installed ? (m.model === active ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
           : <button type="button" className="primary" disabled={busy} onClick={() => void use(m.model)}>Verwenden</button>)
-          : <button type="button" className={picked ? "primary" : ""} disabled={downloading || busy || !engine || !space || fit === "too_big"}
+          : <button type="button" disabled={downloading || busy || !engine || !space || fit === "too_big"}
             onClick={() => void download(m.repo, m.quant)}><Download aria-hidden="true" /> Laden</button>}
       </div>
     </li>;

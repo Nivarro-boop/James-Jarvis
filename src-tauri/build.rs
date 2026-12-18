@@ -60,6 +60,13 @@ fn bundle_engine_libs() {
 fn main() {
     use std::io::Write;
     bundle_engine_libs();
+    // Native Oberfläche: die .slint-Dateien werden beim Bauen zu Rust-Code.
+    #[cfg(feature = "native-ui")]
+    slint_build::compile_with_config(
+        "ui/app.slint",
+        slint_build::CompilerConfiguration::new().with_style("fluent-dark".into()),
+    )
+    .expect("Slint-Oberfläche übersetzen");
     let planner = "products/Umzugskisten-Planer.html";
     println!("cargo:rerun-if-changed={planner}");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -112,6 +119,15 @@ fn main() {
             "models_unload",
             "models_compress",
             "ollama_restart",
+            "cinema_schedule",
+            "ticket_search",
+            "wallet_start",
+            "wallet_active",
+            "phone_pair",
+            "phone_status",
+            "phone_send",
+            "phone_mail_pair",
+            "phone_mail_send",
             "engine_models",
             "engine_download",
             "engine_delete",
@@ -138,6 +154,11 @@ fn main() {
             "disconnect_google",
             "start_live",
             "transcribe_audio",
+            "stt_native_missing",
+            "stt_native_import",
+            "stt_native_prepare",
+            "stt_native_recognize",
+            "stt_native_keep",
             "preview_voice",
             "synthesize_speech",
             "voice_server_status",
@@ -169,6 +190,7 @@ fn main() {
             "list_reminders",
             "cancel_reminder",
             "flashcards_session",
+            "flashcards_create",
             "flashcards_grade",
             "learn_mistakes",
             "telemetry_status",

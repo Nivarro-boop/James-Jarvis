@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="de">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>James · Tickets</title>
+<style>
+body{margin:0;background:#101521;color:#ecf0fa;font:17px/1.5 system-ui;display:grid;min-height:100svh;place-items:center}
+main{width:min(86vw,410px);text-align:center}
+b{display:inline-grid;place-items:center;background:linear-gradient(140deg,#c1f5ea,#7e99ff);color:#152444;border-radius:26px;width:78px;height:78px;font-size:42px}
+h1{margin:.5em 0 0;font-size:30px}
+#name{color:#a7ded9;overflow-wrap:anywhere}
+#code{letter-spacing:.2em;font:600 24px monospace}
+a{display:block;color:#121923;background:#9af1de;border-radius:15px;padding:15px;text-decoration:none;font-weight:600;margin:20px auto}
+[hidden]{display:none}
+small{color:#b4bfd8}
+</style>
+<main><b>J</b><h1>James</h1><div id="name"></div>
+<p id="code"></p><small>Vergleiche den Code mit James am PC.</small>
+<p role="status" id="status">Verbindung wird aufgebaut …</p>
+<a id="ticket" hidden></a>
+<small>Diese Seite offen lassen. Nach dem Öffnen eines Tickets in Safari hierher zurückkehren.</small>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const key = location.pathname;
+const id = sessionStorage.getItem(key) || Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2,'0')).join('');
+sessionStorage.setItem(key,id);
+el('code').textContent = id.slice(0,6).toUpperCase();
+async function refresh(){
+  const link=el('ticket');
+  try{
+    const reply=await fetch(id+'/status',{cache:'no-store'});
+    if(!reply.ok) throw Error();
+    const data=await reply.json();
+    el('name').textContent=data.name;
+    link.hidden=!data.ticket;
+    el('status').textContent=data.ticket?'James sendet dir ein Ticket.':'Verbunden · Warte auf Tickets';
+    if(data.ticket){
+      link.href=id+'/'+data.ticket;
+      link.textContent=data.ticket.endsWith('.pkpass')?'In Apple Wallet öffnen':'Ticket öffnen · '+data.ticket.split('.').pop().toUpperCase();
+    }
+  }catch{
+    link.hidden=true;
+    el('status').textContent='Nicht verbunden. Bitte Kopplung am PC prüfen.';
+  }
+  setTimeout(refresh,1500);
+}
+refresh();
+</script></html>

@@ -116,6 +116,20 @@ function speakableEnd(text: string, from: number): number {
   return end;
 }
 
+/** Ab so vielen Zeichen darf der erste Teil schon an einem Komma enden, damit James früher losspricht. */
+const FIRST_CLAUSE_MIN = 40;
+
+/** Ende des letzten Teilsatzes (Komma, Semikolon, Gedankenstrich; nicht vor Zitaten nach einem Doppelpunkt) ab `min` Zeichen nach `from`. */
+function clauseEnd(text: string, from: number, min: number): number {
+  const pending = maskCodeBlocks(text.slice(from));
+  let end = from;
+  for (const match of pending.matchAll(/[,;](?=\s)|\s[–—](?=\s)/g)) {
+    const cut = match.index + match[0].length;
+    if (cut >= min) end = from + cut;
+  }
+  return end;
+}
+
 /** So viel einer Antwort liest James von selbst vor (Zeichen, etwa eine halbe Minute). Den Rest zeigt das Fenster. */
 export const SPOKEN_BUDGET = 420;
 /** Hinweis am Ende einer nur angelesenen Antwort. */
@@ -149,7 +163,9 @@ export class AnswerNarration {
   grow(text: string): string {
     if (this.closed || this.full) return "";
     this.text = text;
-    const end = speakableEnd(text, this.spoken);
+    let end = speakableEnd(text, this.spoken);
+    // Der erste Satz einer lokalen KI kann dauern: Dann schon den ersten Teilsatz sprechen.
+    if (this.spoken === 0 && end < FIRST_CLAUSE_MIN) end = Math.max(end, clauseEnd(text, 0, FIRST_CLAUSE_MIN));
     if (end - this.spoken < 24) return "";
     if (this.spoken >= this.budget) { this.full = true; return ""; }
     const passage = text.slice(this.spoken, end);

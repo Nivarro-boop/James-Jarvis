@@ -31,7 +31,8 @@ pub struct EngineState {
     pub loaded: Option<Loaded>,
     pub pulling: Option<Pulling>,
     pub system: SystemInfo,
-    /// Rechnet die Engine auf der Grafikkarte? Diese Fassung rechnet nur auf dem Prozessor.
+    /// Rechnet die Engine auf der Grafikkarte? Das gilt nur, wenn ein passendes Gerät gefunden
+    /// wurde; sonst rechnet sie auf dem Prozessor.
     pub gpu: bool,
     pub folder: String,
 }
@@ -110,7 +111,7 @@ pub fn state() -> EngineState {
         loaded: loaded(),
         pulling: models_hub::pulling(),
         system,
-        gpu: false,
+        gpu: super::gpu_available(),
         folder: dir.to_string_lossy().into_owned(),
     }
 }

@@ -6,6 +6,30 @@ const MAX_CHUNK = 180;
 /** Kurze Sätze werden bis zu dieser Länge zu einem Abschnitt zusammengefasst. */
 const PACK_CHUNK = 140;
 
+/** Kleine Tempoänderungen im Dauerprädiktor behalten die Tonhöhe bei. */
+export function phraseSpeed(text: string, speed: number): number {
+  const factor = /\?["“”»«)]*$/.test(text) ? 0.965 : text.length < 24 ? 0.975 : 1;
+  return Math.max(0.7, Math.min(1.6, speed * factor));
+}
+
+/** Sanfter Hochpass gegen Rumpeln, etwas mehr Körper und Präsenz für Konsonanten.
+ * Die abschließende Lautheitsanpassung und Spitzenbegrenzung übernimmt polishedWav. */
+export function voiceTone(samples: Float32Array, rate: number): Float32Array {
+  const alpha = (hz: number) => 1 - Math.exp(-2 * Math.PI * hz / rate);
+  const low = alpha(50), body = alpha(280), mid = alpha(1450), high = alpha(4800);
+  let bass = 0, warmth = 0, lower = 0, upper = 0;
+  const output = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    bass += low * (samples[i] - bass);
+    const signal = samples[i] - bass;
+    warmth += body * (signal - warmth);
+    lower += mid * (signal - lower);
+    upper += high * (signal - upper);
+    output[i] = signal + 0.16 * warmth + 0.21 * (upper - lower);
+  }
+  return output;
+}
+
 export type StyleTensor = { dims: number[]; data: unknown };
 export type StyleJson = { style_ttl: StyleTensor; style_dp: StyleTensor };
 export type Profile = { ttl: Float32Array; ttlDims: number[]; dp: Float32Array; dpDims: number[] };

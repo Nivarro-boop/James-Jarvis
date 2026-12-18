@@ -8,7 +8,7 @@
 import { hasGpu, releaseWhenIdle } from "./localStt";
 import { pauseAfter, polishedWav } from "./kokoroText";
 import { deutscheAussprache } from "./deutschText";
-import { mixProfile, modelText, seededNoise, speechChunks, textIds, type Profile, type StyleJson } from "./jamesModel";
+import { mixProfile, modelText, phraseSpeed, seededNoise, speechChunks, textIds, voiceTone, type Profile, type StyleJson } from "./jamesModel";
 
 const REPO = "Supertone/supertonic-3";
 /** Feste Modellversion: ein späterer Upload ändert die Stimme nicht unbemerkt. */
@@ -187,8 +187,12 @@ export function jamesSamples(text: string, voice: EigeneStimme, speed = JAMES_SP
     const chunks = speechChunks(deutscheAussprache(text));
     if (!chunks.length) throw new Error("Kein sprechbarer Text.");
     const parts: Float32Array[] = [];
-    for (const chunk of chunks) parts.push(await speakChunk(m, style, chunk, speed));
-    return { parts, pauses: chunks.map(pauseAfter), sampleRate: m.sampleRate };
+    for (const chunk of chunks) {
+      const samples = await speakChunk(m, style, chunk, phraseSpeed(chunk, speed));
+      parts.push(voiceTone(samples, m.sampleRate));
+    }
+    const pauses = chunks.map(chunk => pauseAfter(chunk) * Math.sqrt(JAMES_SPEED / speed));
+    return { parts, pauses, sampleRate: m.sampleRate };
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});

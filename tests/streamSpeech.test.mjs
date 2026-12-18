@@ -77,3 +77,12 @@ test("long answers are only read in part and point to the window", async () => {
   // A short answer is read completely and without a hint.
   assert.equal(new AnswerNarration(200).finish("Erledigt, Lautstärke auf 50."), "Erledigt, Lautstärke auf 50.");
 });
+
+test("a long first sentence starts speaking at its first clause", () => {
+  const narration = new AnswerNarration();
+  const start = "Morgen wird es in Graz zuerst sonnig und mild, ";
+  assert.equal(narration.grow(start + "am Nachmittag zieh"), start.trimEnd());
+  assert.equal(narration.grow(start + "am Nachmittag ziehen Wolken auf. Dann").trim(), "am Nachmittag ziehen Wolken auf.");
+  // Kurze Anfänge („Ja, “) warten weiter auf mehr Text.
+  assert.equal(new AnswerNarration().grow("Ja, das mache ich gerne für dich"), "");
+});

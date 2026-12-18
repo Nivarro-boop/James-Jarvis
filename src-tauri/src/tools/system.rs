@@ -1114,8 +1114,10 @@ confirm_tool!(
 );
 
 /// Alle PC-Werkzeuge für die Registrierung.
+mod pc;
+
 pub fn all() -> Vec<std::sync::Arc<dyn Tool>> {
-    vec![
+    let mut tools: Vec<std::sync::Arc<dyn Tool>> = vec![
         std::sync::Arc::new(ClipboardRead),
         std::sync::Arc::new(ClipboardWrite),
         std::sync::Arc::new(FindFiles),
@@ -1134,7 +1136,9 @@ pub fn all() -> Vec<std::sync::Arc<dyn Tool>> {
         std::sync::Arc::new(PowerAction),
         std::sync::Arc::new(LookAtScreen),
         std::sync::Arc::new(RunPowershell),
-    ]
+    ];
+    tools.extend(pc::all());
+    tools
 }
 
 async fn run(tool: &str, a: Value, ctx: &ToolCtx) -> Result<Outcome> {
@@ -1775,7 +1779,7 @@ fn clipboard_text() -> Result<String> {
     }
 }
 
-fn set_clipboard_text(text: &str) -> Result<()> {
+pub(crate) fn set_clipboard_text(text: &str) -> Result<()> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,

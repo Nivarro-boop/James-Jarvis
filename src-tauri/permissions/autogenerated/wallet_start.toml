@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-wallet-start"
+description = "Enables the wallet_start command without any pre-configured scope."
+commands.allow = ["wallet_start"]
+
+[[permission]]
+identifier = "deny-wallet-start"
+description = "Denies the wallet_start command without any pre-configured scope."
+commands.deny = ["wallet_start"]

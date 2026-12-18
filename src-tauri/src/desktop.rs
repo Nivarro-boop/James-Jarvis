@@ -1,7 +1,9 @@
+use crate::events::UiEvent;
+use crate::host::{Host, WindowAction};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
+    AppHandle, Emitter as _, Manager,
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -52,7 +54,8 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
     let show_item = MenuItem::with_id(app, "show", "James öffnen", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-    let mut tray = TrayIconBuilder::new()
+    TrayIconBuilder::new()
+        .icon(tauri::include_image!("icons/tray.png"))
         .tooltip("James")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -70,11 +73,8 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
             {
                 show(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+        })
+        .build(app)?;
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(windows)]
         let _ = window_vibrancy::apply_acrylic(&window, Some((16, 22, 32, 190)));
@@ -97,4 +97,50 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
 pub fn notify(app: &AppHandle, title: &str, body: &str) {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title(title).body(body).show();
+}
+
+/// Host der Tauri-App: Ereignisse gehen als Tauri-Event "jarvis" an das Fenster "main".
+pub struct TauriHost(pub AppHandle);
+
+impl Host for TauriHost {
+    fn emit(&self, event: UiEvent) {
+        let _ = self.0.emit_to("main", "jarvis", event);
+    }
+
+    fn notify(&self, title: &str, body: &str) {
+        notify(&self.0, title, body);
+    }
+
+    fn window(&self, action: WindowAction) {
+        let Some(w) = self.0.get_webview_window("main") else {
+            return;
+        };
+        match action {
+            WindowAction::Show => show(&self.0),
+            WindowAction::Minimize => {
+                let _ = w.minimize();
+            }
+            WindowAction::ToggleMaximize => {
+                let _ = if w.is_maximized().unwrap_or(false) {
+                    w.unmaximize()
+                } else {
+                    w.maximize()
+                };
+            }
+            WindowAction::Hide => {
+                let _ = w.hide();
+            }
+            WindowAction::Close => {
+                let _ = w.close();
+            }
+        }
+    }
+
+    fn update_hotkey(&self, old: &str, new: &str) -> Result<(), String> {
+        update_hotkey(&self.0, old, new)
+    }
+
+    fn set_autostart(&self, enabled: bool) -> Result<(), String> {
+        set_autostart(&self.0, enabled)
+    }
 }

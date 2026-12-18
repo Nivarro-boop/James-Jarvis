@@ -8,6 +8,7 @@ export interface ChatMessage {
   text: string;
   /** Antwortrunde, zu der ein Assistententext gehört. */
   turn?: number;
+  ticket?: { query: string; cinema: boolean };
   attachments?: AttachmentSummary[];
 }
 

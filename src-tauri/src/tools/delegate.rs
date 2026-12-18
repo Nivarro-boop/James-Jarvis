@@ -15,12 +15,14 @@ impl Tool for DelegateTasks {
     fn description(&self) -> &'static str {
         "Verteilt einen großen Auftrag auf bis zu fünf Hilfsagenten, die gleichzeitig arbeiten (z. B. mehrere Themen \
          recherchieren, Angebote oder Produkte vergleichen). Jeder Hilfsagent hat die gleichen Werkzeuge, kennt aber das \
-         Gespräch nicht: Schreib jede Anweisung vollständig. Liefert die Ergebnisse aller Teilaufgaben zurück."
+         Gespräch nicht: Schreib jede Anweisung vollständig und gib Gemeinsames in context mit. Liefert die Ergebnisse \
+         aller Teilaufgaben zurück, auch Teilergebnisse, wenn ein Hilfsagent nicht fertig wurde."
     }
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
+                "context": { "type": "string", "description": "Optional: gemeinsamer Hintergrund für alle Hilfsagenten (Ziel, Vorgaben, bisherige Ergebnisse aus dem Gespräch)" },
                 "tasks": {
                     "type": "array",
                     "maxItems": crate::agent::MAX_SUBAGENTS,

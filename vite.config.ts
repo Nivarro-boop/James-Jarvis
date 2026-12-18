@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -18,9 +19,14 @@ if (!phonemizer) throw new Error("piper-tts-web: Lautschrift-Baustein fehlt. Bit
 
 // Tauri erwartet einen festen Port; der Rust-Kern lädt im Dev-Modus von hier.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   clearScreen: false,
-  resolve: { alias: { "piper-phonemize": piperDist + phonemizer } },
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+      "piper-phonemize": piperDist + phonemizer,
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

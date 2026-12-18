@@ -13,6 +13,45 @@ pub struct ChatGptProvider {
     pub model: String,
 }
 
+const LIMIT_MESSAGE: &str = "Das Nutzungslimit deines ChatGPT-Plans für James ist erreicht. \
+    Den Stand und die Zurücksetzung zeigt ChatGPT unter Einstellungen → Nutzung.";
+
+/// Plan- oder App-Limit erreicht. `subscription_sharing_usage_unavailable` ist dagegen eine
+/// kurze Störung bei OpenAI und wird wie andere 503-Fehler wiederholt.
+fn is_limit(code: &str) -> bool {
+    code.starts_with("subscription_sharing_usage_")
+        && code != "subscription_sharing_usage_unavailable"
+}
+
+/// Verständliche Meldung für eine abgelehnte ChatGPT-Anfrage. Der Status bleibt in Klammern
+/// stehen, damit kurze Störungen (500, 502, 503, 504) weiter wiederholt werden.
+fn failure_text(status: reqwest::StatusCode, code: &str) -> String {
+    let hint = match code {
+        "subscription_sharing_user_not_eligible" => {
+            "Dein ChatGPT-Plan darf nicht in James genutzt werden. Dafür ist ein berechtigter, \
+             kostenpflichtiger Plan nötig (laut OpenAI Go, Plus, Pro oder Business). \
+             Ohne ihn antwortet James kostenlos auf diesem PC."
+        }
+        "subscription_sharing_invalid_user" => {
+            "Die ChatGPT-Anmeldung ist nicht mehr gültig. Bitte unter Modelle neu anmelden."
+        }
+        "subscription_sharing_unsupported_capability" | "subscription_sharing_route_not_supported" => {
+            "ChatGPT unterstützt diese Anfrage über die Plannutzung nicht. Bitte ein anderes Modell wählen."
+        }
+        _ if status == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            "ChatGPT meldet zu viele Anfragen. Bitte kurz warten und den Stand in ChatGPT unter \
+             Einstellungen → Nutzung prüfen."
+        }
+        _ => "Bitte Konto und Nutzungslimit prüfen.",
+    };
+    let code = if code.is_empty() {
+        String::new()
+    } else {
+        format!(", {code}")
+    };
+    format!("ChatGPT-Anfrage fehlgeschlagen ({status}{code}). {hint}")
+}
+
 pub(crate) fn input(history: &[Msg]) -> Vec<Value> {
     let mut out = Vec::new();
     // Bilder aus Werkzeugergebnissen folgen als Nutzernachricht nach den Ergebnissen eines Aufrufstapels.
@@ -76,9 +115,29 @@ impl Provider for ChatGptProvider {
         let response=self.client.post("https://api.openai.com/v1/responses").bearer_auth(token).json(&json!({"model":self.model,"instructions":turn.system,"input":input(turn.messages),"tools":[{"type":"namespace","name":"jarvis","description":"Lokale James-Werkzeuge","tools":defs}],"store":false,"stream":true,"include":["reasoning.encrypted_content"]})).send().await?;
         let status = response.status();
         if !status.is_success() {
-            anyhow::bail!(
-                "ChatGPT-Anfrage fehlgeschlagen ({status}). Bitte Konto und Nutzungslimit prüfen."
-            );
+            use crate::network::ResponseExt;
+            let body = response.bounded_json().await.unwrap_or(Value::Null);
+            let code = body
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let message = body
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_limit(code) {
+                sink(Chunk::LimitReached {
+                    code: code.into(),
+                    message: if message.is_empty() {
+                        LIMIT_MESSAGE.into()
+                    } else {
+                        message.into()
+                    },
+                });
+                sink(Chunk::Done);
+                return Ok(());
+            }
+            anyhow::bail!("{}", failure_text(status, code));
         }
         let mut received = 0usize;
         let bounded = response.bytes_stream().map(move |chunk| {
@@ -144,7 +203,7 @@ impl Provider for ChatGptProvider {
                         .or_else(|| item.pointer("/error/code"))
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
-                    if code.starts_with("subscription_sharing_usage_") {
+                    if is_limit(code) {
                         sink(Chunk::LimitReached {
                             code: code.into(),
                             message: message.into(),
@@ -168,6 +227,30 @@ impl Provider for ChatGptProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn limit_codes_end_the_turn_but_outages_are_retried() {
+        assert!(is_limit("subscription_sharing_usage_limit_exceeded"));
+        assert!(!is_limit("subscription_sharing_usage_unavailable"));
+        assert!(!is_limit("subscription_sharing_user_not_eligible"));
+        assert!(!is_limit(""));
+    }
+
+    #[test]
+    fn failures_explain_the_plan_and_keep_the_status() {
+        let not_eligible = failure_text(
+            reqwest::StatusCode::FORBIDDEN,
+            "subscription_sharing_user_not_eligible",
+        );
+        assert!(not_eligible.contains("kostenpflichtiger Plan"));
+        assert!(not_eligible.contains("(403 "));
+        let outage = failure_text(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "subscription_sharing_usage_unavailable",
+        );
+        assert!(outage.contains("(503 "));
+        assert!(failure_text(reqwest::StatusCode::TOO_MANY_REQUESTS, "").contains("Nutzung"));
+    }
+
     #[test]
     fn input_preserves_response_items_and_tool_outputs() {
         let mut assistant = Msg::assistant("Checking");

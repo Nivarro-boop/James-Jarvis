@@ -28,6 +28,11 @@ pub enum UiEvent {
         turn: u64,
         text: String,
     },
+    TicketSearch {
+        turn: u64,
+        query: String,
+        cinema: bool,
+    },
     /// Ein fertiger Satz zum Vorlesen.
     Speak {
         turn: u64,

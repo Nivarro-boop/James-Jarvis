@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCAL_TRANSCRIPTION, canListen } from "./localStt";
-import { transcribeLocally } from "./voiceHost";
+import { keepSttLoaded, transcribeLocally } from "./voiceHost";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
-import { CaptureEpoch, DoubleClap, SpeechActivity, appCommand, confirmAnswer, interpretWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { CaptureEpoch, DoubleClap, MIN_WAKE_SPEECH_MS, SpeechActivity, appCommand, confirmAnswer, interpretWake, mightBeWake, type CaptureMode, type VoicePhase } from "./voiceLogic";
 
 /** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
 const FOLLOW_UP_MS = 8000;
 /** Während James antwortet, zählen nur kurze Befehle wie „Stopp“; längere Aufnahmen sind meist sein eigenes Echo. */
 const COMMAND_MAX_MS = 2500;
+/** Längste Aufnahme. Auch bei Dauerrauschen endet sie spätestens hier und wird erkannt. */
+const MAX_RECORDING_MS = 30_000;
 
 function encode(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -34,7 +36,6 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const [phase, setPhaseState] = useState<VoicePhase>("idle");
   const [level, setLevel] = useState(0);
   const audioContext = useRef<AudioContext | null>(null);
-  const meterFrame = useRef(0);
   const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -44,10 +45,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const stream = useRef<MediaStream | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const armedUntil = useRef(0);
-  /** true = der Nutzer hat „Hey James“ selbst beendet; dann startet es bis zum nächsten Start der App nicht von allein. */
-  const wakeStoppedByUser = useRef(false);
-  /** true = „Hey James“ lief, als das Fenster verborgen wurde; es läuft weiter, sobald das Fenster wieder sichtbar ist. */
-  const resumeWake = useRef(false);
+  /** Nach manuellem Stopp oder Gerätefehler bleiben beide Freihand-Modi bis zum nächsten manuellen Start oder App-Neustart pausiert. */
+  const autoListeningPaused = useRef(false);
   /** Erkennung der Aufnahmen im „Hey James“-Modus, nacheinander, während schon weiter aufgenommen wird. */
   const wakeQueue = useRef<Promise<void>>(Promise.resolve());
   const wakePending = useRef(0);
@@ -65,7 +64,6 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   function setPhase(next: VoicePhase) { setPhaseState(next); useStore.setState({ voice: next }); }
 
   function releaseInput() {
-    cancelAnimationFrame(meterFrame.current);
     if (audioContext.current) void audioContext.current.close().catch(() => {});
     audioContext.current = null;
     if (recorder.current && recorder.current.state !== "inactive") recorder.current.stop();
@@ -84,19 +82,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     armedUntil.current = 0;
   }
   function stop() { release(); setPhaseState("idle"); setLevel(0); setStatus(""); }
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.hidden && current.current !== "off") {
-        resumeWake.current = current.current === "wake";
-        stop();
-      } else if (!document.hidden && resumeWake.current) {
-        resumeWake.current = false;
-        void beginRef.current("wake");
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => { document.removeEventListener("visibilitychange", onVisibility); release(); };
-  }, []);
+  // „Hey James“ und Klatschen hören auch zu, wenn das Fenster verborgen oder minimiert ist:
+  // Die Pegelmessung läuft im Audio-Takt, nicht im (dann angehaltenen) Bildtakt.
+  useEffect(() => () => release(), []);
   useEffect(() => {
     if (suspended || !recognitionAvailable || (mode === "wake" && !wakeEnabled) || (mode === "clap" && !clapEnabled)) stop();
   }, [suspended, recognitionAvailable, mode, wakeEnabled, clapEnabled]);
@@ -105,6 +93,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     const cancelCapture = (event: KeyboardEvent) => {
       if (event.key === "Escape" && current.current !== "off" && !document.querySelector('[role="dialog"]')) {
         event.preventDefault();
+        if (current.current !== "once") autoListeningPaused.current = true;
         stop();
       }
     };
@@ -136,7 +125,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
       return answer ? "Freigegeben" : "Abgelehnt";
     }
     const command = appCommand(said);
-    if (command === "listen_off") { wakeStoppedByUser.current = true; stop(); return ""; }
+    if (command === "listen_off") { autoListeningPaused.current = true; stop(); return ""; }
     if (command) { runAppCommand(command); return "Erledigt"; }
     // Während einer Antwort oder Freigabe geht nichts Neues an James.
     if (pending || responsePending()) return "";
@@ -165,60 +154,92 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { setError("Mikrofonaufnahme wird in diesem Fenster nicht unterstützt."); return; }
     const id = epoch.current.start();
     const active = () => epoch.current.isCurrent(id) && current.current !== "off";
+    // Bei Gerätefehlern erst nach einem manuellen Neustart wieder zuhören.
+    const failCapture = (message: string) => {
+      if (!active()) return;
+      if (nextMode !== "once") autoListeningPaused.current = true;
+      stop();
+      setError(message);
+    };
     current.current = nextMode; useStore.setState({ captureMode: nextMode }); setPhase("opening"); setStatus("Mikrofon wird geöffnet …");
     try {
       const input = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, autoGainControl: nextMode !== "clap", noiseSuppression: nextMode !== "clap" } });
       if (!active()) { input.getTracks().forEach(t => t.stop()); return; }
       stream.current = input;
-      input.getAudioTracks().forEach(track => { track.onended = () => { if (active()) { stop(); setError("Das Mikrofon wurde getrennt. Bitte erneut starten."); } }; });
+      input.getAudioTracks().forEach(track => { track.onended = () => failCapture("Das Mikrofon wurde getrennt. Bitte erneut starten."); });
       let waitingForClap = false;
       let claps = new DoubleClap();
       let speech = new SpeechActivity();
+      /** Grundrauschen der vorigen Aufnahme: Ein Lüfter soll nicht jede Aufnahme zur Erkennung schicken. */
+      let noiseFloor: number | undefined;
       /** James sprach während der laufenden Aufnahme. */
       let echo = false;
       // Metering is optional: a missing AudioContext must not prevent recording.
       try {
         const context = new AudioContext();
         audioContext.current = context;
-        const analyser = context.createAnalyser();
-        analyser.fftSize = 1024;
-        context.createMediaStreamSource(input).connect(analyser);
+        const source = context.createMediaStreamSource(input);
+        // Der Prozessor-Knoten gibt den Takt (alle ~20 ms), auch bei verborgenem Fenster; stumm geschaltet.
+        const ticker = context.createScriptProcessor(1024, 1, 1);
+        const mute = context.createGain();
+        mute.gain.value = 0;
+        source.connect(ticker);
+        ticker.connect(mute);
+        mute.connect(context.destination);
         // Without a user gesture resume() can stay pending; recording must not wait for it.
         await Promise.race([context.resume().catch(() => {}), new Promise(resolve => setTimeout(resolve, 500))]);
         if (!active()) return;
-        const samples = new Float32Array(analyser.fftSize);
         let previous = 0;
-        const measure = (now: number) => {
+        // Den vorhandenen Audioblock direkt auswerten, ohne zweiten Analysezweig.
+        ticker.onaudioprocess = event => {
           if (!active()) return;
-          analyser.getFloatTimeDomainData(samples);
+          const now = performance.now();
+          const samples = event.inputBuffer.getChannelData(0);
+          const peak = () => {
+            let max = 0;
+            for (let i = 0; i < samples.length; i++) max = Math.max(max, Math.abs(samples[i]));
+            return max;
+          };
           if (waitingForClap) {
             if (responsePending()) claps = new DoubleClap();
-            else if (claps.sample(samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0), now)) {
+            else if (claps.sample(peak(), now)) {
               waitingForClap = false;
               cycle();
+            }
+          } else if (nextMode === "wake" && useStore.getState().settings.clap_activation) {
+            // Doppelklatschen wirkt im „Hey James“-Modus wie „Hey James“: Der nächste Satz geht an James.
+            if (responsePending()) claps = new DoubleClap();
+            else if (claps.sample(peak(), now)) {
+              armedUntil.current = Date.now() + FOLLOW_UP_MS;
+              setStatus("Klatschen erkannt – bitte sprechen");
             }
           }
           if (isSpeaking()) echo = true;
           if (now - previous > 80) {
-            const rms = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+            previous = now;
             const recording = recorder.current?.state === "recording";
+            let sum = 0;
+            if (recording) {
+              for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+            }
+            const rms = Math.sqrt(sum / samples.length);
             if (recording && context.state === "running") {
               speech.observe(rms, now);
               if (speech.finished(now, pauseMs)) recorder.current?.stop();
             }
-            const value = recording ? Math.min(1, rms * 5) : 0;
-            setLevel(value); useStore.setState({ micLevel: value }); previous = now;
+            // In Zwanzigstel-Stufen: Gleiche Werte lösen kein neues Zeichnen aus.
+            const value = recording ? Math.round(Math.min(1, rms * 5) * 20) / 20 : 0;
+            if (nextMode === "once") setLevel(value);
+            if (useStore.getState().micLevel !== value) useStore.setState({ micLevel: value });
           }
-          meterFrame.current = requestAnimationFrame(measure);
         };
-        meterFrame.current = requestAnimationFrame(measure);
       } catch {
         if (!active()) return;
         if (nextMode === "clap") throw new Error("Klatscherkennung benötigt einen aktiven Mikrofonpegel.");
       }
       const cycle = () => {
         try { startRecording(); }
-        catch (e) { if (active()) { stop(); setError(`Mikrofonaufnahme: ${String(e)}`); } }
+        catch (e) { failCapture(`Mikrofonaufnahme: ${String(e)}`); }
       };
       const startRecording = () => {
         if (!active() || !stream.current) return;
@@ -228,13 +249,13 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         }
         const recording = new MediaRecorder(stream.current);
         recorder.current = recording;
-        speech = new SpeechActivity();
+        speech = new SpeechActivity(noiseFloor);
         echo = isSpeaking();
         const captureStart = Date.now();
         const meterStart = performance.now();
         const chunks: Blob[] = [];
         recording.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-        recording.onerror = () => { if (active()) { setError("Die Mikrofonaufnahme ist fehlgeschlagen."); stop(); } };
+        recording.onerror = () => failCapture("Die Mikrofonaufnahme ist fehlgeschlagen.");
         recording.onstop = async () => {
           if (!active()) return;
           if (timer.current) clearTimeout(timer.current);
@@ -258,7 +279,11 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           // Wake-word mode: a recording without speech is discarded here and never uploaded.
           // During an answer only short commands count; a long recording is most likely James himself.
           const heardEcho = echo;
-          if (nextMode === "wake" && (speech.detected === false || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
+          if (nextMode === "wake") noiseFloor = speech.noiseFloor;
+          // Ohne Anrede, Freigabe oder laufende Antwort zählt nur, was lang genug für „Hey James“ ist.
+          const waiting = !armedUntil.current && !confirmPending() && !responsePending();
+          if (nextMode === "wake" && (speech.detected === false || (waiting && speech.spokenMs < MIN_WAKE_SPEECH_MS)
+            || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
             setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : (localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
             cycle();
@@ -273,7 +298,10 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
             wakePending.current++;
             wakeQueue.current = wakeQueue.current.then(async () => {
               if (!active()) return;
-              const text = await recognize(blob);
+              // Beim Warten erst die leichte Erkennung; klingt es nach „Hey James“, dieselbe Aufnahme genau.
+              const quick = waiting && Date.now() >= armedUntil.current;
+              let text = await recognize(blob, quick);
+              if (quick && text && mightBeWake(text) && active()) text = await recognize(blob);
               if (!active()) return;
               const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
               armedUntil.current = result.armedUntil;
@@ -323,24 +351,23 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         timer.current = setTimeout(() => {
           // A command may extend past the listening window. Finish at the
           // next speech pause, with a hard limit for continuous background noise.
-          if (speech.detected) timer.current = setTimeout(stopRecording, 45000 - firstWindow);
+          if (speech.detected) timer.current = setTimeout(stopRecording, MAX_RECORDING_MS - firstWindow);
           else stopRecording();
         }, firstWindow);
       };
       if (nextMode === "clap") { waitingForClap = true; setPhase("idle"); setStatus("Bereit · zweimal kurz klatschen"); }
       else cycle();
     } catch (e) {
-      // Ohne Mikrofon nicht endlos neu starten; „Hey James“ lässt sich unter „Sprachoptionen“ erneut starten.
-      if (nextMode === "wake") wakeStoppedByUser.current = true;
-      if (active()) { stop(); setError(microphoneError(e)); }
+      failCapture(microphoneError(e));
     }
   }
   function finishRecording() {
     if (recorder.current?.state === "recording") recorder.current.stop();
     else stop();
   }
-  async function recognize(blob: Blob): Promise<string> {
-    if (useStore.getState().settings.transcription_model === LOCAL_TRANSCRIPTION) return (await transcribeLocally(blob)).trim();
+  /** `quick`: leichtere Erkennung, nur zum Erkennen von „Hey James“. */
+  async function recognize(blob: Blob, quick = false): Promise<string> {
+    if (useStore.getState().settings.transcription_model === LOCAL_TRANSCRIPTION) return (await transcribeLocally(blob, quick)).trim();
     const backend = await getBackend();
     return (await backend.transcribeAudio(await encode(blob), blob.type)).trim();
   }
@@ -356,21 +383,31 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     if (current.current === "once") finishRecording();
     else if (current.current === "off") void begin("once");
     else if (current.current === "wake") { stop(); void beginRef.current("once"); }
-    else stop();
+    else { autoListeningPaused.current = true; stop(); }
   }, [micToggle]);
 
   // „Hey James“ startet von selbst, wenn es eingeschaltet ist und die Erkennung auf diesem PC läuft.
   // Mit Erkennung bei OpenAI bleibt der Start ausdrücklich, weil dann Aufnahmen den PC verlassen.
-  const autoWake = wakeEnabled && micEnabled && recognitionAvailable && localStt;
+  // Ist nur Klatschen eingeschaltet, startet der Klatschmodus von selbst; mit „Hey James“ zählt Klatschen dort mit.
+  const autoMode = micEnabled && recognitionAvailable && localStt ? (wakeEnabled ? "wake" : clapEnabled ? "clap" : null) : null;
   useEffect(() => {
-    if (!autoWake || suspended || busy || mode !== "off" || wakeStoppedByUser.current || document.hidden) return;
-    const timer = setTimeout(() => { if (current.current === "off") void beginRef.current("wake"); }, 900);
+    if (!autoMode || suspended || busy || mode !== "off" || autoListeningPaused.current) return;
+    const timer = setTimeout(() => { if (current.current === "off") void beginRef.current(autoMode); }, 900);
     return () => clearTimeout(timer);
-  }, [autoWake, suspended, busy, mode]);
+  }, [autoMode, suspended, busy, mode]);
+
+  // Beim Zuhören im Hintergrund bleibt die Erkennung geladen, damit „Hey James“ sofort reagiert.
+  const listening = localStt && phase !== "opening" && (mode === "wake" || mode === "clap");
+  useEffect(() => {
+    // Bei ausstehender oder verweigerter Mikrofonfreigabe kein Modell laden.
+    if (!listening || !stream.current) return;
+    keepSttLoaded(true);
+    return () => keepSttLoaded(false);
+  }, [listening]);
 
   const toggleWake = () => {
-    if (mode === "wake") { wakeStoppedByUser.current = true; stop(); }
-    else { wakeStoppedByUser.current = false; void begin("wake"); }
+    if (mode === "wake") { autoListeningPaused.current = true; stop(); }
+    else { autoListeningPaused.current = false; void begin("wake"); }
   };
   const showMenu = menuOpen && !suspended;
   // Beim Hintergrund-Zuhören keine Zeile unter der Eingabe: Das Eingabefeld sagt schon „Sag ‚Hey James‘ …“.
@@ -381,7 +418,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     {showMenu && <div className="voice-buttons">
       {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={toggleWake}
         disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? "Hey James beenden" : "„Hey James“ starten"}</button>}
-      {recognitionAvailable && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => mode === "clap" ? stop() : void begin("clap")}
+      {recognitionAvailable && clapEnabled && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => { if (mode === "clap") { autoListeningPaused.current = true; stop(); } else { autoListeningPaused.current = false; void begin("clap"); } }}
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}
     </div>}
     {mode === "once" && <button type="button" className="chip" onClick={stop}>Aufnahme verwerfen</button>}

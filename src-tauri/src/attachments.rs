@@ -350,6 +350,9 @@ pub fn history_question_text(question: &str, attachments: &[SendAttachment]) -> 
     }
 }
 
+/// Trennt die angehängten Dateien von der eigentlichen Frage des Nutzers.
+pub const REQUEST_MARK: &str = "\n[Nutzeranfrage]\n";
+
 pub fn format_prompt_with_attachments(question: &str, attachments: &[SendAttachment]) -> String {
     if attachments.is_empty() {
         return question.to_string();
@@ -370,7 +373,7 @@ pub fn format_prompt_with_attachments(question: &str, attachments: &[SendAttachm
         out.push_str(&att.text);
         out.push('\n');
     }
-    out.push_str("\n[Nutzeranfrage]\n");
+    out.push_str(REQUEST_MARK);
     out.push_str(question.trim());
     out
 }

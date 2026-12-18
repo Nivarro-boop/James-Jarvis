@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Confirm } from "./types";
 import { Mic } from "lucide-react";
-import { useStore } from "./store";
+import { setAutoMode, useStore } from "./store";
+import { Button } from "@/components/ui/button";
 
 export function Confirmation({ request }: { request: Confirm }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -19,10 +20,14 @@ export function Confirmation({ request }: { request: Confirm }) {
       if (previous?.isConnected) previous.focus();
     };
   }, []);
-  const answer = async (approved: boolean) => {
+  const answer = async (approved: boolean, always = false) => {
     if (working) return;
     setWorking(true);
-    try { await useStore.getState().answerConfirm(request.id, approved); }
+    try {
+      await useStore.getState().answerConfirm(request.id, approved);
+      // Ab der nächsten Aktion: Selbstständig-Modus. Folgenreiches fragt James weiterhin.
+      if (always) await setAutoMode(true);
+    }
     finally { setWorking(false); }
   };
   return <dialog ref={dialog} className="confirmation-dialog" aria-labelledby="confirmation-title" onCancel={e => { e.preventDefault(); void answer(false); }}>
@@ -34,9 +39,10 @@ export function Confirmation({ request }: { request: Confirm }) {
       ? (listening ? "Ich höre zu: Sag „Ja“ oder „Nein“." : "Du kannst auch „Ja“ oder „Nein“ sagen.")
       : "Diese Aktion bestätigst du aus Sicherheitsgründen per Klick."}</p>
     <div className="confirm-btns">
-      {request.voice && canSpeak && !listening && <button type="button" className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</button>}
-      <button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</button>
-      <button className="primary" disabled={working} onClick={() => void answer(true)}>Einmal erlauben</button>
+      {request.voice && canSpeak && !listening && <Button className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</Button>}
+      <Button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</Button>
+      {request.voice && <Button disabled={working} onClick={() => void answer(true, true)} title="Selbstständig-Modus: James fragt danach nur noch bei Löschen, Senden, Herunterfahren, PowerShell und verbundenen Apps. Ausschalten unter Einstellungen → Erweitert.">Nicht mehr fragen</Button>}
+      <Button className="primary" disabled={working} onClick={() => void answer(true)}>Einmal erlauben</Button>
     </div>
   </dialog>;
 }

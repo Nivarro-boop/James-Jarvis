@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-flashcards-create"
+description = "Enables the flashcards_create command without any pre-configured scope."
+commands.allow = ["flashcards_create"]
+
+[[permission]]
+identifier = "deny-flashcards-create"
+description = "Denies the flashcards_create command without any pre-configured scope."
+commands.deny = ["flashcards_create"]

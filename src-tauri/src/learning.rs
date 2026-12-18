@@ -419,7 +419,7 @@ impl Learner {
 
 /// Arbeitet die Selbstprüfungen nacheinander ab. Fehler bleiben still: Lernen ist ein Zusatz.
 pub fn start_worker(learner: Arc<Learner>, db: Arc<Db>, busy: Arc<AtomicBool>, emit: Emitter) {
-    tauri::async_runtime::spawn(async move {
+    crate::runtime::spawn(async move {
         loop {
             let job = loop {
                 if let Some(job) = learner.state.lock().unwrap().1.pop_front() {

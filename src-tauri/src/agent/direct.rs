@@ -4,6 +4,21 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
+static TICKETS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?ix)^(?:hey\s+)?(?:james,?\s+)?(?:bitte\s+)?",
+        r"(?:(?:hole?|besorge?|suche?|finde?|buche?|kaufe?|zeige?)(?:\s+mir|\s+uns)?\s+(?:bitte\s+)?)?",
+        r"(?:(?:eine?|zwei|drei|vier|\d+)\s+)?",
+        r"(?:(kino|konzert|theater|festival|sport|fußball|event|museum)[\s-]?)?",
+        r"(?:tickets?|karten?)(?:\s+ran)?\s+(?:für|zu)\s+(?:den\s+film\s+)?",
+        r"([\p{L}\d][\p{L}\d\s:,.&'’+()\-]{0,99}?)(?:\s+in\s+(?:meiner|der)\s+nähe)?(?:\s+bitte|\s+ran)?$"
+    )).unwrap()
+});
+
+static BLOCKBUSTERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(avengers[: ]+doomsday|dune[: ]+(?:part |teil )?(?:three|drei|3))$").unwrap()
+});
+
 static TWO_HOUR_SEARCH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(?:hol(?:e)?|verdien(?:e)?) in (?:den nächsten )?(?:2\s*h|(?:2|zwei) stunden) so viel geld wie möglich(?: ran)?$",
@@ -114,6 +129,11 @@ pub(super) struct DirectCommand {
 }
 
 impl DirectCommand {
+    pub(super) fn ticket(&self) -> Option<(&str, bool)> {
+        matches!(self.name, "cinema" | "tickets")
+            .then_some((self.args.as_str()?, self.name == "cinema"))
+    }
+
     pub(super) fn recognize(text: &str) -> Option<Self> {
         let normalized = text
             .trim()
@@ -126,6 +146,27 @@ impl DirectCommand {
             .strip_prefix("hey james, ")
             .or_else(|| normalized.strip_prefix("james, "))
             .unwrap_or(&normalized);
+        if let Some(hit) = TICKETS.captures(text.trim().trim_end_matches(['.', '?', '!'])) {
+            let kind = hit.get(1).map_or("", |v| v.as_str());
+            let title = hit[2].trim();
+            let known = BLOCKBUSTERS.is_match(title);
+            let cinema = kind.eq_ignore_ascii_case("kino") || (kind.is_empty() && known);
+            let query = if known && cinema {
+                if title.to_lowercase().starts_with("dune") {
+                    "Dune Part Three".to_owned()
+                } else {
+                    "Avengers Doomsday".to_owned()
+                }
+            } else if cinema || kind.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{kind} {title}")
+            };
+            return Some(Self {
+                name: if cinema { "cinema" } else { "tickets" },
+                args: json!(query),
+            });
+        }
         let (name, args) = match command {
             "status der auftragssuche" | "wie läuft die auftragssuche" => {
                 ("earning_research", json!({"action":"status"}))
@@ -182,7 +223,10 @@ impl Provider for DirectCommand {
     }
 
     async fn run(&self, turn: Turn<'_>, sink: &mut Sink<'_>) -> anyhow::Result<()> {
-        if let Some(result) = turn.messages.last().filter(|msg| msg.role == "tool") {
+        if let Some((title, cinema)) = self.ticket() {
+            let kind = if cinema { "Kinotickets" } else { "Tickets" };
+            sink(Chunk::Text(format!("{kind} für {title}. Für die Suche in deiner Nähe kannst du den Standort freigeben oder einen Ort wählen.")));
+        } else if let Some(result) = turn.messages.last().filter(|msg| msg.role == "tool") {
             // Trefferlisten und URLs stehen vollständig im Panel.
             let spoken = result.content.lines().next().unwrap_or_default();
             sink(Chunk::Text(spoken.into()));
@@ -196,6 +240,38 @@ impl Provider for DirectCommand {
         sink(Chunk::Done);
         Ok(())
     }
+}
+
+#[test]
+fn cinema_voice_requests() {
+    for text in [
+        "Hol mir ein Kinoticket ran für Avengers Doomsday!",
+        "James, besorge mir zwei Tickets für Dune: Part Three",
+        "Kinokarte für Dune 3",
+    ] {
+        assert_eq!(DirectCommand::recognize(text).unwrap().name, "cinema");
+    }
+    assert!(DirectCommand::recognize("Kauf keine Tickets für Dune 3").is_none());
+    assert!(DirectCommand::recognize("Storniere meine Tickets für Wien").is_none());
+    assert!(DirectCommand::recognize("Flugtickets für London").is_none());
+    assert_eq!(
+        DirectCommand::recognize("Kinoticket für Vaiana 2")
+            .unwrap()
+            .ticket(),
+        Some(("Vaiana 2", true))
+    );
+    assert_eq!(
+        DirectCommand::recognize("Finde mir Tickets für Coldplay in meiner Nähe")
+            .unwrap()
+            .ticket(),
+        Some(("Coldplay", false))
+    );
+    assert_eq!(
+        DirectCommand::recognize("Konzertkarten für Muse")
+            .unwrap()
+            .ticket(),
+        Some(("Konzert Muse", false))
+    );
 }
 
 #[cfg(test)]

@@ -1,17 +1,17 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, movePromptHistory, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
 import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
-import { renderMarkdown } from "./markdown";
 import { LiveVoice } from "./LiveVoice";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
 import { History } from "./History";
 import { Orb } from "./orb/Orb";
 import { ReminderAlerts } from "./panels/Reminders";
-import { readAnswer, runAppCommand, stopReading, useStore, warmLocalModel } from "./store";
+import { readAnswer, runAppCommand, setAutoMode, stopReading, useStore, warmLocalModel } from "./store";
+import { permissionsFrom } from "./security";
 import type { ChatMessage } from "./types";
 import { displayState } from "./voiceLogic";
 import { Navigation, openMoneyEngine } from "./Navigation";
@@ -20,13 +20,16 @@ import { FILE_CARDS_PROMPT } from "./learnLogic";
 import { track } from "./telemetry";
 import { TelemetryConsent } from "./TelemetryConsent";
 
-import { AudioLines, Check, Copy, Cpu, Ellipsis, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
-import { STANDARD_MODEL, modelTitle } from "./modelsLogic";
+import { STANDARD_MODEL, jamesLabel, modelTitle } from "./modelsLogic";
+import { Button } from "@/components/ui/button";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
+import { Cinema } from "./Cinema";
+const AnswerText = lazy(() => import("./AnswerText"));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
 const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
 const Models = lazy(() => import("./Models").then(module => ({ default: module.Models })));
@@ -80,14 +83,15 @@ function activateVoice(onSetup: () => void) {
   }
 }
 
-// Only the canvas subscribes to the live meter.
+// Den aktuellen Pegel erst beim Zeichnen lesen, auch wenn das Fenster länger verdeckt ist.
+const microphoneLevel = () => useStore.getState().micLevel;
 function LiveOrb({ size, onActivate, live, paused = false }: { size: number; onActivate: () => void; live: boolean; paused?: boolean }) {
-  const level = useStore(s => s.micLevel);
   const state = useDisplayState();
   const action = useStore(voiceAction);
   const available = !live && !paused && !["wait", "opening", "transcribing"].includes(action);
   // Beim Vorlesen folgt die Kugel der Lautstärke der Stimme, sonst dem Mikrofon.
-  return <Orb state={live ? "live" : state} level={level} levelSource={!live && state === "speaking" ? outputLevel : undefined} size={size} paused={paused}
+  const orbState = action === "opening" || action === "wait" ? "loading" : state;
+  return <Orb state={live ? "live" : orbState} level={0} levelSource={!live && state === "speaking" ? outputLevel : microphoneLevel} size={size} paused={paused}
     label={live ? "James Live" : VOICE_ACTION[action]} onClick={available ? onActivate : undefined} />;
 }
 
@@ -160,8 +164,6 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
     const question = sentTexts(store.messages)[0];
     if (question) void store.send(question).catch(() => {});
   };
-  // The button is added after sanitising; the model cannot produce it itself.
-  const html = useMemo(() => renderMarkdown(message.text).replaceAll("<pre>", '<pre><button type="button" class="code-copy">Kopieren</button>'), [message.text]);
   const [copied, setCopied] = useState(false);
   const copy = () => {
     const clipboard = navigator.clipboard;
@@ -174,7 +176,10 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
   return (
     <div className="answer">
       <span className="speaker-name"><AudioLines aria-hidden="true" />James</span>
-      <div className="jarvis" onClick={openLink} onAuxClick={openLink} dangerouslySetInnerHTML={{ __html: html }} />
+      {message.text && <Suspense fallback={<div className="jarvis" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>}>
+        <AnswerText text={message.text} onInteract={openLink} />
+        <Cinema message={message} last={last} />
+      </Suspense>}
       {message.text && (
         <div className="answer-tools">
           <button type="button" className="copy-btn" onClick={copy} aria-label="Antwort kopieren">{copied ? <Check /> : <Copy />}{copied ? "Kopiert" : "Kopieren"}</button>
@@ -327,10 +332,27 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   const model = useStore(s => s.settings.models?.[s.settings.provider] ?? "");
   if (!provider) return null;
   const local = provider === "local" || provider === "ollama" || provider === "lmstudio";
-  const name = provider === "mock" ? "Demo ohne KI" : local ? modelTitle(model || (provider === "local" ? STANDARD_MODEL : "")) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
+  const name = provider === "mock" ? "Demo ohne KI" : provider === "local" ? jamesLabel(model || STANDARD_MODEL)
+    : local ? modelTitle(model) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
   return <button type="button" className={`model-chip${local ? " local" : ""}`} disabled={disabled} onClick={onOpen}
     title={local ? `${model} läuft auf diesem PC. Klicken, um das Modell zu wechseln.` : "Modell wechseln"} aria-label={`Modell: ${name}. Modelle öffnen`}>
     <Cpu aria-hidden="true" /><span>{name}</span>{local && <em>lokal</em>}
+  </button>;
+}
+
+/** Selbstständig-Modus auf einen Blick: an = James fragt nur noch bei folgenreichen Aktionen. */
+function AutoChip({ disabled }: { disabled: boolean }) {
+  const on = useStore(s => permissionsFrom(s.settings.tool_permissions).auto);
+  const [saving, setSaving] = useState(false);
+  const toggle = async () => {
+    setSaving(true);
+    try { await setAutoMode(!on); } finally { setSaving(false); }
+  };
+  return <button type="button" className={`auto-chip${on ? " on" : ""}`} aria-pressed={on} disabled={disabled || saving} onClick={() => void toggle()}
+    title={on
+      ? "Selbstständig: James handelt ohne Rückfrage. Löschen, Überschreiben, Senden, Termine, Herunterfahren, PowerShell und verbundene Apps fragen weiter. Klicken zum Ausschalten."
+      : "James fragt vor jeder Aktion. Klicken, damit er Harmloses selbstständig erledigt."}>
+    <Zap aria-hidden="true" /><span>{on ? "Selbstständig" : "Fragt nach"}</span>
   </button>;
 }
 
@@ -475,7 +497,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       menuButton.current?.focus();
     }
   }}>
-    {download !== null && <p className="composer-note" role="status">Stimme Martin wird geladen … {Math.round(download * 100)} %
+    {download !== null && <p className="composer-note" role="status">Stimme wird geladen … {Math.round(download * 100)} %
       <progress max={1} value={download} /></p>}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
@@ -512,10 +534,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
           const chosen = Array.from(event.target.files ?? []);
           event.target.value = "";
           attach.add(chosen);
-          if (learnFiles.current && chosen.length > 0) { updateText(FILE_CARDS_PROMPT); startTyping(); }
+          if (learnFiles.current && chosen.length > 0) {
+            if (!text.includes(FILE_CARDS_PROMPT)) updateText([FILE_CARDS_PROMPT, text.trim()].filter(Boolean).join("\n\n"));
+            startTyping();
+          }
           learnFiles.current = false;
         }} />
-        <button type="button" className="attach-button" disabled={!canAttach} onClick={() => picker.current?.click()}
+        <button type="button" className="attach-button" disabled={!canAttach} onClick={() => { learnFiles.current = false; picker.current?.click(); }}
           aria-label="Dateien anhängen" title="Dateien anhängen: PDF, Word, Excel, Text, Bilder (auch per Ziehen oder Einfügen)">
           <Paperclip />
         </button>
@@ -571,13 +596,13 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
             setSelectedCommand(-1);
           }
         }} />}
-      {!live && (text.trim() || attach.ready.length > 0) && <button type="submit" className="send-button"
+      {!live && (text.trim() || attach.ready.length > 0) && <Button type="submit" className="send-button"
         disabled={suspended || confirming || (busy && (commands[selectedCommand] ?? exactCommand)?.action !== "stop")}
-        aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></button>}
-      <button ref={menuButton} type="button" className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
+        aria-label="Senden" title="Senden (Enter)"><SendHorizontal /></Button>}
+      <Button ref={menuButton} className="more-button" aria-controls="voice-options" aria-expanded={optionsOpen}
         aria-label="Mehr Optionen" title="Weitere Funktionen" disabled={live} onClick={() => setMenu(open => !open)}>
         <Ellipsis />
-      </button>
+      </Button>
     </form>
     <div id="voice-options">
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
@@ -732,6 +757,7 @@ export function App() {
             <span className={`status status-${live ? "hearing" : ready ? status : "loading"}`} role="status" data-tauri-drag-region>
               {live ? "James Live" : ready ? STATE_LABEL[status] ?? status : "Startet …"}</span>
             {ready && <ModelChip disabled={live} onOpen={() => setOverlay("models")} />}
+            {ready && <AutoChip disabled={live} />}
           </div>
           <div className="win-btns">
             {speaking && <button className="icon-btn" onClick={stopReading} aria-label="Vorlesen stoppen" title="Vorlesen stoppen (Esc)"><VolumeX /></button>}

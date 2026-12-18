@@ -11,6 +11,8 @@ pub mod episodes;
 pub mod jobs;
 pub mod research;
 pub mod schedule;
+pub mod school;
+pub mod shopping;
 pub mod skills;
 pub mod sync;
 
@@ -76,6 +78,8 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(engine::SCHEMA)?;
         conn.execute_batch(jobs::SCHEMA)?;
+        conn.execute_batch(shopping::SCHEMA)?;
+        conn.execute_batch(school::SCHEMA)?;
         conn.execute_batch(episodes::SCHEMA)?;
         conn.execute_batch(crate::usage::SCHEMA)?;
         conn.execute_batch(crate::telemetry::SCHEMA)?;

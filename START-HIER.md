@@ -33,11 +33,29 @@ Mit einer NVIDIA-Grafikkarte misst James die Energie selbst: Der Treiber zählt,
 3. Wechsle zurück zu James und klicke auf **James starten**.
 4. Klicke auf den Mikro-Knopf und sprich deine Frage. Die Spracherkennung läuft auf deinem PC und lädt bei der ersten Aufnahme einmalig ihr Modell. Nach einer Sprechpause sendet James die Frage. Mit Escape verwirfst du die laufende Aufnahme.
 
-Für die ChatGPT-Anmeldung genügt dein Konto. Die Anmeldung funktioniert mit einem für diese Funktion berechtigten ChatGPT-Plan, zum Beispiel einem berechtigten Plus- oder Pro-Konto. Ob dein Konto und dein Nutzungslimit dafür freigeschaltet sind, entscheidet OpenAI bei der Anmeldung. Ohne Internet funktioniert die Anmeldung nicht.
+Anmelden kann sich jedes ChatGPT-Konto. Damit James antworten kann, braucht es aber ein kostenpflichtiges ChatGPT-Abo, das OpenAI dafür freigibt (laut OpenAI Go, Plus, Pro oder Business). Mit einem kostenlosen Konto meldet James beim ersten Versuch, dass der Plan nicht berechtigt ist.
+
+**Was es kostet:** Pro Frage zahlst du nichts extra. James verbraucht das Kontingent deines Abos, das du auch in ChatGPT und Codex nutzt. Ist das Limit erreicht, sagt James das und hört auf, bis ChatGPT es zurücksetzt. Den Stand siehst du in ChatGPT unter **Einstellungen → Nutzung**; dort kannst du James auch ein eigenes Limit geben. Geld kostet es nur, wenn du in ChatGPT selbst erlaubst, nach dem Limit Credits für Apps zu verwenden (standardmäßig aus). Ohne Internet funktioniert die Anmeldung nicht.
 
 ## Erst einmal ausprobieren
 
 Wähle die Karte **Nur ausprobieren** und klicke auf **James starten**. Dafür brauchst du kein Konto. Die Demo zeigt die Oberfläche und einige vorbereitete Antworten; sie ist kein vollständiger KI-Assistent. Später kannst du über das Zahnrad oben rechts einen Anbieter verbinden.
+
+## Eigene Lernkarten ausprobieren
+
+1. Klicke links auf **Lernen → Eigene Karten erstellen**. Gib als Stapelnamen **Spanisch** ein.
+2. Aktiviere **Mehrere Karten einfügen** und füge diese drei Zeilen ein.
+
+   ```text
+   hola;hallo
+   gracias;danke
+   la casa;das Haus
+   ```
+
+3. Klicke auf **3 Karten speichern**. Der neue Stapel ist jetzt unter **Üben** ausgewählt.
+4. Starte das **Kartenquiz**. Damit kannst du dich testen, ohne den Lernplan zu ändern. Für geplante Wiederholungen klickst du auf die Anzahl der fälligen Karten.
+
+[Weitere Lernoptionen und Tastenkürzel](README.md#lernen)
 
 ## Live mit James sprechen
 
