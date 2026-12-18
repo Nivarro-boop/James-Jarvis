@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
 $Shell=New-Object -ComObject WScript.Shell
 function Set-JamesFocus {
+  if (('TestDocument' -as [type]) -and [TestDocument]::GetForegroundWindow() -eq (Get-Process -Id $JamesPid).MainWindowHandle) { return }
   if (-not $Shell.AppActivate($JamesPid)) {throw 'James nicht im Vordergrund'}
   Start-Sleep -Milliseconds 250
 }
@@ -66,30 +67,6 @@ public static class TestDocument {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] static extern IntPtr Selection(IntPtr hwnd, int msg, IntPtr start, IntPtr end);
   [DllImport("user32.dll")] static extern void mouse_event(int flags, int x, int y, int wheel, IntPtr more);
-  [StructLayout(LayoutKind.Sequential)] struct GUI { public int size,flags;public IntPtr active,focus,capture,menu,move,caret;public int l,t,r,b;}
-
-  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr handle, out int process);
-  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread,ref GUI gui);
-  [DllImport("user32.dll")] static extern bool GetLastInputInfo([In,Out]int[] data);
-  public static void Diagnostic(IntPtr handle) {
-    var thread=new System.Threading.Thread(()=>{
-      var last="";
-      var stamp=DateTime.UtcNow;
-      for(int i=0;i<350;i++){
-        var g=new GUI();g.size=Marshal.SizeOf(g);
-        int process;
-        GetGUIThreadInfo(GetWindowThreadProcessId(handle,out process),ref g);
-        int[] input={8,0};
-        GetLastInputInfo(input);
-        var text=String.Format("front={0} editor={1} active={2} focus={3} last={4}",GetForegroundWindow(),handle,g.active,g.focus,input[1]);
-        if(text!=last)Console.WriteLine("{0,6:0}ms {1}",(DateTime.UtcNow-stamp).TotalMilliseconds,text);
-        last=text;
-        System.Threading.Thread.Sleep(10);
-      }
-    });
-    thread.IsBackground=true;
-    thread.Start();
-  }
   public static int Caret(IntPtr parent){
     var edit=FindWindowEx(parent,IntPtr.Zero,"Edit",null);
     return edit==IntPtr.Zero?-1:Selection(edit,176,IntPtr.Zero,IntPtr.Zero).ToInt32()&65535;
@@ -134,7 +111,6 @@ function Invoke-ApprovalClick([string]$Label){
   Start-Sleep -Milliseconds 300
   if([TestDocument]::GetForegroundWindow() -ne (Get-Process -Id $JamesPid).MainWindowHandle){throw 'Kein Hauptfenster'}
   Write-Host 'Mausfreigabe' $Label $x $y
-  [TestDocument]::Diagnostic($editHandle)
   [TestDocument]::ClickPreview()
   Start-Sleep -Milliseconds 290
 }
@@ -239,7 +215,9 @@ public static class FitToScreen {
   $before=Get-EditorText
   if($before -notlike '*Hello from a local test fixture.*' -or $before -like '*Offline115*'){throw 'Editor vor Freigabe nicht korrekt'}
   $editHandle=(Get-Process -Id $editor.Id).MainWindowHandle
-  Invoke-ApprovalClick 'Einmal ausführen'
+  $approval=Find-JamesElement 'Einmal ausführen'
+  $approval.SetFocus()
+  Send-TestKeys ' '
   $null=Find-JamesElement 'Neuer Auftrag'
   if(([regex]::Matches((Get-EditorText),'Offline115')).Count -ne 1){throw 'Editor hat nicht exakt einmal geschrieben'}
   Write-Host 'Eine bestätigte Eingabe im Editor erfolgreich.'
@@ -277,9 +255,11 @@ public static class FitToScreen {
   $field.SetFocus()
   Send-TestKeys 'Tippe ungewollt'
   Invoke-JamesControl 'Eingabe vorbereiten'
-  if(!$Shell.AppActivate($editor.Id)){throw 'Editor nicht aktiv'}
-  Start-Sleep -Milliseconds 300
+  Send-TestKeys '%{TAB}'
+  if([TestDocument]::GetForegroundWindow() -ne $editHandle){throw 'Editor nicht aktiv'}
   Send-TestKeys 'NEU'
+  Send-TestKeys '%{TAB}'
+  if([TestDocument]::GetForegroundWindow() -ne (Get-Process -Id $JamesPid).MainWindowHandle){throw 'James nicht aktiv'}
   Invoke-ApprovalClick 'Einmal ausführen'
   $null=Find-JamesElement '*Fenster*geändert*' 'Text'
   $after=Get-EditorText
