@@ -31,7 +31,7 @@ pub struct ToolPermissions {
     /// Ungefährliche Aktionen ([`QUICK_TOOLS`]) laufen ohne Freigabe.
     pub quick: bool,
     /// Selbstständig: Alle Aktionen laufen ohne Freigabe, außer folgenreichen ([`CLICK_ONLY_TOOLS`])
-    /// und Werkzeugen verbundener Apps. Standardmäßig an: James fragt nur, wenn es wirklich zählt.
+    /// und Werkzeugen von Google und verbundenen Apps.
     pub auto: bool,
 }
 
@@ -111,6 +111,20 @@ pub fn voice_confirmable(tool: &str) -> bool {
 impl ToolPermissions {
     /// Läuft dieses Werkzeug ohne Freigabe, obwohl es eigentlich eine braucht?
     pub fn skips_confirmation(&self, tool: &str) -> bool {
+        // The chat's Google consent applies to a single operation, even in auto mode.
+        // The separately enabled ticket worker never runs through chat tools.
+        if matches!(
+            tool,
+            "search_gmail"
+                | "list_calendar_events"
+                | "drive_search"
+                | "drive_read"
+                | "tasks_list"
+                | "tasks_add"
+                | "contacts_search"
+        ) {
+            return false;
+        }
         if self.auto && !tool.starts_with("mcp_") && !CLICK_ONLY_TOOLS.contains(&tool) {
             return true;
         }
@@ -395,6 +409,33 @@ mod tests {
             ..auto.clone()
         }));
         assert!(!auto.same_access(&ToolPermissions::default()));
+    }
+
+    #[test]
+    fn google_chat_operations_always_require_consent() {
+        for auto in [false, true] {
+            let permissions = ToolPermissions {
+                auto,
+                quick: true,
+                google_read: true,
+                google_write: true,
+                ..ToolPermissions::default()
+            };
+            for name in [
+                "search_gmail",
+                "send_gmail",
+                "list_calendar_events",
+                "create_calendar_event",
+                "drive_search",
+                "drive_read",
+                "tasks_list",
+                "tasks_add",
+                "contacts_search",
+            ] {
+                assert!(permissions.allows(name));
+                assert!(!permissions.skips_confirmation(name), "{name}");
+            }
+        }
     }
 
     #[test]

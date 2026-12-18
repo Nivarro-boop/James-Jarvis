@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-phone-mail-send"
+description = "Enables the phone_mail_send command without any pre-configured scope."
+commands.allow = ["phone_mail_send"]
+
+[[permission]]
+identifier = "deny-phone-mail-send"
+description = "Denies the phone_mail_send command without any pre-configured scope."
+commands.deny = ["phone_mail_send"]

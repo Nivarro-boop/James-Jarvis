@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ticket-search"
+description = "Enables the ticket_search command without any pre-configured scope."
+commands.allow = ["ticket_search"]
+
+[[permission]]
+identifier = "deny-ticket-search"
+description = "Denies the ticket_search command without any pre-configured scope."
+commands.deny = ["ticket_search"]

@@ -3,6 +3,7 @@ export type SetupDraft = {
   models?: Record<string, string>;
   mic_enabled?: boolean;
   transcription_model?: string;
+  tts_engine?: string;
 };
 
 type KeyBackend = {
@@ -33,5 +34,9 @@ export function setupProblems(draft: SetupDraft, connected: Record<string, boole
     else if (!draft.models?.[provider]?.trim()) problems.push(provider === "chatgpt" ? "Bitte die ChatGPT-Modelle erneut laden." : "Bitte ein Modell für den gewählten Anbieter auswählen.");
   }
   if (includeVoice && draft.mic_enabled && draft.transcription_model !== "local" && !hasKey("openai")) problems.push("Für die Spracherkennung fehlt ein OpenAI API-Schlüssel.");
+  // Eine kostenpflichtige Online-Stimme nur mit Schlüssel speichern. Sonst wartet sie still und
+  // springt an, sobald später aus anderem Grund ein Schlüssel hinterlegt wird.
+  if (includeVoice && draft.tts_engine === "openai" && !hasKey("openai")) problems.push("Für die OpenAI-Stimme fehlt ein OpenAI API-Schlüssel. Wähle sonst eine Stimme auf diesem PC.");
+  if (includeVoice && draft.tts_engine === "google" && !hasKey("gemini")) problems.push("Für die Google-Stimme fehlt ein Gemini API-Schlüssel. Wähle sonst eine Stimme auf diesem PC.");
   return problems;
 }

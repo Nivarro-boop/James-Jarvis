@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cinema-schedule"
+description = "Enables the cinema_schedule command without any pre-configured scope."
+commands.allow = ["cinema_schedule"]
+
+[[permission]]
+identifier = "deny-cinema-schedule"
+description = "Denies the cinema_schedule command without any pre-configured scope."
+commands.deny = ["cinema_schedule"]

@@ -218,7 +218,8 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
         };
         let path = job.path.clone();
         let loading = crate::priority::background();
-        let (model, gpu_layers) = match load_model(backend, &path, job.mode) {
+        let fitted_mode = job.mode;
+        let (model, gpu_layers) = match load_model(backend, &path, fitted_mode) {
             Ok(model) => model,
             Err(e) => {
                 let _ = job.events.send(Event::Error(e));
@@ -238,16 +239,13 @@ fn worker(receiver: mpsc::Receiver<Command>, loaded: Arc<Mutex<Option<Loaded>>>)
                     Err(RecvTimeoutError::Disconnected) => return,
                 },
             };
-            if job.path != path {
+            if job.path != path || job.mode != fitted_mode {
                 pending = Some(job);
                 break;
             }
             idle = idle_time(job.mode);
             // Während der Rechnung bleibt der übrige PC bevorzugt.
             let _computing = crate::priority::background();
-            if session.as_ref().is_some_and(|s| s.mode != job.mode) {
-                session = None;
-            }
             if session.is_none() {
                 match Session::new(&model, backend, job.mode, &path) {
                     Ok(s) => session = Some(s),
@@ -470,6 +468,8 @@ fn skip_value(r: &mut impl std::io::Read, kind: u32) -> Result<(), String> {
 struct Session<'m> {
     ctx: llama_cpp_2::context::LlamaContext<'m>,
     cached: Vec<LlamaToken>,
+    // Nur stabile Präfixe der aktuellen Sitzung, keine Gesprächsrunden.
+    prefix_tokens: Vec<(String, Vec<LlamaToken>)>,
     mode: MemoryMode,
     /// Dateiname des Modells, für den Zwischenspeicher auf der Festplatte.
     file: String,
@@ -553,6 +553,7 @@ impl<'m> Session<'m> {
         Ok(Self {
             ctx,
             cached: Vec::new(),
+            prefix_tokens: Vec::new(),
             mode,
             file: path
                 .file_name()
@@ -685,10 +686,21 @@ impl<'m> Session<'m> {
             .stable
             .iter()
             .filter_map(|end| job.prompt.get(..*end))
-            .filter_map(|prefix| {
+            .enumerate()
+            .filter_map(|(index, prefix)| {
                 // Die letzten Tokens eines Anfangs hängen vom Text danach ab: weglassen.
                 // So ergibt derselbe Anfang immer dieselben Tokens, auch beim Vorwärmen.
-                let part = model.vocab().tokenize(prefix.as_bytes(), false, true);
+                if index == self.prefix_tokens.len() {
+                    self.prefix_tokens.push(Default::default());
+                }
+                let entry = &mut self.prefix_tokens[index];
+                if entry.0 != prefix {
+                    *entry = (
+                        prefix.to_owned(),
+                        model.vocab().tokenize(prefix.as_bytes(), false, true),
+                    );
+                }
+                let part = &entry.1;
                 let n = part.len().saturating_sub(CHECKPOINT_MARGIN);
                 (n > 0 && n + 1 < tokens.len() && part[..n] == tokens[..n]).then_some(n)
             })
@@ -833,6 +845,15 @@ mod tests {
         let (model, gpu_layers) = load_model(backend, &path, MemoryMode::Spar).unwrap();
         let layers = model.n_layer() + 1;
         println!("Grafikkarte: {gpu_layers} von {layers} Schichten");
+        let system = crate::agent_system_prompt(&crate::Settings::default());
+        let count = |text: &str| model.vocab().tokenize(text.as_bytes(), false, true).len();
+        println!("Systemprompt: {} Tokens", count(&system));
+        if let Ok(file) = std::env::var("JAMES_COMPARE_PROMPT") {
+            println!(
+                "Vergleichsprompt: {} Tokens",
+                count(&std::fs::read_to_string(file).unwrap())
+            );
+        }
         if gpu_available() {
             assert!(
                 gpu_layers > 0,

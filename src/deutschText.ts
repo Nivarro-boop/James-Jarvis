@@ -112,6 +112,9 @@ const ABBREVIATIONS: [RegExp, string][] = [
  */
 export const LEXIKON: Record<string, string> = {
   James: "Dschejms",
+  Avengers: "Äwändschers",
+  Doomsday: "Duhmsdej",
+  "Dune Part Three": "Djuun Part Thrí",
   OpenAI: "Open Ej Ei",
   ChatGPT: "Tschätt Ge Pe Te",
   GPT: "Ge Pe Te",

@@ -1,5 +1,6 @@
 import { Boxes, Brain, CircleUserRound, GraduationCap, Settings2 } from "lucide-react";
 import { getBackend } from "./backend";
+import { PhoneButton } from "./PhoneTickets";
 import type { SettingsSection } from "./Settings";
 import { useStore } from "./store";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,7 @@ export function Navigation({ live, onSettings, onModels, onMemory, onLearn }: Pr
     <div className="wordmark" data-tauri-drag-region title="James"><BrandMark /></div>
     <div className="navigation" />
     <nav className="navigation sidebar-bottom" aria-label="Hauptnavigation">
+      {ready && !live && <PhoneButton />}
       <Button onClick={onLearn} disabled={!ready || live} title="Lernen: erklären lassen, Quiz, Lernkarten und Schwächen" aria-label="Lernen"><GraduationCap /></Button>
       <Button onClick={onModels} disabled={!ready || live} title="Modelle: auf diesem PC, ChatGPT oder API-Schlüssel" aria-label="Modelle"><Boxes /></Button>
       <Button onClick={onMemory} disabled={!ready || live} title="Gedächtnis: was James über dich weiß" aria-label="Gedächtnis"><Brain /></Button>

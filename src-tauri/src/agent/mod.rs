@@ -836,6 +836,15 @@ async fn run_turn_at(
                 text: buffer.clone(),
             });
             emit(UiEvent::AssistantDone { turn, text: buffer });
+            if depth == 0 {
+                if let Some((query, cinema)) = direct.as_ref().and_then(|d| d.ticket()) {
+                    emit(UiEvent::TicketSearch {
+                        turn,
+                        query: query.to_owned(),
+                        cinema,
+                    });
+                }
+            }
             return Ok(());
         }
 
@@ -1871,6 +1880,28 @@ mod tests {
             sink(Chunk::Done);
             Ok(())
         }
+    }
+
+    #[test]
+    fn ticket_request_emits_a_location_free_action_after_answer() {
+        let (emit, log) = emitter();
+        let mut history = vec![Msg::user("Hol mir ein Kinoticket ran für Dune Part Three")];
+        block(run_turn(
+            &ClockThenText,
+            &Registry::standard(),
+            &ctx(),
+            &emit,
+            &AllowAll,
+            "",
+            &mut history,
+            9,
+        ))
+        .unwrap();
+        let events = log.lock().unwrap();
+        assert!(events.windows(2).any(|pair| matches!(pair, [
+            UiEvent::AssistantDone { turn: 9, .. },
+            UiEvent::TicketSearch { turn: 9, query, cinema: true }
+        ] if query == "Dune Part Three")));
     }
 
     #[test]

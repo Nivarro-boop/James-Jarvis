@@ -24,10 +24,11 @@ import { AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, 
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
-import { STANDARD_MODEL, modelTitle } from "./modelsLogic";
+import { STANDARD_MODEL, jamesLabel, modelTitle } from "./modelsLogic";
 import { Button } from "@/components/ui/button";
 
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
+import { Cinema } from "./Cinema";
 const AnswerText = lazy(() => import("./AnswerText"));
 const Jobs = lazy(() => import("./Jobs").then(module => ({ default: module.Jobs })));
 const Settings = lazy(() => import("./Settings").then(module => ({ default: module.Settings })));
@@ -177,6 +178,7 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
       <span className="speaker-name"><AudioLines aria-hidden="true" />James</span>
       {message.text && <Suspense fallback={<div className="jarvis" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>}>
         <AnswerText text={message.text} onInteract={openLink} />
+        <Cinema message={message} last={last} />
       </Suspense>}
       {message.text && (
         <div className="answer-tools">
@@ -330,7 +332,8 @@ function ModelChip({ disabled, onOpen }: { disabled: boolean; onOpen: () => void
   const model = useStore(s => s.settings.models?.[s.settings.provider] ?? "");
   if (!provider) return null;
   const local = provider === "local" || provider === "ollama" || provider === "lmstudio";
-  const name = provider === "mock" ? "Demo ohne KI" : local ? modelTitle(model || (provider === "local" ? STANDARD_MODEL : "")) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
+  const name = provider === "mock" ? "Demo ohne KI" : provider === "local" ? jamesLabel(model || STANDARD_MODEL)
+    : local ? modelTitle(model) || "Lokales Modell" : CLOUD_LABEL[provider] ?? provider;
   return <button type="button" className={`model-chip${local ? " local" : ""}`} disabled={disabled} onClick={onOpen}
     title={local ? `${model} läuft auf diesem PC. Klicken, um das Modell zu wechseln.` : "Modell wechseln"} aria-label={`Modell: ${name}. Modelle öffnen`}>
     <Cpu aria-hidden="true" /><span>{name}</span>{local && <em>lokal</em>}

@@ -1,7 +1,7 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "1.2.3",
+  "version": "1.3.0",
   "type": "module",
   "scripts": {
     "voice-assets": "node scripts/copy-voice-assets.mjs",
@@ -26,6 +26,7 @@
     "lucide-react": "^1.77.0",
     "marked": "^18.2.0",
     "onnxruntime-web": "^1.31.1",
+    "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3",

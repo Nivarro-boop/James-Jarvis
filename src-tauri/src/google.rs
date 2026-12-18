@@ -41,9 +41,9 @@ fn clear_token_cache() {
 
 /// Hilfe, wenn Google „Zugriff blockiert: Die Überprüfung von James durch Google wurde nicht abgeschlossen“
 /// (Fehler 403: access_denied) zeigt. Dann leitet Google nicht zu James zurück, und James wartet bis zum Zeitlimit.
-const BLOCKED_HINT: &str = "Zeigte Google „Zugriff blockiert“ (Fehler 403: access_denied)? Die Google-App von James ist noch im \
-    Testmodus. Der Entwickler muss dein Google-Konto in der Google Cloud Console unter Google Auth Platform → Zielgruppe → \
-    Testnutzer eintragen oder die App dort veröffentlichen. Danach erneut verbinden.";
+const BLOCKED_HINT: &str = "Bei Google-Fehler 403 prüfe das ausgewählte Google-Konto. \
+    Wenn Google ausdrücklich eine Testphase nennt, braucht dieses Konto eine Freigabe als Testnutzer. \
+    Bei Schul- oder Firmenkonten können außerdem die Regeln der Organisation den Zugriff verhindern.";
 
 fn random() -> String {
     let mut data = [0u8; 32];

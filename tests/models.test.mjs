@@ -155,3 +155,15 @@ test("a downloaded Hugging Face variant is found by repo and quant", () => {
   assert.equal(variantFile("someone/Big-GGUF", "Q8_0", files), null);
   assert.equal(variantFile("unsloth/Qwen3.5-2B-GGUF", "", files), null);
 });
+
+test("leaving an online provider also turns off the automatic cloud route", async () => {
+  const { autoCloudReset } = await import("../src/modelsLogic.ts");
+  // Abmelden vom Hauptanbieter: zurück auf den PC, alte Automatik zu einem API-Anbieter aus.
+  assert.deepEqual(autoCloudReset("chatgpt", "openai", "chatgpt"), { provider: "local", auto_cloud: "" });
+  assert.deepEqual(autoCloudReset("chatgpt", "", "chatgpt"), { provider: "local" });
+  // Schlüssel des Automatik-Ziels entfernt: nur die Automatik aus.
+  assert.deepEqual(autoCloudReset("local", "openai", "openai"), { auto_cloud: "" });
+  // Anderer Anbieter betroffen: nichts ändern.
+  assert.equal(autoCloudReset("local", "gemini", "openai"), null);
+  assert.equal(autoCloudReset("ollama", "", "chatgpt"), null);
+});

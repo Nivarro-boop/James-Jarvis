@@ -42,6 +42,20 @@ export function usableMemory(system: SystemLike): number {
   return Math.max(0, system.vram || 0) + usableRam(system.ram);
 }
 
+/** Speicherplan für installierte GGUFs. Reserve für Desktop und Vulkan wie in der Engine. */
+export function localPlan(size: number, system: SystemLike | null) {
+  if (!system || !Number.isFinite(size) || size <= 0 || !system.ram) return null;
+  const gpu = Math.max(0, system.vram - 768 * 1024 ** 2);
+  const ram = usableRam(system.ram);
+  // Erst vollständig auf die GPU zielen, sonst möglichst viel Kontext behalten.
+  const modes = ["spar", "extra"] as const;
+  const mode = modes.find(m => memoryNeed(size, m) <= gpu)
+    ?? modes.find(m => memoryNeed(size, m) <= (gpu + ram) * 0.85)
+    ?? "extra";
+  const need = memoryNeed(size, mode);
+  return { mode, gpu: Math.min(gpu, need), ram: Math.max(0, need - gpu), fits: need <= gpu + ram };
+}
+
 /**
  * Wie gut passt ein Modell auf diesen PC?
  * gpu = ganz auf die Grafikkarte (schnell), mixed = Grafikkarte und Arbeitsspeicher (langsamer),
@@ -128,6 +142,16 @@ export const FEATURED: FeaturedModel[] = [
 
 /** James' Standardmodell: klein genug für jeden PC. Stärkere Modelle wählt der Nutzer selbst. */
 export const STANDARD_MODEL = "Qwen3.5-2B-Q4_K_M.gguf";
+export const JAMES_MODELS = [
+  { file: STANDARD_MODEL, tier: "Standard", size: "2B", detail: "Schnelle Antworten" },
+  { file: "Qwen3.5-4B-Q4_K_M.gguf", tier: "Standard", size: "4B", detail: "Ausgewogen" },
+  { file: "Qwen3.5-9B-Q4_K_M.gguf", tier: "Pro", size: "9B", detail: "Komplexe Aufgaben" },
+].map(item => ({ ...item, entry: FEATURED.find(m => m.model === item.file)! }));
+
+export function jamesLabel(file: string) {
+  const option = JAMES_MODELS.find(m => m.file === file);
+  return option ? option.tier + " · " + option.size : modelTitle(file);
+}
 
 /** Standard für jeden PC: Qwen 3.5 2B. */
 export function standardModel(_system?: SystemLike | null, _mode: MemoryMode = "spar"): string {
@@ -252,4 +276,17 @@ export function modelTitle(name: string): string {
 /** Autor eines Hugging-Face-Repos („Beispiel/Chat-4B“ → „Beispiel“). */
 export function authorOf(repo: string): string {
   return repo.includes("/") ? repo.split("/")[0] : "";
+}
+
+/**
+ * Was nach dem Abmelden von einem Online-Anbieter (oder dem Entfernen seines Schlüssels) gespeichert wird.
+ * War er das Hauptmodell, antwortet James wieder auf dem PC. Die Automatik geht dabei aus: Ein früher
+ * gewählter API-Anbieter soll nicht unbemerkt wieder schwere Fragen bekommen.
+ * Zeigt nur die Automatik auf den entfernten Anbieter, wird nur sie ausgeschaltet.
+ */
+export function autoCloudReset(provider: unknown, autoCloud: unknown, removed: string): { provider?: string; auto_cloud?: string } | null {
+  const patch: { provider?: string; auto_cloud?: string } = {};
+  if (provider === removed) { patch.provider = "local"; if (autoCloud) patch.auto_cloud = ""; }
+  else if (autoCloud === removed) patch.auto_cloud = "";
+  return Object.keys(patch).length ? patch : null;
 }

@@ -290,3 +290,12 @@ test("canceling system speech settles queued fallback without duplicate callback
     globalThis.SpeechSynthesisUtterance = oldUtterance;
   }
 });
+
+test("paid online voices can only be saved with their key", () => {
+  const draft = { provider: "chatgpt", models: { chatgpt: "model" } };
+  assert.equal(setupProblems({ ...draft, tts_engine: "openai" }, { chatgpt: true }, {}).length, 1);
+  assert.equal(setupProblems({ ...draft, tts_engine: "google" }, { chatgpt: true }, {}).length, 1);
+  assert.deepEqual(setupProblems({ ...draft, tts_engine: "openai" }, { chatgpt: true, openai: true }, {}), []);
+  assert.deepEqual(setupProblems({ ...draft, tts_engine: "google" }, { chatgpt: true }, { gemini: "key" }), []);
+  assert.deepEqual(setupProblems({ ...draft, tts_engine: "james" }, { chatgpt: true }, {}), []);
+});

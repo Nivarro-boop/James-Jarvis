@@ -490,6 +490,10 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
     case "assistant_done":
       set({ messages: assistantMessage(get().messages, ev.turn, () => ev.text) });
       break;
+    case "ticket_search":
+      set({ messages: get().messages.map(m => m.role === "assistant" && m.turn === ev.turn
+        ? { ...m, ticket: { query: ev.query, cinema: ev.cinema } } : m) });
+      break;
     case "speak":
       if (get().settings.speak !== false) readAnswer(narration.finish(ev.text), 140);
       break;

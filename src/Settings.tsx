@@ -16,6 +16,7 @@ import { Account } from "./Account";
 import { TelemetrySettings } from "./TelemetryConsent";
 import { EngineSetup } from "./EngineSetup";
 import { STANDARD_MODEL } from "./modelsLogic";
+import { Wallet } from "./TicketTools";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
 export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
@@ -48,7 +49,7 @@ const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama
 /** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
 const SETUP_CHOICES = [
   { id: "local", icon: Cpu, title: "Auf diesem PC", text: "Kostenlos und privat.", badge: "Empfohlen" },
-  { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Mit deinem ChatGPT-Plan.", badge: "" },
+  { id: "chatgpt", icon: MessageCircle, title: "ChatGPT-Konto", text: "Nutzt dein ChatGPT-Abo (Go, Plus, Pro oder Business), ohne Kosten pro Frage.", badge: "" },
 ] as const;
 const SETUP_EXTRAS = [{ id: "api", label: "mit API-Schlüssel" }, { id: "mock", label: "nur ausprobieren" }] as const;
 const choiceOf = (provider: string) => provider === "local" || provider === "lmstudio" || provider === "ollama" ? "local" : provider in names ? "api" : provider;
@@ -140,11 +141,15 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
     <h3>Verbindungen</h3>
     <p>Verbinde James mit anderen Apps, ähnlich wie Apps in ChatGPT. James nutzt dafür das offene Model Context Protocol (MCP). Jeder Aufruf einer verbundenen App braucht deine Freigabe.</p>
     <div className="setting-card"><h4>Google <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4>
-      <p>Gmail, Kalender, Drive, Google-Aufgaben und Kontakte. Lesen braucht eine Rückfrage; Senden und Erstellen musst du zusätzlich unter Datenschutz freischalten.</p>
-      {!connected.google && <p><small>Zeigt Google „Zugriff blockiert“ (Fehler 403)? Dann ist die Google-App von James noch im Testmodus: Der Entwickler trägt dein Google-Konto als Testnutzer ein, danach klappt die Anmeldung.</small></p>}
+      <p>James kann Gmail durchsuchen und Mails senden, Drive-Dateien und Kontakte lesen sowie Termine und Aufgaben abrufen und anlegen. Google verlangt dafür auch Rechte zum Bearbeiten von Terminen und Aufgaben.</p>
+      <p>Im Chat fragt James vor jedem Zugriff nach. Ergebnisse gehen an das gewählte KI-Modell und bei Cloud-Modellen an dessen Anbieter. Antworten können im Verlauf und bei aktivierter Kontosynchronisierung online gespeichert werden.</p>
+      <p>Schreibzugriffe gibst du zusätzlich unter Datenschutz und Gedächtnis frei. Nur wenn du die automatische Ticketzustellung einschaltest, prüft James Gmail im Hintergrund ohne KI und sendet erkannte Ticketanhänge ohne Rückfrage an die bestätigte Adresse.</p>
+      <p>James speichert die Google-Anmeldung verschlüsselt auf diesem PC. „Google trennen“ beendet auch die Ticketzustellung.</p>
+      {!connected.google && <details><summary>Google meldet „Zugriff blockiert“?</summary><p>Prüfe, welches Google-Konto im Browser ausgewählt ist. Nennt Google ausdrücklich einen Test, muss dieses Konto für die Testphase freigeschaltet sein. Bei einem verwalteten Konto können auch Regeln deiner Schule oder Firma den Zugriff sperren.</p></details>}
       {!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button>
         : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}
     </div>
+    <Wallet settings />
     {saved.length > 0 && <ul className="connector-list" aria-label="Verbundene Apps">
       {saved.map(c => {
         const state = status?.find(s => s.id === c.id);
@@ -249,7 +254,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const setKey = async (provider: string, remove = false) => act(async () => {
     const value = remove ? "" : (keys[provider] ?? "").trim();
     const b = await getBackend();
-    if (remove) await b.setSecret(`${provider}_api_key`, "");
+    if (remove) {
+      await b.setSecret(`${provider}_api_key`, "");
+      // Ohne Schlüssel keine Automatik zu diesem Anbieter, sonst springt sie beim nächsten Schlüssel unbemerkt wieder an.
+      if (draft.auto_cloud === provider) update("auto_cloud", "");
+    }
     else await verifyAndSaveKey(b, provider, value);
     setKeys(old => ({ ...old, [provider]: "" }));
   }, remove ? "Schlüssel entfernt." : "Schlüssel vom Anbieter akzeptiert und gespeichert.");
@@ -261,6 +270,10 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   /** Bei der Einrichtung lädt die Stimme nach dem Start im Hintergrund (`updateSettings`). */
   const save = async (): Promise<boolean> => {
     if (startBlocked) return false;
+    if (engine && !engineReady && draft.models.local !== (settings.models?.local || STANDARD_MODEL)) {
+      setError("Bitte lade das gewählte Modell zuerst oder wähle ein installiertes Modell.");
+      return false;
+    }
     const accountProblems = setupProblems(draft, connected, keys, false);
     if (accountProblems.length) {
       setError(accountProblems.join(" "));
@@ -522,6 +535,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     </nav>}
     <div key={section} className="settings-scroll"><fieldset className="settings-content" disabled={working}>
     {section === "general" && <>
+      {onboarding && <label>Dein Name<input value={draft.user_name ?? ""} onChange={e => update("user_name", e.target.value)} placeholder="Für die Anrede und den iPhone-Namen" /></label>}
       {!onboarding && <div className="settings-grid"><label>Dein Name<input value={draft.user_name ?? ""} onChange={e => update("user_name", e.target.value)} placeholder="Wie soll James dich nennen?" /></label><label>Heimatstadt<input value={draft.city ?? ""} onChange={e => update("city", e.target.value)} placeholder="Für das Wetter" /></label></div>}
       {onboarding && <div className="setup-choices" role="radiogroup" aria-label="Wie soll James denken?">
         {SETUP_CHOICES.map(c => {
@@ -535,7 +549,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       {onboarding && choiceOf(selected) === "api" && <label>Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}>
         {Object.entries(names).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
       {!onboarding && <label>KI-Anbieter<select value={selected} onChange={e => update("provider", e.target.value)}><option value="local">Auf diesem PC (eingebaut, ohne Ollama)</option><option value="chatgpt">ChatGPT-Konto</option><option value="openai">OpenAI API</option><option value="anthropic">Anthropic API</option><option value="gemini">Gemini API</option><option value="lmstudio">LM Studio auf diesem PC</option><option value="ollama">Ollama auf diesem PC</option><option value="mock">Demo ohne KI</option></select></label>}
-      {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Ein berechtigter ChatGPT-Plan ist erforderlich.</p><div className="setting-actions">
+      {selected === "chatgpt" && <div className="setting-card setup-primary"><h4>Mit ChatGPT anmelden <span className="connection">{connected.chatgpt ? "Verbunden" : "Ohne API-Schlüssel"}</span></h4><p>Im Browser bei ChatGPT anmelden und die Nutzung deines Plans erlauben. Nötig ist ein kostenpflichtiges ChatGPT-Abo (laut OpenAI Go, Plus, Pro oder Business). James verbraucht dessen Kontingent, das du auch in ChatGPT nutzt, und kostet pro Frage nichts extra. Geld kostet es nur, wenn du in ChatGPT selbst Credits für Apps freigibst.</p><div className="setting-actions">
         {!connected.chatgpt && <button className="primary" disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectChatgpt(); await finishChatgptLogin(); }, "ChatGPT verbunden.")}>{working ? "Warte auf Anmeldung …" : "Mit ChatGPT verbinden"}</button>}
         {connected.chatgpt && <><button disabled={working} onClick={() => void act(finishChatgptLogin, "ChatGPT-Modelle aktualisiert.")}>Verbindung prüfen</button><button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectChatgpt(); setModels([]); }, "Abgemeldet.")}>Abmelden</button></>}
       </div>
@@ -645,9 +659,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           </div>
           {qwen?.error && <p className="local-error">{qwen.error}</p>}
         </>}
-        {draft.tts_engine === "openai" && <p>Die Antworttexte gehen zur Vertonung an OpenAI. Ohne gespeicherten API-Schlüssel spricht die Windows-Stimme.</p>}
+        {draft.tts_engine === "openai" && <p>Die Antworttexte gehen zur Vertonung an OpenAI. Das kostet pro vorgelesener Antwort Geld über deinen API-Schlüssel. Ohne Schlüssel lässt sich diese Stimme nicht speichern.</p>}
         {draft.tts_engine === "google" && <>
-          <p>Die Antworttexte gehen zur Vertonung an Google (Gemini). Dafür genügt ein Gemini-API-Schlüssel; ohne ihn spricht die Windows-Stimme.</p>
+          <p>Die Antworttexte gehen zur Vertonung an Google (Gemini). Dafür genügt ein Gemini-API-Schlüssel; ohne ihn lässt sich diese Stimme nicht speichern. Ob das Geld kostet, hängt von deinem Google-Projekt ab (kostenloses Kontingent oder Abrechnung).</p>
           {!connected.gemini ? <><label>Gemini API-Schlüssel<input type="password" autoComplete="off" value={keys.gemini ?? ""} onChange={e => setKeys({ ...keys, gemini: e.target.value })} placeholder="AIza…" /></label>
             <div className="setting-actions"><button type="button" disabled={working} onClick={() => void openKeyPage("gemini")}>Schlüsselseite öffnen ↗</button><button disabled={working || !(keys.gemini ?? "").trim()} onClick={() => void setKey("gemini")}>Prüfen und speichern</button></div></>
             : <p className="settings-notice">Gemini-Schlüssel gespeichert.</p>}
