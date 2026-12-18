@@ -159,7 +159,16 @@ try {
           }
         }
       }
-      if(!(Test-Path $weights) -or (Get-FileHash $weights).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223'){
+      $sha=[System.Security.Cryptography.SHA256]::Create()
+      $stream=[System.IO.File]::OpenRead($weights)
+      try {
+        $digest=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')
+      } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+      }
+      Write-Host "SHA-256 Modell" $digest
+      if($digest -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223'){
         throw 'Das Standardmodell hat nicht den erwarteten Hash.'
       }
       $null=Find-JamesElement 'James starten'
