@@ -141,6 +141,9 @@ try {
     } else {
       Write-Host 'Erststart offline ohne Konto erfolgreich.'
       if ((Test-Path speech.wav) -and (Get-Item speech.wav).Length -gt 1000) {
+        Write-Host "Sprachdatei in Bytes" (Get-Item speech.wav).Length
+        $proc=Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $JamesPid }
+        Write-Host "WebView registriert" ($null -ne $proc) "Test-Mikro" ($proc.CommandLine -like '*--use-fake-device-for-media-stream*' -and $true) "Sprachdatei" ($proc.CommandLine -like '*speech.wav*' -and $true) "Testprofil" ($proc.CommandLine -like '*dictation-test*' -and $true)
         Invoke-JamesControl 'Diktieren*'
         $null=Find-JamesElement 'Fertig'
         Start-Sleep -Milliseconds 3300

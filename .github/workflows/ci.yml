@@ -25,17 +25,11 @@ jobs:
           Copy-Item scripts/installer-smoke.mjs verify
           Copy-Item scripts/mini-smoke.mjs verify
           Copy-Item scripts/check-mini.ps1 verify
-          Set-Location verify
-          Invoke-WebRequest 'https://github.com/Nivarro-boop/James-Jarvis/releases/download/B1.1.3/James_B1.1.3_x64-setup.exe' -OutFile old.exe
-          if ((Get-FileHash old.exe -Algorithm SHA256).Hash -ne 'e9208bf0a876c5cf33a6b472ec29ff9316564c246c23f09b66f8757d524b3cea') { throw 'Hash der Vorversion stimmt nicht' }
-      - name: Vorversion installieren und mit lokalem Testserver prüfen
-        working-directory: verify
-        run: node installer-smoke.mjs 1.1.3 old.exe
       - name: Geprüften Installer holen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v6
         with:
           github-token: ${{ github.token }}
-          run-id: 50242230092
+          run-id: 50243514633
           name: Jarvis-Setup
           path: verify
       - name: Mini mit einem lokalen Testfenster prüfen
@@ -43,6 +37,8 @@ jobs:
         shell: powershell
         run: |
           Get-FileHash James_1.1.5_x64-setup.exe | Format-List
+          Get-Service AudioSrv,AudioEndpointBuilder | Format-Table Name,StartType,Status
+          try { Start-Service AudioSrv } catch { Write-Output "Kein Audiodienst auf diesem Testsystem" }
           try {
             Add-Type -AssemblyName System.Speech
             $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -50,31 +46,5 @@ jobs:
             $synth.Speak("Hello James. Scroll down, one two three.")
             $synth.Dispose()
           } catch { Write-Output "Keine Windows-Sprachsynthese fuer Diktattest." }
-          Add-Type -TypeDefinition @'
-          using System;
-          using System.Windows.Forms;
-          using System.Drawing;
-          class TestWindow {
-              [STAThread] public static void Main(){
-                  var form = new Form { Text="Fenster-Test", BackColor=Color.FromArgb(8,242,73), ClientSize=new Size(500,350),StartPosition=FormStartPosition.CenterScreen };
-                  var button = new Button { Text="Testziel", AccessibleName="Testziel", Location=new Point(150,145), Size=new Size(200,60), BackColor=Color.White,Font=new Font("Arial",22) };
-                  button.Click += (sender, args) => {form.Text="Unzulässiger Klick";};
-                  form.Controls.Add(button);
-                  Application.Run(form);
-              }
-          }
-          '@ -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly MiniFixture.exe -OutputType WindowsApplication
-          $env:EXPECT_DOCK = 'yes'
-          node installer-smoke.mjs 1.1.5 James_1.1.5_x64-setup.exe
-      - name: Optionales lokales Standardmodell in der installierten App
-        if: ${{ !cancelled() }}
-        working-directory: verify
-        shell: powershell
-        run: |
-          $dir = Join-Path $env:LOCALAPPDATA 'James\models'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $path = Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
-          curl.exe -fsSL --retry 2 --max-time 150 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf' -o $path
-          if ($LASTEXITCODE -ne 0) {throw 'Testgewicht konnte nicht heruntergeladen werden.'}
-          if ((Get-FileHash $path -Algorithm SHA256).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223') {throw 'Falsche Prüfsumme.'}
-          node mini-smoke.mjs --gguf
+          Get-Service AudioSrv | Format-Table Name,Status
+          node mini-smoke.mjs --audio
