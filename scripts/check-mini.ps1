@@ -66,6 +66,30 @@ public static class TestDocument {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] static extern IntPtr Selection(IntPtr hwnd, int msg, IntPtr start, IntPtr end);
   [DllImport("user32.dll")] static extern void mouse_event(int flags, int x, int y, int wheel, IntPtr more);
+  [StructLayout(LayoutKind.Sequential)] struct GUI { public int size,flags;public IntPtr active,focus,capture,menu,move,caret;public int l,t,r,b;}
+
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr handle, out int process);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread,ref GUI gui);
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo([In,Out]int[] data);
+  public static void Diagnostic(IntPtr handle) {
+    var thread=new System.Threading.Thread(()=>{
+      var last="";
+      var stamp=DateTime.UtcNow;
+      for(int i=0;i<350;i++){
+        var g=new GUI();g.size=Marshal.SizeOf(g);
+        int process;
+        GetGUIThreadInfo(GetWindowThreadProcessId(handle,out process),ref g);
+        int[] input={8,0};
+        GetLastInputInfo(input);
+        var text=String.Format("front={0} editor={1} active={2} focus={3} last={4}",GetForegroundWindow(),handle,g.active,g.focus,input[1]);
+        if(text!=last)Console.WriteLine("{0,6:0}ms {1}",(DateTime.UtcNow-stamp).TotalMilliseconds,text);
+        last=text;
+        System.Threading.Thread.Sleep(10);
+      }
+    });
+    thread.IsBackground=true;
+    thread.Start();
+  }
   public static int Caret(IntPtr parent){
     var edit=FindWindowEx(parent,IntPtr.Zero,"Edit",null);
     return edit==IntPtr.Zero?-1:Selection(edit,176,IntPtr.Zero,IntPtr.Zero).ToInt32()&65535;
@@ -191,6 +215,8 @@ try {
   $approval=Find-JamesElement 'Einmal ausführen'
   $approval.SetFocus()
   $editHandle=(Get-Process -Id $editor.Id).MainWindowHandle
+  Write-Host "James-Fenster" (Get-Process -Id $JamesPid).MainWindowHandle
+  [TestDocument]::Diagnostic($editHandle)
   Send-TestKeys ' '
   $null=Find-JamesElement 'Neuer Auftrag'
   if(([regex]::Matches((Get-EditorText),'Offline115')).Count -ne 1){throw 'Editor hat nicht exakt einmal geschrieben'}
@@ -201,7 +227,11 @@ try {
   Send-TestKeys 'Ende, dann Pos1'
   Invoke-JamesControl 'Eingabe vorbereiten'
   Set-JamesFocus
-  Invoke-JamesControl 'Alle 2 Navigationsschritte ausführen'
+  $approval=Find-JamesElement 'Alle 2 Navigationsschritte ausführen'
+  $approval.SetFocus()
+  Write-Host 'Start Mehrfachfreigabe'
+  [TestDocument]::Diagnostic($editHandle)
+  Send-TestKeys ' '
   $null=Find-JamesElement 'Neuer Auftrag'
   if([TestDocument]::Caret($editHandle) -gt 0){throw 'Pos1 hat die Einfuegemarke nicht korrekt versetzt'}
   Write-Host 'Gemeinsame Navigation im Editor erfolgreich.'
@@ -222,7 +252,11 @@ try {
   if([TestDocument]::Caret($editHandle) -gt 0){throw 'Eingabe ohne Freigabe'}
   $old=Get-EditorText
   Set-JamesFocus
-  Invoke-JamesControl 'Einmal ausführen'
+  $approval=Find-JamesElement 'Einmal ausführen'
+  $approval.SetFocus()
+  Write-Host 'Start Klick'
+  [TestDocument]::Diagnostic($editHandle)
+  Send-TestKeys ' '
   $null=Find-JamesElement 'Neuer Auftrag'
   if([TestDocument]::Caret($editHandle) -eq 0 -or (Get-EditorText) -ne $old){throw 'Unpassender Klick im Editor'}
   Write-Host 'Bestätigter Mausklick auf markierte Position im Editor erfolgreich.'

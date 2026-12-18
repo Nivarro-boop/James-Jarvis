@@ -67,10 +67,12 @@ jobs:
           $env:EXPECT_DOCK = 'yes'
           node installer-smoke.mjs 1.1.5 James_1.1.5_x64-setup.exe
       - name: Spracherkennung mit dem installierten Worker prüfen
+        if: ${{ !cancelled() }}
         working-directory: verify
         shell: powershell
         run: .\voice-sample.ps1
       - name: Optionales lokales Standardmodell in der installierten App
+        if: ${{ !cancelled() }}
         working-directory: verify
         shell: powershell
         run: |
