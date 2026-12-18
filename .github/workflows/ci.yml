@@ -6,9 +6,9 @@ permissions:
   actions: read
   contents: read
 jobs:
-  ausdauer:
+  lokal:
     runs-on: windows-latest
-    timeout-minutes: 7
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v5
         with:
@@ -17,15 +17,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Öffentliche Version holen
-        shell: powershell
-        run: |
-          $ProgressPreference = 'SilentlyContinue'
-          New-Item -ItemType Directory verify | Out-Null
-          Copy-Item scripts/endurance-smoke.mjs verify
-          Set-Location verify
-          Invoke-WebRequest 'https://github.com/Nivarro-boop/James-Jarvis/releases/download/B1.1.3/James_B1.1.3_x64-setup.exe' -OutFile old.exe
-          if ((Get-FileHash old.exe -Algorithm SHA256).Hash -ne 'e9208bf0a876c5cf33a6b472ec29ff9316564c246c23f09b66f8757d524b3cea') { throw 'Hash der Vorversion stimmt nicht' }
       - name: Geprüften Installer holen
         uses: actions/download-artifact@v6
         with:
@@ -33,9 +24,33 @@ jobs:
           run-id: 50315548696
           name: Jarvis-Setup
           path: verify
-      - name: Pausierten Auftrag von B1.1.3 in B1.1.6 fortsetzen
+      - name: Testversion und lokales Modell vorbereiten
         working-directory: verify
         shell: powershell
         run: |
+          Copy-Item ../scripts/offline-endurance.mjs .
           if ((Get-FileHash James_1.1.6_x64-setup.exe).Hash -ne '5328a7f8de41e902ad2f1d00111e7431705a7965723d35b706e42f34598ce8ed') { throw 'Falscher Installer.' }
-          node endurance-smoke.mjs old.exe James_1.1.6_x64-setup.exe
+          $root=Join-Path $env:RUNNER_TEMP 'JamesTest'
+          $install=Start-Process -FilePath '.\James_1.1.6_x64-setup.exe' -ArgumentList "/S /D=$root" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {throw 'Fehler beim Einrichten von James.'}
+          $dir = Join-Path $env:LOCALAPPDATA 'James\models'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $path = Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
+          curl.exe -fsSL --retry 2 --max-time 480 --retry-max-time 600 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf' -o $path
+          if ($LASTEXITCODE -ne 0) {throw 'Testgewicht konnte nicht heruntergeladen werden.'}
+          if ((Get-FileHash $path -Algorithm SHA256).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223') {throw 'Falsche Prüfsumme.'}
+      - name: Ausdauer mit lokalem Qwen ohne ausgehende Verbindung von James.exe prüfen
+        working-directory: verify
+        shell: powershell
+        run: |
+          $app=Join-Path $env:RUNNER_TEMP 'JamesTest\James.exe'
+          if (!(Test-Path $app)) {throw 'Installation fehlt.'}
+          $rule=New-NetFirewallRule -DisplayName 'James offline installation test' -Enabled True -Profile Any -Direction Outbound -Program $app -Action Block
+          try {
+            Get-NetFirewallProfile | Format-Table Name,Enabled
+            $rule | Format-Table DisplayName,Direction,Action,Enabled
+            node offline-endurance.mjs
+            if ($LASTEXITCODE -ne 0) {throw 'Offline-Prüfung fehlgeschlagen.'}
+          } finally {
+            $rule | Remove-NetFirewallRule
+          }
