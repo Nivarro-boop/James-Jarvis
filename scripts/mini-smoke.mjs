@@ -13,6 +13,6 @@ if (["--gguf","--download"].includes(process.argv[2])) {
   const proc=spawn(resolve(root,"James.exe"),[],{cwd:root,stdio:"inherit",env:{...process.env, WEBVIEW2_USER_DATA_FOLDER:resolve(process.env.RUNNER_TEMP,"model-view"),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--force-renderer-accessibility"}});
   try {
     await delay(5500);
-    execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(proc.pid),process.argv[2]==="--download"?"download":"gguf"],{stdio:"inherit",timeout:330000});
+    execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(proc.pid),process.argv[2]==="--download"?"download":"gguf"],{stdio:"inherit",timeout:800000});
   } finally {proc.kill();}
 }

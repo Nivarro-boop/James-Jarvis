@@ -8,7 +8,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 19
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +109,7 @@ jobs:
           $dir = Join-Path $env:LOCALAPPDATA 'James\models'
           New-Item -ItemType Directory -Force $dir | Out-Null
           $path = Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
-          curl.exe -fsSL --retry 2 --max-time 150 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf' -o $path
+          curl.exe -fsSL --retry 2 --max-time 480 --retry-max-time 600 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf' -o $path
           if ($LASTEXITCODE -ne 0) {throw 'Testgewicht konnte nicht heruntergeladen werden.'}
           if ((Get-FileHash $path -Algorithm SHA256).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223') {throw 'Falsche Prüfsumme.'}
           node mini-smoke.mjs --gguf

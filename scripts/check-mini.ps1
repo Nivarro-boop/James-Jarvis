@@ -151,14 +151,19 @@ try {
       $weights=Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
       if(Test-Path $weights){throw 'Kein leerer Modellordner'}
       Invoke-JamesControl 'Qwen 3.5 2B laden*'
-      for($wait=0;$wait -lt 175 -and !(Test-Path $weights);$wait++){
+      for($wait=0;$wait -lt 610 -and !(Test-Path $weights);$wait++){
         Start-Sleep -Seconds 1
+        if($wait -gt 0 -and $wait % 30 -eq 0 -and (Test-Path "$weights.part")){
+          $read=(Get-Item "$weights.part").Length
+          Write-Host "Download nach $wait Sekunden:" $read "Bytes"
+        }
         if($wait -gt 3 -and $wait % 5 -eq 0){
           foreach ($control in (Get-JamesTree)){
             if ($control.Current.Name -like 'Qwen 3.5 2B laden*' -and $control.Current.IsEnabled){throw 'Modell-Download vorzeitig beendet'}
           }
         }
       }
+      if(!(Test-Path $weights)){throw 'Zeitlimit für den Modelldownload im Test erreicht.'}
       $sha=[System.Security.Cryptography.SHA256]::Create()
       $stream=[System.IO.File]::OpenRead($weights)
       try {
