@@ -115,7 +115,7 @@ try{
    function run({pid,talk}){
      execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(pid),talk?"speech":"main"],{stdio:"inherit",timeout:155000});
    }
-   await run({pid:child.pid,input,ps,send,read,talk:false});
+   let problem; try{await run({pid:child.pid,input,ps,send,read,talk:false});} catch(e){problem=e;}
    assert.equal(requests,before);
    assert.equal(read("select id from jobs").length,2);
    assert.equal(read("select count(*) as amount from messages")[0].amount,savedCount);
@@ -125,6 +125,7 @@ try{
    writeFileSync(file,JSON.stringify(fresh));
    await start();
    await run({pid:child.pid,input,ps,send,read,talk:true});
+   if(problem)throw problem;
    assert.equal(requests,before);
  }
 } finally {
