@@ -39,6 +39,19 @@ function Invoke-JamesControl([string]$Name) {
   }
   Start-Sleep -Milliseconds 520
 }
+function Set-MiniPrompt([string]$Text) {
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Start-Sleep -Milliseconds 250
+  $value=$field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+  if($value.Current.Value.Length -gt 0){
+    $value.SetValue('')
+    Start-Sleep -Milliseconds 250
+    if($value.Current.Value.Length -ne 0){throw 'Eingabefeld nicht leer'}
+  }
+  Send-TestKeys $Text
+  if ($value.Current.Value -cne $Text){throw "Eingabe stimmt nicht mit dem Testauftrag überein: $($value.Current.Value)"}
+}
 function Open-JamesMini([string]$Text) {
   Set-JamesFocus
   Send-TestKeys '^k'
@@ -165,10 +178,7 @@ try {
       if($q -eq 'Beispiel'){
         Invoke-JamesControl 'Favoriten'
       } else {
-        $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
-        $field.SetFocus()
-        Send-TestKeys '^a'
-        Send-TestKeys $q
+        Set-MiniPrompt $q
       }
       Invoke-JamesControl 'Hinweis zeigen'
       $el=Find-JamesElement '*Merken*unten rechts*' 'Text'
@@ -182,10 +192,7 @@ try {
       Invoke-JamesControl 'Ändern'
     }
     if ($Case -eq 'gguf'){
-      $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
-      $field.SetFocus()
-      Send-TestKeys '^a'
-      Send-TestKeys 'Wie lautet die sichtbare Ueberschrift des Ausflugsziels?'
+      Set-MiniPrompt 'Wie lautet die sichtbare Ueberschrift des Ausflugsziels?'
       Invoke-JamesControl 'Hinweis zeigen'
       $null=Find-JamesElement 'Neuer Auftrag' 'Button' 265
       $el=Find-JamesElement '*Bergsee*' 'Text'
@@ -313,10 +320,7 @@ public static class FitToScreen {
   if($after -like '*ungewollt*' -or $after -notlike '*NEU*'){throw 'Veraltete Freigabe nicht abgewiesen'}
   Write-Host "Geändertes Fenster hat die alte Freigabe verworfen."
   Invoke-JamesControl 'Vorschau laden'
-  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
-  $field.SetFocus()
-  Send-TestKeys '^a'
-  Send-TestKeys (('Pos1, dann Ende, dann '*5)+'Pos1, dann Ende')
+  Set-MiniPrompt (('Pos1, dann Ende, dann '*5)+'Pos1, dann Ende')
   Invoke-JamesControl 'Eingabe vorbereiten'
   Invoke-ApprovalClick 'Alle 12 Navigationsschritte ausführen'
   for($i=0;$i -lt 50 -and [TestDocument]::GetForegroundWindow() -ne $editHandle;$i++){Start-Sleep -Milliseconds 20}
