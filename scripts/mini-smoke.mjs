@@ -5,7 +5,7 @@ import {writeFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
 
-if(process.argv[2]==="--gguf") {
+if (["--gguf","--download"].includes(process.argv[2])) {
   assert.equal(process.env.GITHUB_ACTIONS,"true");
   const config=resolve(process.env.APPDATA,"local.jarvis.assistant","settings.json");
   writeFileSync(config,JSON.stringify({setup_done:false,provider:"local",models:{local:"Qwen3.5-2B-Q4_K_M.gguf"},telemetry:"off",speak:false,mic_enabled:false,hotkey:""}));
@@ -13,6 +13,6 @@ if(process.argv[2]==="--gguf") {
   const proc=spawn(resolve(root,"James.exe"),[],{cwd:root,stdio:"inherit",env:{...process.env, WEBVIEW2_USER_DATA_FOLDER:resolve(process.env.RUNNER_TEMP,"model-view"),WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--force-renderer-accessibility"}});
   try {
     await delay(5500);
-    execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(proc.pid),"gguf"],{stdio:"inherit",timeout:140000});
+    execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(proc.pid),process.argv[2]==="--download"?"download":"gguf"],{stdio:"inherit",timeout:330000});
   } finally {proc.kill();}
 }

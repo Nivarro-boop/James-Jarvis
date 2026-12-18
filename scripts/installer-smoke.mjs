@@ -13,7 +13,7 @@ const [version,setup] = process.argv.slice(2);
 const cfg=join(process.env.APPDATA,"local.jarvis.assistant");
 const root=join(process.env.RUNNER_TEMP,"JamesTest");
 const app=join(root,"James.exe");
-const baseline=version==="1.1.3";
+const baseline=version===process.env.BASELINE;
 const file=join(cfg,"settings.json");
 const ps = command=>execFileSync("powershell.exe",["-NoProfile","-Command",command],{encoding:"utf8",timeout:14000});
 function checkProcess(pid){
@@ -112,7 +112,7 @@ try{
    const before=requests;
    const savedCount=read("select count(*) as amount from messages")[0].amount;
    function run({pid,talk}){
-     execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(pid),talk?"speech":"main"],{stdio:"inherit",timeout:155000});
+     execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(pid),talk?"speech":"main"],{stdio:"inherit",timeout:190000});
    }
    await run({pid:child.pid,input,ps,send,read,talk:false});
    assert.equal(requests,before);

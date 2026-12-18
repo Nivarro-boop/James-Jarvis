@@ -133,18 +133,64 @@ function Get-RingCount {
 try {
   Set-JamesFocus
   if($Case -ne 'main'){
+    if($Case -eq 'download'){
+      $dir=Join-Path $env:LOCALAPPDATA 'James\models'
+      $weights=Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
+      if(Test-Path $weights){throw 'Kein leerer Modellordner'}
+      Invoke-JamesControl 'Qwen 3.5 2B laden*'
+      for($wait=0;$wait -lt 175 -and !(Test-Path $weights);$wait++){
+        Start-Sleep -Seconds 1
+        if($wait -gt 3 -and $wait % 5 -eq 0){
+          foreach ($control in (Get-JamesTree)){
+            if ($control.Current.Name -like 'Qwen 3.5 2B laden*' -and $control.Current.IsEnabled){throw 'Modell-Download vorzeitig beendet'}
+          }
+        }
+      }
+      if(!(Test-Path $weights) -or (Get-FileHash $weights).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223'){
+        throw 'Das Standardmodell hat nicht den erwarteten Hash.'
+      }
+      $null=Find-JamesElement 'James starten'
+      Write-Host 'Standardmodell direkt über die installierte App erfolgreich geladen und geprüft.'
+      $Case='gguf'
+    }
     Invoke-JamesControl 'Mini offline öffnen'
     $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
     if($Case -eq 'gguf'){
       $null=Find-JamesElement 'Lokale KI für freie Fragen' 'CheckBox'
-      $field.SetFocus()
-      Send-TestKeys 'Wie heisst die Schaltflaeche, mit der ich den Bergsee als Favoriten speichern kann?'
-      Invoke-JamesControl 'Hinweis zeigen'
-      $el=Find-JamesElement '*Merken*' 'Text' 265
-      Write-Host "GGUF-Fensterfrage im installierten James erfolgreich:" $el.Current.Name
     } else {
       Write-Host 'Erststart offline ohne Konto erfolgreich.'
       $null=Find-JamesElement 'Diktieren*'
+    }
+    foreach($q in @('Beispiel','Wie heisst die Schaltflaeche, mit der ich den Bergsee als Favoriten speichern kann?','Which button saves this place to favorites?', 'Wie heisst die Schaltflaeche, mit der ich den Bergsee als Favoriten speichern kann?')) {
+      if($q -eq 'Beispiel'){
+        Invoke-JamesControl 'Favoriten'
+      } else {
+        $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+        $field.SetFocus()
+        Send-TestKeys '^a'
+        Send-TestKeys $q
+      }
+      Invoke-JamesControl 'Hinweis zeigen'
+      $el=Find-JamesElement '*Merken*unten rechts*' 'Text'
+      $null=Find-JamesElement 'Markierte Stelle' 'Text'
+      $null=Find-JamesElement '761' 'Text'
+      $null=Find-JamesElement '468' 'Text'
+      foreach($x in (Get-JamesTree)) {
+        if ($x.Current.Name -like 'Lokale KI ·*' -or $x.Current.Name -like 'Einmal ausführen'){throw 'Lokales Modell oder Eingabe bei einfacher Beschriftung'}
+      }
+      Write-Host 'Direkter Hinweis erfolgreich' $Case $el.Current.Name
+      Invoke-JamesControl 'Ändern'
+    }
+    if ($Case -eq 'gguf'){
+      $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+      $field.SetFocus()
+      Send-TestKeys '^a'
+      Send-TestKeys 'Wie lautet die sichtbare Ueberschrift des Ausflugsziels?'
+      Invoke-JamesControl 'Hinweis zeigen'
+      $null=Find-JamesElement 'Neuer Auftrag' 'Button' 265
+      $el=Find-JamesElement '*Bergsee*' 'Text'
+      $null=Find-JamesElement 'Lokale KI*' 'Text'
+      Write-Host "GGUF-Fensterfrage im installierten James erfolgreich:" $el.Current.Name
     }
     exit 0
   }
@@ -181,10 +227,11 @@ try {
   Invoke-JamesControl 'Mini schließen'
   $fixture=Start-Process -PassThru .\MiniFixture.exe
   Start-Sleep -Seconds 2
-  Open-JamesMini 'Zeige Testziel'
+  Open-JamesMini 'Wie finde ich den Button Testziel?'
   Select-WindowTest
   Invoke-JamesControl 'Hinweis zeigen'
-  $null=Find-JamesElement 'Testziel' 'Text'
+  $winhint=Find-JamesElement '*Schaltfläche*Testziel*' 'Text'
+  Write-Host 'Windows-Bedienelement erfolgreich zugeordnet' $winhint.Current.Name
   Set-JamesFocus
   Invoke-JamesControl 'Im Fenster zeigen'
   $aqua=Get-RingCount

@@ -1,7 +1,7 @@
-name: James B1.1.5 – Installation und Funktionsprüfung
+name: James B1.1.6 – Installation und Funktionsprüfung
 on:
   push:
-    branches: ['verify/b1.1.5']
+    branches: ['verify/b1.1.6']
 permissions:
   actions: read
   contents: read
@@ -9,6 +9,12 @@ jobs:
   smoke:
     runs-on: windows-latest
     timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ['1.1.3','1.1.5']
+    env:
+      BASELINE: ${{ matrix.baseline }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -25,25 +31,45 @@ jobs:
           Copy-Item scripts/installer-smoke.mjs verify
           Copy-Item scripts/mini-smoke.mjs verify
           Copy-Item scripts/check-mini.ps1,scripts/read-assets.mjs,scripts/mini-voice-assets.mjs,scripts/voice-sample.ps1 verify
-          Set-Location verify
+      - name: Öffentliche Version holen
+        if: matrix.baseline == '1.1.3'
+        working-directory: verify
+        shell: powershell
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
           Invoke-WebRequest 'https://github.com/Nivarro-boop/James-Jarvis/releases/download/B1.1.3/James_B1.1.3_x64-setup.exe' -OutFile old.exe
           if ((Get-FileHash old.exe -Algorithm SHA256).Hash -ne 'e9208bf0a876c5cf33a6b472ec29ff9316564c246c23f09b66f8757d524b3cea') { throw 'Hash der Vorversion stimmt nicht' }
-      - name: Vorversion installieren und mit lokalem Testserver prüfen
-        working-directory: verify
-        run: node installer-smoke.mjs 1.1.3 old.exe
-      - name: Geprüften Installer holen
+      - name: Vorherige Mini-Beta holen
+        if: matrix.baseline == '1.1.5'
         uses: actions/download-artifact@v6
         with:
           github-token: ${{ github.token }}
           run-id: 50244800879
           name: Jarvis-Setup
           path: verify
+      - name: Vorherige Mini-Beta überprüfen
+        if: matrix.baseline == '1.1.5'
+        working-directory: verify
+        shell: powershell
+        run: |
+          if ((Get-FileHash James_1.1.5_x64-setup.exe).Hash -ne '84675f375e2eca9e5f202a1a9a1b251eace4fb23f8b7d160bd3351970ad09efa') { throw 'Falsche Vorversion.' }
+          Move-Item James_1.1.5_x64-setup.exe old.exe
+      - name: Vorversion installieren und mit lokalem Testserver prüfen
+        working-directory: verify
+        run: node installer-smoke.mjs ${{ matrix.baseline }} old.exe
+      - name: Geprüften Installer holen
+        uses: actions/download-artifact@v6
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50315548696
+          name: Jarvis-Setup
+          path: verify
       - name: Mini mit einem lokalen Testfenster prüfen
         working-directory: verify
         shell: powershell
         run: |
-          Get-FileHash James_1.1.5_x64-setup.exe | Format-List
-          if ((Get-FileHash James_1.1.5_x64-setup.exe).Hash -ne '84675f375e2eca9e5f202a1a9a1b251eace4fb23f8b7d160bd3351970ad09efa') { throw 'Falscher Installer.' }
+          Get-FileHash James_1.1.6_x64-setup.exe | Format-List
+          if ((Get-FileHash James_1.1.6_x64-setup.exe).Hash -ne '5328a7f8de41e902ad2f1d00111e7431705a7965723d35b706e42f34598ce8ed') { throw 'Falscher Installer.' }
           try {
             Add-Type -AssemblyName System.Speech
             $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -66,12 +92,17 @@ jobs:
           }
           '@ -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly MiniFixture.exe -OutputType WindowsApplication
           $env:EXPECT_DOCK = 'yes'
-          node installer-smoke.mjs 1.1.5 James_1.1.5_x64-setup.exe
+          node installer-smoke.mjs 1.1.6 James_1.1.6_x64-setup.exe
       - name: Spracherkennung mit dem installierten Worker prüfen
         working-directory: verify
         shell: powershell
         run: .\voice-sample.ps1
+      - name: Lokales Modell direkt im Willkommensdialog installieren und Fensterfrage stellen
+        if: matrix.baseline == '1.1.3'
+        working-directory: verify
+        run: node mini-smoke.mjs --download
       - name: Optionales lokales Standardmodell in der installierten App
+        if: matrix.baseline == '1.1.5'
         working-directory: verify
         shell: powershell
         run: |
