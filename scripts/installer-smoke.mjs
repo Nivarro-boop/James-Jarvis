@@ -63,7 +63,7 @@ async function start(){
  const env={...process.env};
  if(!baseline){
    env.WEBVIEW2_USER_DATA_FOLDER = join(process.env.RUNNER_TEMP,"mini-test-"+Date.now());
-   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=23241 --force-renderer-accessibility --use-fake-ui-for-media-stream --use-fake-device-for-media-stream";
+   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--force-renderer-accessibility --use-fake-ui-for-media-stream --use-fake-device-for-media-stream";
    if(existsSync("speech.wav"))env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS+=" --use-file-for-fake-audio-capture="+resolve("speech.wav");
  }
  child=spawn(app,[],{cwd:root,stdio:"inherit",env});
@@ -110,23 +110,11 @@ try{
  assert.equal(read("select text from messages order by id desc limit 1")[0].text,"Normal erfolgreich");
  console.log("Standardchat über die echte Oberfläche und den Rust-Kern erfolgreich");
  if(!baseline) {
-   const {run}=await import("./mini-smoke.mjs");
    const before=requests;
-   send("/mini Zeige Merken");
-   await delay(1200);
-   console.log("Steuerelemente der App",ps(`
-     Add-Type -AssemblyName UIAutomationClient
-     Add-Type -AssemblyName UIAutomationTypes
-     $app=Get-Process -Id ${child.pid}
-     $win=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-     $els=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-     $els | Select-Object -Last 56 | ForEach-Object {$_.Current.ControlType.ProgrammaticName + " " + $_.Current.Name.Substring(0,[Math]::Min(48,$_.Current.Name.Length))}
-     $focus=[System.Windows.Automation.AutomationElement]::FocusedElement
-     Write-Output ("Fokus " + $focus.Current.Name)
-   `));
-   input(["{ESC}"]);
-   await delay(500);
    const savedCount=read("select count(*) as amount from messages")[0].amount;
+   function run({pid,talk}){
+     execFileSync("powershell.exe",["-NoProfile","-File",resolve("check-mini.ps1"),String(pid),talk?"speech":"main"],{stdio:"inherit",timeout:155000});
+   }
    await run({pid:child.pid,input,ps,send,read,talk:false});
    assert.equal(requests,before);
    assert.equal(read("select id from jobs").length,2);

@@ -1,0 +1,203 @@
+﻿param([int]$JamesPid,[string]$Case)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing,UIAutomationClient,UIAutomationTypes
+$Shell=New-Object -ComObject WScript.Shell
+function Set-JamesFocus {
+  if (-not $Shell.AppActivate($JamesPid)) {throw 'James nicht im Vordergrund'}
+  Start-Sleep -Milliseconds 250
+}
+function Send-TestKeys([string]$Keys) {
+  [System.Windows.Forms.SendKeys]::SendWait($Keys)
+  Start-Sleep -Milliseconds 350
+}
+function Get-JamesRoot {
+  $handle=(Get-Process -Id $JamesPid).MainWindowHandle
+  return [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+}
+function Get-JamesTree {
+  $els=(Get-JamesRoot).FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+  return $els
+}
+function Find-JamesElement([string]$Name,[string]$Kind='Button',[int]$Retries=24) {
+  for($try=0;$try -lt $Retries;$try++){
+    foreach($el in (Get-JamesTree)){
+      if ($el.Current.Name -like $Name -and $el.Current.ControlType.ProgrammaticName -eq "ControlType.$Kind" -and $el.Current.IsEnabled){return $el}
+    }
+    Start-Sleep -Milliseconds 300
+  }
+  throw "Nicht gefunden: $Name, $Kind"
+}
+function Invoke-JamesControl([string]$Name) {
+  $el = Find-JamesElement $Name
+  $pat = $null
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pat)) {
+    $pat.Invoke()
+  } else {
+    $el.SetFocus()
+    Send-TestKeys '{SPACE}'
+  }
+  Start-Sleep -Milliseconds 520
+}
+function Open-JamesMini([string]$Text) {
+  Set-JamesFocus
+  Send-TestKeys '^k'
+  Send-TestKeys '^a'
+  Send-TestKeys ("/mini "+$Text)
+  Send-TestKeys '{ENTER}'
+  $null=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  Start-Sleep -Milliseconds 500
+}
+function Select-WindowTest {
+  $picker=Find-JamesElement 'Fenster auswählen' 'ComboBox'
+  $picker.SetFocus()
+  Send-TestKeys '{HOME}'
+  Send-TestKeys '{DOWN}'
+  $null=Find-JamesElement 'Lokales Bild*' 'Image'
+  Start-Sleep -Milliseconds 400
+}
+function Get-EditorText {
+  $win=[System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $editor.Id).MainWindowHandle)
+  $elements=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+  foreach ($el in $elements) {
+    $pattern=$null
+    if($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$pattern)){return $pattern.DocumentRange.GetText(-1)}
+  }
+  throw 'Kein Text im Editor gefunden.'
+}
+function Get-RingCount {
+  $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bitmap=New-Object System.Drawing.Bitmap($s.Width,$s.Height)
+  $g=[System.Drawing.Graphics]::FromImage($bitmap)
+  $g.CopyFromScreen(0,0,0,0,$s.Size)
+  $aqua=0
+  for($x=[int]($s.Width/2)-105;$x -lt ($s.Width/2)+105;$x++){
+    for($y=[int]($s.Height/2)-110;$y -lt ($s.Height/2)+110;$y++){
+      $c=$bitmap.GetPixel($x,$y)
+      if($c.G -gt 220 -and $c.R -gt 65 -and $c.R -lt 110 -and $c.B -gt 180){$aqua++}
+    }
+  }
+  $g.Dispose()
+  $bitmap.Dispose()
+  return $aqua
+}
+try {
+  Set-JamesFocus
+  if($Case -ne 'main'){
+    Invoke-JamesControl 'Mini offline öffnen'
+    $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+    if($Case -eq 'gguf'){
+      $null=Find-JamesElement 'Lokale KI für freie Fragen' 'CheckBox'
+      $field.SetFocus()
+      Send-TestKeys 'Wie heisst die Schaltflaeche, mit der ich den Bergsee als Favoriten speichern kann?'
+      Invoke-JamesControl 'Hinweis zeigen'
+      $el=Find-JamesElement '*Merken*' 'Text' 265
+      Write-Host "GGUF-Fensterfrage im installierten James erfolgreich:" $el.Current.Name
+    } else {
+      Write-Host 'Erststart offline ohne Konto erfolgreich.'
+      if ((Test-Path speech.wav) -and (Get-Item speech.wav).Length -gt 1000) {
+        Invoke-JamesControl 'Diktieren*'
+        $null=Find-JamesElement 'Fertig'
+        Start-Sleep -Milliseconds 3300
+        Invoke-JamesControl 'Fertig'
+        $null=Find-JamesElement 'Hinweis zeigen' 'Button' 255
+        $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+        $name=$field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if (!$name.Trim()){throw 'Keine Sprache erkannt'}
+        Write-Host 'Lokales Diktat' $name
+      }
+    }
+    exit 0
+  }
+  Open-JamesMini 'Zeige Merken'
+  if ($env:EXPECT_DOCK -eq 'yes'){
+    $original=(Get-JamesRoot).Current.BoundingRectangle
+    Invoke-JamesControl 'Mini anheften'
+    $small=(Get-JamesRoot).Current.BoundingRectangle
+    if($small.Width -ge $original.Width -or $small.Width -lt 335){throw 'Kompakte Breite nicht korrekt'}
+    Invoke-JamesControl 'Große Ansicht'
+    $restored=(Get-JamesRoot).Current.BoundingRectangle
+    if($restored -ne $original){throw "Fenster nicht wiederhergestellt. $original $restored"}
+    Invoke-JamesControl 'Mini anheften'
+    Send-TestKeys '{ESC}'
+    Start-Sleep -Milliseconds 600
+    if((Get-JamesRoot).Current.BoundingRectangle -ne $original){throw 'Layout nach Schließen falsch'}
+    Write-Host 'Anheften, Lösen und Schließen erfolgreich' $small.Width $small.Height
+    Open-JamesMini 'Zeige Merken'
+  }
+  Invoke-JamesControl 'Bedienen'
+  Invoke-JamesControl 'Suchfolge'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  Invoke-JamesControl 'Einmal ausführen'
+  $null=Find-JamesElement 'Text eingeben' 'Text'
+  Invoke-JamesControl 'Einmal ausführen'
+  Invoke-JamesControl 'Neuer Auftrag'
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Send-TestKeys 'Tab, dann scrolle nach unten'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  Invoke-JamesControl 'Alle 2 Navigationsschritte ausführen'
+  $null=Find-JamesElement 'Neuer Auftrag'
+  Write-Host 'Übung und gemeinsame Navigation bestanden.'
+  Invoke-JamesControl 'Mini schließen'
+  $fixture=Start-Process -PassThru .\MiniFixture.exe
+  Start-Sleep -Seconds 2
+  Open-JamesMini 'Zeige Testziel'
+  Select-WindowTest
+  Invoke-JamesControl 'Hinweis zeigen'
+  $null=Find-JamesElement 'Testziel' 'Text'
+  Set-JamesFocus
+  Invoke-JamesControl 'Im Fenster zeigen'
+  $aqua=Get-RingCount
+  Write-Host 'Türkise Pixel im nativen Zielring' $aqua
+  $null=Find-JamesElement 'Weiter'
+  if ($aqua -lt 85 -or (Get-Process -Id $fixture.Id).MainWindowTitle -ne 'Fenster-Test'){throw 'Lokaler Hinweis im Testfenster nicht verifiziert'}
+  Write-Host 'Win32-Aufnahme, Erkennung und Markierung ohne Fremdeingabe bestanden.'
+  Invoke-JamesControl 'Mini schließen'
+  $fixture.Kill()
+  $fixture=$null
+  Set-Content -Encoding Ascii -Path MiniEditor.txt -Value "Hello from a local test fixture."
+  $editor=Start-Process -PassThru notepad.exe -ArgumentList "$PWD\MiniEditor.txt"
+  Start-Sleep -Seconds 2
+  Open-JamesMini 'Tippe Offline115'
+  Select-WindowTest
+  Invoke-JamesControl 'Bedienen'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  $before=Get-EditorText
+  if($before -notlike '*Hello from a local test fixture.*' -or $before -like '*Offline115*'){throw 'Editor vor Freigabe nicht korrekt'}
+  Set-JamesFocus
+  Invoke-JamesControl 'Einmal ausführen'
+  $null=Find-JamesElement 'Neuer Auftrag'
+  if(([regex]::Matches((Get-EditorText),'Offline115')).Count -ne 1){throw 'Editor hat nicht exakt einmal geschrieben'}
+  Write-Host 'Eine bestätigte Eingabe im Editor erfolgreich.'
+  Invoke-JamesControl 'Neuer Auftrag'
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Send-TestKeys 'Ende, dann Pos1'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  Set-JamesFocus
+  Invoke-JamesControl 'Alle 2 Navigationsschritte ausführen'
+  $null=Find-JamesElement 'Neuer Auftrag'
+  Write-Host 'Gemeinsame Navigation im Editor erfolgreich.'
+  Invoke-JamesControl 'Neuer Auftrag'
+  $field=Find-JamesElement 'Was soll ich tun?' 'Edit'
+  $field.SetFocus()
+  Send-TestKeys 'Tippe ungewollt'
+  Invoke-JamesControl 'Eingabe vorbereiten'
+  if(!$Shell.AppActivate($editor.Id)){throw 'Editor nicht aktiv'}
+  Start-Sleep -Milliseconds 300
+  Send-TestKeys 'NEU'
+  Set-JamesFocus
+  Invoke-JamesControl 'Einmal ausführen'
+  $null=Find-JamesElement '*Fenster*geändert*' 'Text'
+  $after=Get-EditorText
+  if($after -like '*ungewollt*' -or $after -notlike '*NEU*'){throw 'Veraltete Freigabe nicht abgewiesen'}
+  Write-Host "Geändertes Fenster hat die alte Freigabe verworfen."
+  Send-TestKeys '{ESC}'
+} catch {
+  Write-Host 'Aktueller Zustand der Test-App'
+  Get-JamesTree | ForEach-Object { Write-Host $_.Current.ControlType.ProgrammaticName $_.Current.Name }
+  throw
+} finally {
+  if ($fixture) { $fixture.Kill() }
+  if ($editor) { $editor.Kill() }
+}

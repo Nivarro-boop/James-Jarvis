@@ -23,6 +23,7 @@ jobs:
           New-Item -ItemType Directory verify | Out-Null
           Copy-Item scripts/installer-smoke.mjs verify
           Copy-Item scripts/mini-smoke.mjs verify
+          Copy-Item scripts/check-mini.ps1 verify
           Set-Location verify
           Invoke-WebRequest 'https://github.com/Nivarro-boop/James-Jarvis/releases/download/B1.1.3/James_B1.1.3_x64-setup.exe' -OutFile old.exe
           if ((Get-FileHash old.exe -Algorithm SHA256).Hash -ne 'e9208bf0a876c5cf33a6b472ec29ff9316564c246c23f09b66f8757d524b3cea') { throw 'Hash der Vorversion stimmt nicht' }
@@ -41,9 +42,6 @@ jobs:
         shell: powershell
         run: |
           Get-FileHash James_1.1.5_x64-setup.exe | Format-List
-          Set-Content -Path package.json -Value '{}' -Encoding Ascii
-          npm install --ignore-scripts --no-save --no-audit playwright-core@1.58.2
-          if ($LASTEXITCODE -ne 0) {throw 'Playwright konnte nicht installiert werden'}
           try {
             Add-Type -AssemblyName System.Speech
             $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
