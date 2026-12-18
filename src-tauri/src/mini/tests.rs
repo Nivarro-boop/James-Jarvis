@@ -10,6 +10,7 @@ fn item(label: &str, x: u32) -> Spot {
         width: 12,
         height: 10,
         source: Source::Control,
+        role: Role::Other,
     }
 }
 
@@ -282,7 +283,7 @@ async fn pin_works_without_ocr_or_language_model() {
 struct Local(String);
 #[async_trait::async_trait]
 impl Brain for Local {
-    async fn generate(&self, input: String) -> Result<String> {
+    async fn generate(&self, _system: &'static str, input: String) -> Result<String> {
         assert!(
             !input.contains("local-0")
                 && !input.contains("notepad.exe")
@@ -316,7 +317,7 @@ async fn local_planner_can_only_address_current_observed_ids_or_literal_user_tex
     s.advance(
         Some(&local),
         &stop,
-        plan("Wie durchsuche ich die Seite?", Mode::Drive),
+        plan("Durchsuche die Seite nach dem Eintrag", Mode::Drive),
     )
     .await
     .unwrap();
@@ -473,4 +474,172 @@ async fn a_spoken_exact_label_only_guides_even_when_drive_and_a_model_are_availa
     assert_eq!(s.view.requests, 0);
     assert!(s.advance(None, &stop, Task::Approve {}).await.is_err());
     assert!(d.input.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn control_questions_use_visible_roles_without_inference_or_input() {
+    for question in [
+        "Wie heisst die Schaltflaeche, mit der ich den Bergsee als Favoriten speichern kann?",
+        "Wie heißt die Schaltfläche für meine Favoriten?",
+        "Wo kann ich die Route als Favorit speichern?",
+        "Which button saves this place to favorites?",
+        "Wo finde ich die Funktion zum Favorisieren?",
+    ] {
+        for mode in [Mode::Guide, Mode::Drive, Mode::Probe] {
+            let c = Controller::default();
+            let stop = c.begin(&Uuid::new_v4().to_string()).unwrap();
+            let d = Arc::new(Practice::default());
+            let mut s = Session::preview(d.clone(), PRACTICE.into(), Some("test.gguf".into()))
+                .await
+                .unwrap();
+            let before = d.capture(PRACTICE).unwrap();
+            s.advance(
+                Some(&Local("Keine KI erwartet".into())),
+                &stop,
+                plan(question, mode),
+            )
+            .await
+            .unwrap();
+            assert_eq!(s.view.requests, 0, "{question}");
+            assert_eq!(
+                s.view.action,
+                Some(Action::Move { x: 761, y: 468 }),
+                "{question}"
+            );
+            assert!(s.view.message.contains("„Merken“") && s.view.message.contains("unten rechts"));
+            assert!(s.advance(None, &stop, Task::Approve {}).await.is_err());
+            assert_eq!(d.capture(PRACTICE).unwrap(), before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_hints_are_always_shown_even_in_drive_mode() {
+    let (_c, stop, d, mut s) = setup("edit").await;
+    *d.labels.lock().unwrap() = [20, 75]
+        .map(|x| Spot {
+            role: Role::Button,
+            ..item("Drucken", x)
+        })
+        .to_vec();
+    s.advance(
+        None,
+        &stop,
+        plan(
+            "Welche Schaltfläche brauche ich zum Ausdrucken?",
+            Mode::Drive,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.view.phase, Phase::Choose);
+    s.advance(None, &stop, Task::Pick { index: 1 })
+        .await
+        .unwrap();
+    assert_eq!(s.view.phase, Phase::Guide);
+    assert_eq!(s.view.action, Some(Action::Move { x: 75, y: 30 }));
+    assert!(s.advance(None, &stop, Task::Approve {}).await.is_err());
+    assert!(d.input.lock().unwrap().is_empty());
+}
+
+#[test]
+fn hints_distinguish_fields_from_buttons_and_do_not_guess_negated_actions() {
+    let screen = Screen {
+        spots: vec![
+            Spot {
+                role: Role::Text,
+                ..item("Speichern", 8)
+            },
+            Spot {
+                role: Role::Button,
+                ..item("Nicht speichern", 28)
+            },
+            Spot {
+                role: Role::Field,
+                ..item("Suche", 48)
+            },
+            Spot {
+                role: Role::Button,
+                ..item("Suche", 68)
+            },
+            Spot {
+                role: Role::Menu,
+                ..item("Speichern unter…", 88)
+            },
+            Spot {
+                role: Role::Button,
+                ..item("Merken", 108)
+            },
+        ],
+    };
+    let targets = |goal| hints::targets(&screen, goal, false);
+    assert!(targets("Wie kann ich speichern?").is_empty());
+    assert!(targets("Wie kann ich ein Lesezeichen entfernen?").is_empty());
+    assert!(targets("Wie kann ich das nicht merken?").is_empty());
+    assert!(targets("Wo kann ich meine Favoriten öffnen?").is_empty());
+    assert_eq!(targets("Wie heißt das Suchfeld?")[0].x, 48);
+    assert_eq!(targets("Welcher Button ist für die Suche?")[0].x, 68);
+    assert_eq!(targets("Wo kann ich Speichern unter wählen?")[0].x, 88);
+}
+
+#[tokio::test]
+async fn free_questions_cannot_turn_model_output_into_clicks() {
+    let (_c, stop, d, mut s) = setup("edit").await;
+    let reply = r#"{"aktion":"klick","nummer":1,"text":"Klicke auf Suche"}"#;
+    let answer = Local(reply.into());
+    s.advance(
+        Some(&answer),
+        &stop,
+        plan("Was ist auf dieser Seite zu sehen?", Mode::Drive),
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.view.phase, Phase::Done);
+    assert_eq!(s.view.requests, 1);
+    assert!(s.view.action.is_none());
+    assert!(!s.view.message.contains("klick"));
+    assert!(s.advance(None, &stop, Task::Approve {}).await.is_err());
+    assert!(d.input.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_question_without_an_installed_model_can_locate_real_fields() {
+    let (_c, stop, d, mut s) = setup("other").await;
+    *d.labels.lock().unwrap() = vec![Spot {
+        role: Role::Field,
+        ..item("Search", 86)
+    }];
+    s.advance(None, &stop, plan("Wie kann ich hier suchen?", Mode::Guide))
+        .await
+        .unwrap();
+    assert_eq!(s.view.action, Some(Action::Move { x: 86, y: 30 }));
+    assert!(s.view.message.contains("Eingabefeld"));
+    assert_eq!(s.view.requests, 0);
+}
+
+#[test]
+fn duplicate_labels_prefer_the_real_control_in_both_orders() {
+    let caption = Spot {
+        role: Role::Text,
+        ..item("Merken", 40)
+    };
+    let button = Spot {
+        role: Role::Button,
+        ..item("Merken", 41)
+    };
+    for spots in [
+        vec![caption.clone(), button.clone()],
+        vec![button.clone(), caption],
+    ] {
+        let screen = Screen { spots };
+        assert_eq!(screen.numbered(), vec![&button]);
+        assert_eq!(
+            hints::targets(
+                &screen,
+                "Wo kann ich die Route als Favorit speichern?",
+                false
+            ),
+            vec![button.clone()]
+        );
+    }
 }

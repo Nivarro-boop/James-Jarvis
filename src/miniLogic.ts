@@ -48,7 +48,16 @@ export function marker(view: MiniView, at?: MiniPoint | null) {
   const point = at ?? view.action;
   const { width, height } = view.frame;
   if (!point || !("x" in point) || !(point.x >= 0 && point.x < width && point.y >= 0 && point.y < height)) return null;
-  return { left: (100 * (point.x + 0.5) / width) + "%", top: (100 * (point.y + 0.5) / height) + "%" };
+  const center = { left: (100 * (point.x + 0.5) / width) + "%", top: (100 * (point.y + 0.5) / height) + "%" };
+  // Bekannte Hinweise umrahmen, ohne den Namen zu verdecken. Eine manuelle
+  // Markierung oder eine Klickfreigabe bleibt pixelgenau in der Mitte.
+  if (!at && view.phase === "guide" && view.action?.type === "move") {
+    const spot = view.spots.find(s => s.x === point.x && s.y === point.y && s.source !== "pin");
+    if (spot && spot.width > 1 && spot.height > 1 && spot.width <= width && spot.height <= height) {
+      return { ...center, width: (100 * spot.width / width) + "%", height: (100 * spot.height / height) + "%" };
+    }
+  }
+  return center;
 }
 
 export function pinFromClick(frame: MiniView["frame"], bounds: DOMRect, clientX: number, clientY: number): MiniPoint | null {

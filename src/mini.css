@@ -44,6 +44,8 @@ dialog.jmini {
 .mini-dot,.jmini .mini-spot {position:absolute;transform:translate(-50%,-50%);border-radius:50%;width:26px;height:26px;box-shadow:0 1px 9px #0006}
 .mini-dot {pointer-events:none;border:3px solid #fff;outline:3px solid #fa409a;background:#ff569b33;display:grid;place-items:center}
 .mini-dot::after {content:"";border-radius:50%;background:#ff479f;width:8px;height:8px;box-shadow:0 0 1px 2px #fff}
+.mini-dot.mini-bounds {border:0;border-radius:8px;min-width:8px;min-height:8px;outline-offset:2px;background:transparent;box-shadow:0 0 0 2px #fff,0 1px 9px #0007}
+.mini-dot.mini-bounds::after {content:none}
 .jmini .mini-spot {min-height:0;min-width:0;padding:0;border:2px solid white;color:white;background:#6645dc;font:650 13px var(--sans)}
 .jmini .mini-spot.hot,.jmini .mini-spot:not(:disabled):hover {background:#d21a6c;border-color:white;transform:translate(-50%,-50%) scale(1.15);z-index:2}
 .jmini .mini-caption {font-size:13px;color:var(--dim)}

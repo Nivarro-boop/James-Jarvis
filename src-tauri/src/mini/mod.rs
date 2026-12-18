@@ -2,6 +2,7 @@
 mod action;
 mod controller;
 mod decision;
+mod hints;
 mod planner;
 mod practice;
 mod screen;
@@ -11,11 +12,11 @@ mod tests;
 pub(crate) use action::Action;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 pub use controller::Controller;
-pub(crate) use decision::{Brain, SYSTEM};
+pub(crate) use decision::Brain;
 use planner::{Pointer, Step};
 pub(crate) use practice::{Practice, PRACTICE};
 use screen::normalize;
-pub(crate) use screen::{Point, Screen, Source, Spot};
+pub(crate) use screen::{Point, Role, Screen, Source, Spot};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -270,6 +271,22 @@ impl Session {
         self.propose(action, kind == Pointer::Show)
     }
 
+    fn hint(&mut self, mut spots: Vec<Spot>) -> Result<()> {
+        if spots.len() == 1 {
+            let spot = spots.remove(0);
+            let f = &self.view.frame;
+            let message = hints::describe(&spot, f.width, f.height);
+            self.locate(Pointer::Show, spot)?;
+            self.view.message = message;
+        } else {
+            self.view.phase = Phase::Choose;
+            self.view.message =
+                "Mehrere passende Stellen gefunden. Welche möchtest du sehen?".into();
+            self.view.spots = spots;
+        }
+        Ok(())
+    }
+
     fn finish_text(&mut self, message: String) {
         self.view.message = message;
         self.view.phase = if self.mode == Mode::Probe {
@@ -334,6 +351,12 @@ impl Session {
         match step {
             Step::Point(kind, label) => {
                 let mut hits = screen.matches(&label);
+                if hits.is_empty() && kind == Pointer::Show {
+                    let targets = hints::targets(&screen, &label, true);
+                    if !targets.is_empty() {
+                        return self.hint(targets);
+                    }
+                }
                 if hits.is_empty() {
                     self.view.phase = if self.mode == Mode::Probe {
                         Phase::Probe
@@ -371,11 +394,18 @@ impl Session {
                 });
             }
             Step::Ask(goal) => {
+                let question = hints::question(&goal);
+                if question {
+                    let targets = hints::targets(&screen, &goal, false);
+                    if !targets.is_empty() {
+                        return self.hint(targets);
+                    }
+                }
                 let mut hits = screen.matches(&goal);
                 if hits.len() == 1 && normalize(&hits[0].label) == normalize(&goal) {
                     return self.locate(Pointer::Show, hits.remove(0));
                 }
-                if !self.assist || brain.is_none() {
+                let Some(brain) = brain.filter(|_| self.assist) else {
                     if !hits.is_empty() {
                         self.view.spots = hits;
                         self.view.phase = Phase::Choose;
@@ -384,16 +414,19 @@ impl Session {
                         self.finish_text("Versuche „Übersicht“, „Zeige …“, „Tippe …“ oder „Scrolle nach unten“. Für freie Fragen brauchst du ein installiertes lokales GGUF-Modell.".into());
                     }
                     return Ok(());
-                }
+                };
                 ensure!(
                     self.view.requests < MAX_REQUESTS,
                     "Die Grenze von acht KI-Schritten wurde erreicht."
                 );
                 self.view.requests += 1;
-                let suggestion = tokio::time::timeout(
-                    Duration::from_secs(75),
-                    decision::decide(brain.unwrap(), &goal, &screen, &self.history, (w, h)),
-                )
+                let suggestion = tokio::time::timeout(Duration::from_secs(75), async {
+                    if question {
+                        decision::answer(brain, &goal, &screen).await
+                    } else {
+                        decision::decide(brain, &goal, &screen, &self.history, (w, h)).await
+                    }
+                })
                 .await
                 .context("Die lokale KI brauchte zu lange. Versuche einen direkten Befehl.")??;
                 if let Some(action) = suggestion.action {

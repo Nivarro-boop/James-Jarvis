@@ -1,6 +1,6 @@
 use crate::{
     agent::providers::{local::LocalProvider, Chunk, Msg, Provider, Turn},
-    mini::{Brain, Controller, Desktop, Practice, Session, Target, Task, View, PRACTICE, SYSTEM},
+    mini::{Brain, Controller, Desktop, Practice, Session, Target, Task, View, PRACTICE},
     tools::system::mini_desktop::{windows, Windows},
     AppState, BusyReset,
 };
@@ -21,10 +21,10 @@ fn local_file(state: &AppState) -> Option<String> {
 
 #[async_trait::async_trait]
 impl Brain for LocalProvider {
-    async fn generate(&self, input: String) -> anyhow::Result<String> {
+    async fn generate(&self, system: &'static str, input: String) -> anyhow::Result<String> {
         let messages = [Msg::user(input)];
         let turn = Turn {
-            system: SYSTEM,
+            system,
             messages: &messages,
             tools: &[],
         };

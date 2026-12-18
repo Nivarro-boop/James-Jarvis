@@ -17,8 +17,40 @@ pub enum Source {
     Pin,
 }
 
+/// Die Rolle stammt aus der Anwendung selbst. OCR liefert nur Text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Button,
+    Field,
+    Menu,
+    Link,
+    Title,
+    Text,
+    Other,
+}
+
+impl Role {
+    pub fn interactive(self) -> bool {
+        matches!(self, Self::Button | Self::Field | Self::Menu | Self::Link)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Button => "Schaltfläche",
+            Self::Field => "Eingabefeld",
+            Self::Menu => "Menüeintrag",
+            Self::Link => "Link",
+            Self::Title => "Überschrift",
+            Self::Text => "Text",
+            Self::Other => "Element",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Spot {
+    #[serde(skip)]
+    pub role: Role,
     pub label: String,
     pub source: Source,
     pub x: u32,
@@ -32,6 +64,7 @@ impl Spot {
         Self {
             label: "Deine Markierung".into(),
             source: Source::Pin,
+            role: Role::Other,
             x: p.x,
             y: p.y,
             width: 1,
@@ -140,9 +173,14 @@ impl Screen {
                 break;
             }
             // UI-Automatisierung und OCR melden oft dieselbe Schaltfläche.
-            if items.iter().any(|other| {
+            if let Some(other) = items.iter_mut().find(|other| {
                 other.overlaps(spot) && normalize(&other.label) == normalize(&spot.label)
             }) {
+                // Manche Apps melden die Beschriftung vor ihrer zugehörigen Schaltfläche.
+                if !other.role.interactive() && spot.role.interactive() {
+                    bytes = bytes - other.label.len() + spot.label.len();
+                    *other = spot;
+                }
                 continue;
             }
             items.push(spot);

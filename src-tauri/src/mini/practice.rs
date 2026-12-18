@@ -18,8 +18,9 @@ struct Atlas {
 impl Atlas {
     fn spots(&self) -> Vec<Spot> {
         [
-            ("Suche", 712, 62, 296, 54),
+            (Role::Field, "Suche", 712, 62, 296, 54),
             (
+                Role::Button,
                 if self.saved { "Gemerkt" } else { "Merken" },
                 761,
                 468,
@@ -27,6 +28,7 @@ impl Atlas {
                 62,
             ),
             (
+                Role::Title,
                 if self.second {
                     "Küstenpfad"
                 } else {
@@ -37,10 +39,11 @@ impl Atlas {
                 264,
                 58,
             ),
-            ("Atlas", 130, 62, 174, 54),
+            (Role::Text, "Atlas", 130, 62, 174, 54),
         ]
         .into_iter()
-        .map(|(label, x, y, width, height)| Spot {
+        .map(|(role, label, x, y, width, height)| Spot {
+            role,
             label: label.to_string(),
             x,
             y,

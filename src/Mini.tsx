@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowRight, Check, ChevronRight, CircleStop, Crosshair, Eye, Layers, ListOrdered,
-  LoaderCircle, LockKeyhole, Mic, Monitor, MousePointer2, Pin, PinOff, RefreshCw, RotateCcw,
+  LoaderCircle, LockKeyhole, MapPin, Mic, Monitor, MousePointer2, Pin, PinOff, RefreshCw, RotateCcw,
   ScanText, Square, Volume2, X, Zap,
 } from "lucide-react";
 import { getBackend } from "./backend";
@@ -69,6 +69,7 @@ export default function Mini({ initial, onClose, onSettings }: {
     }
   });
   const practice = target === "practice";
+  const questionExample = "Wo kann ich die Route als Favorit speichern?";
   const preview = view?.phase === "preview";
   const frozen = !!busy || !!voice.stage;
   const point = view && marker(view, pin);
@@ -192,7 +193,7 @@ export default function Mini({ initial, onClose, onSettings }: {
                 setLive(false);
                 setPin(pinFromClick(view.frame, e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY));
               }}/>
-            {point && <i className="mini-dot" style={point}/>}
+            {point && <i className={"width" in point ? "mini-dot mini-bounds" : "mini-dot"} style={point} aria-hidden="true"/>}
             {view.phase === "choose" && view.spots.map((s, i) => <button key={i} style={marker(view, s) ?? {}}
               className={'mini-spot' + (i === hot ? ' hot' : '')} onMouseEnter={() => setHot(i)} onMouseLeave={() => setHot(null)}
               disabled={frozen} aria-label={`Ziel ${i+1} · ${s.label}`} onClick={() => void send({ kind: "pick", index: i })}>{i+1}</button>)}
@@ -222,12 +223,16 @@ export default function Mini({ initial, onClose, onSettings }: {
           </div>
           <textarea id="mini-goal" ref={field} value={prompt} maxLength={2000}
             spellCheck={false} autoComplete="off" readOnly={frozen} onChange={e => edit(e.target.value)}
-            placeholder={pin ? "Klicke hier" : practice ? "Klicke auf Suche, dann tippe Alpen" : "Zeige mir die Suche"}/>
+            placeholder={pin ? (mode === "drive" ? "Klicke hier" : "Zeige hier") : practice
+              ? mode === "guide" ? questionExample : "Klicke auf Suche, dann tippe Alpen"
+              : "Zeige mir die Suche"}/>
           <div className="mini-chips">
             {pin && <button disabled={frozen} onClick={() => example(mode === "drive" ? "Klicke hier" : "Zeige hier")}><Crosshair/>Hier</button>}
             <button disabled={frozen} onClick={() => example("Übersicht")}><ListOrdered/>Übersicht</button>
             <button disabled={frozen} onClick={() => example("Lies den Text")}><ScanText/>Text lesen</button>
-            <button disabled={frozen} onClick={() => example(practice ? "Klicke auf Suche, dann tippe Alpen" : "Scrolle nach unten")}><Zap/>{practice ? "Suchfolge" : "Scrollen"}</button>
+            {practice && mode === "guide" && !pin
+              ? <button disabled={frozen} title={questionExample} onClick={() => example(questionExample)}><MapPin/>Favoriten</button>
+              : <button disabled={frozen} onClick={() => example(practice ? "Klicke auf Suche, dann tippe Alpen" : "Scrolle nach unten")}><Zap/>{practice ? "Suchfolge" : "Scrollen"}</button>}
           </div>
           {mic && mode === "guide" && !prompt.trim() && <label className="mini-instant">
             <input type="checkbox" checked={instant} disabled={frozen} onChange={e => setInstant(e.target.checked)}/>
@@ -253,6 +258,9 @@ export default function Mini({ initial, onClose, onSettings }: {
           {view.phase === "approval" && <p className="mini-note">{view.navigation ? "Du kannst diese Navigation gemeinsam freigeben. Esc oder eigene Eingaben stoppen die Folge." : practice ? "Nur im Übungsfenster." : "Nur dieser Schritt wird freigegeben. Lass Maus und Tastatur kurz los."}</p>}
           {view.executed > 0 && <p className="mini-note">{view.executed} {view.executed === 1 ? "Eingabe" : "Eingaben"} · {practice ? "Übung" : view.frame.target.program}</p>}
           <div className="mini-tools">
+            {view.requests > 0 && <span className="mini-note" title={view.model ?? undefined}>
+              Lokale KI · {view.requests} {view.requests === 1 ? "Aufruf" : "Aufrufe"}
+            </span>}
             {view.navigation && <button disabled={frozen} onClick={e => {
               if (e.detail > 1) return;
               voice.quiet();

@@ -1,7 +1,7 @@
 //! Namen und Positionen im selben Koordinatensystem wie die Vorschau. Die Windows-
 //! Barrierefreiheit liefert Bedienelemente. OCR ergänzt frei gezeichnete Texte.
 use super::{dimensions, find, pid, Pixels, CHANGED};
-use crate::mini::{Frame, Screen, Source, Spot};
+use crate::mini::{Frame, Role, Screen, Source, Spot};
 use anyhow::{ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use windows::Win32::{
@@ -25,6 +25,7 @@ fn spot(label: String, source: Source, rect: RECT) -> Option<Spot> {
         return None;
     }
     Some(Spot {
+        role: Role::Text,
         label: label.chars().take(240).collect(),
         source,
         x: ((rect.left + rect.right) / 2) as u32,
@@ -32,6 +33,22 @@ fn spot(label: String, source: Source, rect: RECT) -> Option<Spot> {
         width: (rect.right - rect.left) as u32,
         height: (rect.bottom - rect.top) as u32,
     })
+}
+
+// Die Namen der Konstanten stammen aus dem Windows-SDK.
+#[allow(non_upper_case_globals)]
+fn control_role(kind: UIA_CONTROLTYPE_ID) -> Role {
+    match kind {
+        UIA_ButtonControlTypeId
+        | UIA_SplitButtonControlTypeId
+        | UIA_CheckBoxControlTypeId
+        | UIA_RadioButtonControlTypeId => Role::Button,
+        UIA_EditControlTypeId | UIA_ComboBoxControlTypeId => Role::Field,
+        UIA_MenuItemControlTypeId => Role::Menu,
+        UIA_HyperlinkControlTypeId => Role::Link,
+        UIA_TextControlTypeId => Role::Text,
+        _ => Role::Other,
+    }
 }
 
 fn controls(hwnd: HWND, frame: &Frame, spots: &mut Vec<Spot>) -> Result<()> {
@@ -53,6 +70,7 @@ fn controls(hwnd: HWND, frame: &Frame, spots: &mut Vec<Spot>) -> Result<()> {
         cache.SetAutomationElementMode(AutomationElementMode_None)?;
         for property in [
             UIA_NamePropertyId,
+            UIA_ControlTypePropertyId,
             UIA_IsOffscreenPropertyId,
             UIA_IsPasswordPropertyId,
             UIA_IsEnabledPropertyId,
@@ -101,7 +119,11 @@ fn controls(hwnd: HWND, frame: &Frame, spots: &mut Vec<Spot>) -> Result<()> {
                 top: y(rect.top),
                 bottom: y(rect.bottom),
             };
-            if let Some(item) = spot(name.to_string(), Source::Control, local) {
+            if let Some(mut item) = spot(name.to_string(), Source::Control, local) {
+                item.role = el
+                    .CachedControlType()
+                    .map(control_role)
+                    .unwrap_or(Role::Other);
                 spots.push(item);
                 if spots.len() >= 200 {
                     break;

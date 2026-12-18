@@ -173,11 +173,13 @@ James merkt sich dauerhaft kurze Fakten über dich (Vorlieben, Projekte, Persone
 
 Validierung: `npm test` prüft Aufnahmezustände, Wake-Word-Fenster, Stilleerkennung, Statusanzeige, Konfigurationsanforderungen, Stimmauswahl und den Vorlesetext. Der Browser nutzt einen Demo-Backend und ersetzt keinen Desktop-/OAuth-Test.
 
-## James Mini offline · Beta 1.1.5
+## James Mini offline · Beta 1.1.6
 
 Mini ist ein eigenständiger Windows-Assistent, inspiriert von [Freefall](https://github.com/walidboulanouar/freefall). Die Fensterfunktionen laufen direkt in James. Sie brauchen weder ein Konto noch einen API-Schlüssel, einen Modellserver oder eine Internetverbindung. Die Anbieterwahl im normalen James-Chat bleibt unabhängig davon.
 
 **Ausprobieren** – Beim ersten Start **Mini offline öffnen** wählen. Nach der Einrichtung geht es auch über **⋯ → James Mini**, **Strg+Umschalt+M** in James oder die Befehle `/mini`, `/freefall` und `/skydive`. Im Übungsfenster **Atlas** auf **Bedienen → Suchfolge → Eingabe vorbereiten** klicken. Bestätige erst den Klick und dann den Text. Der Ablauf bleibt isoliert und setzt sich bei einem neuen Auftrag zurück.
+
+**Fragen zum Fenster** – Probiere in Atlas **Zeigen → Favoriten → Hinweis zeigen**. Mini erkennt die Schaltfläche „Merken“ und beschreibt ihre Position. Häufige Fragen zum Suchen, Speichern, Drucken und Kopieren beantwortet Mini direkt anhand sichtbarer Bedienelemente. Sind mehrere Ziele möglich, entscheidest du. Ein solcher Hinweis löst auch unter **Bedienen** keine Eingabe aus. Freie Fragen beantwortet ein optionales GGUF-Modell in Textform. Die Anzahl seiner Aufrufe siehst du am Ergebnis.
 
 **Im eigenen Fenster** – Über die Stecknadel oben rechts kannst du Mini schmal anheften. Ziehe die Titelleiste, damit dein Ziel frei bleibt. Über die Stecknadel oder beim Schließen kehrt James zur früheren Fenstergröße zurück. Mit **Strg+L** ein geöffnetes, nicht minimiertes Fenster wählen. Dafür muss das Recht **PC** aktiviert sein. Mini liest dessen Clientbereich per Windows-Fensteraufnahme. **Live** aktualisiert die Vorschau etwa alle 1,4 Sekunden bis zum Start. Die Erkennung nutzt lokale Windows-Bedienelemente und, falls installiert, die Windows-Texterkennung. Eine Markierung per Klick ins Bild funktioniert auch ohne Sprachpaket.
 

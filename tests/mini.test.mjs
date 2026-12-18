@@ -51,3 +51,15 @@ test("Live updates retain only pixels from the same window and always rotate app
   assert.throws(() => mergePreview(old, { ...next, frame: { ...next.frame, width: 39 } }, "one"));
   assert.throws(() => mergePreview(old, { ...next, frame: { ...next.frame, target: { id: "two" } } }, "two"));
 });
+
+test("A label stays readable inside its guide outline, clicks and manual pins keep the exact point", () => {
+  const spot = { x: 49, y: 29, width: 40, height: 12, source: "control" };
+  const view = { phase: "guide", action: { type: "move", x: 49, y: 29 }, frame: { width: 100, height: 60 }, spots: [spot] };
+  const point = { left: "49.5%", top: (100 * 29.5 / 60) + "%" };
+  assert.deepEqual(marker(view), { ...point, width: "40%", height: "20%" });
+  assert.deepEqual(marker(view, spot), point);
+  assert.deepEqual(marker({ ...view, phase: "approval" }), point);
+  assert.deepEqual(marker({ ...view, spots: [{ ...spot, source: "pin" }] }), point);
+  assert.deepEqual(marker({ ...view, spots: [{ ...spot, width: 101 }] }), point);
+  assert.deepEqual(marker({ ...view, spots: [{ ...spot, y: 34 }] }), point);
+});
