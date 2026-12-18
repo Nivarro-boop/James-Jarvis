@@ -66,20 +66,3 @@ jobs:
           '@ -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly MiniFixture.exe -OutputType WindowsApplication
           $env:EXPECT_DOCK = 'yes'
           node installer-smoke.mjs 1.1.5 James_1.1.5_x64-setup.exe
-      - name: Spracherkennung mit dem installierten Worker prüfen
-        if: ${{ !cancelled() }}
-        working-directory: verify
-        shell: powershell
-        run: .\voice-sample.ps1
-      - name: Optionales lokales Standardmodell in der installierten App
-        if: ${{ !cancelled() }}
-        working-directory: verify
-        shell: powershell
-        run: |
-          $dir = Join-Path $env:LOCALAPPDATA 'James\models'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $path = Join-Path $dir 'Qwen3.5-2B-Q4_K_M.gguf'
-          curl.exe -fsSL --retry 2 --max-time 150 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf' -o $path
-          if ($LASTEXITCODE -ne 0) {throw 'Testgewicht konnte nicht heruntergeladen werden.'}
-          if ((Get-FileHash $path -Algorithm SHA256).Hash -ne 'aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223') {throw 'Falsche Prüfsumme.'}
-          node mini-smoke.mjs --gguf

@@ -121,6 +121,23 @@ public static class TestDocument {
   }
   throw 'Kein Text im Editor gefunden.'
 }
+function Invoke-ApprovalClick([string]$Label){
+  Set-JamesFocus
+  $control=Find-JamesElement $Label
+  $control.SetFocus()
+  Start-Sleep -Milliseconds 220
+  $rect=$control.Current.BoundingRectangle
+  $x=[int]($rect.Left+$rect.Width*0.5)
+  $y=[int]($rect.Top+$rect.Height*0.5)
+  if(!([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Contains($x,$y))){throw "Schaltfläche außerhalb des Bildschirms. $rect"}
+  [System.Windows.Forms.Cursor]::Position=New-Object System.Drawing.Point($x,$y)
+  Start-Sleep -Milliseconds 300
+  if([TestDocument]::GetForegroundWindow() -ne (Get-Process -Id $JamesPid).MainWindowHandle){throw 'Kein Hauptfenster'}
+  Write-Host 'Mausfreigabe' $Label $x $y
+  [TestDocument]::Diagnostic($editHandle)
+  [TestDocument]::ClickPreview()
+  Start-Sleep -Milliseconds 290
+}
 function Get-RingCount {
   $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bitmap=New-Object System.Drawing.Bitmap($s.Width,$s.Height)
@@ -205,19 +222,24 @@ try {
   Set-Content -Encoding Ascii -Path MiniEditor.txt -Value "Hello from a local test fixture."
   $editor=Start-Process -PassThru notepad.exe -ArgumentList "$PWD\MiniEditor.txt"
   Start-Sleep -Seconds 2
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FitToScreen {
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr window,int x,int y,int w,int h,bool refresh);
+}
+'@
+  $size=[System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  [void][FitToScreen]::MoveWindow((Get-Process -Id $JamesPid).MainWindowHandle,8,8,[math]::Min(1010,$size.Width-16),[math]::Min(708,$size.Height-16),$true)
+  Start-Sleep -Milliseconds 500
   Open-JamesMini 'Tippe Offline115'
   Select-WindowTest
   Invoke-JamesControl 'Bedienen'
   Invoke-JamesControl 'Eingabe vorbereiten'
   $before=Get-EditorText
   if($before -notlike '*Hello from a local test fixture.*' -or $before -like '*Offline115*'){throw 'Editor vor Freigabe nicht korrekt'}
-  Set-JamesFocus
-  $approval=Find-JamesElement 'Einmal ausführen'
-  $approval.SetFocus()
   $editHandle=(Get-Process -Id $editor.Id).MainWindowHandle
-  Write-Host "James-Fenster" (Get-Process -Id $JamesPid).MainWindowHandle
-  [TestDocument]::Diagnostic($editHandle)
-  Send-TestKeys ' '
+  Invoke-ApprovalClick 'Einmal ausführen'
   $null=Find-JamesElement 'Neuer Auftrag'
   if(([regex]::Matches((Get-EditorText),'Offline115')).Count -ne 1){throw 'Editor hat nicht exakt einmal geschrieben'}
   Write-Host 'Eine bestätigte Eingabe im Editor erfolgreich.'
@@ -226,12 +248,7 @@ try {
   $field.SetFocus()
   Send-TestKeys 'Ende, dann Pos1'
   Invoke-JamesControl 'Eingabe vorbereiten'
-  Set-JamesFocus
-  $approval=Find-JamesElement 'Alle 2 Navigationsschritte ausführen'
-  $approval.SetFocus()
-  Write-Host 'Start Mehrfachfreigabe'
-  [TestDocument]::Diagnostic($editHandle)
-  Send-TestKeys ' '
+  Invoke-ApprovalClick 'Alle 2 Navigationsschritte ausführen'
   $null=Find-JamesElement 'Neuer Auftrag'
   if([TestDocument]::Caret($editHandle) -gt 0){throw 'Pos1 hat die Einfuegemarke nicht korrekt versetzt'}
   Write-Host 'Gemeinsame Navigation im Editor erfolgreich.'
@@ -251,12 +268,7 @@ try {
   Invoke-JamesControl 'Eingabe vorbereiten'
   if([TestDocument]::Caret($editHandle) -gt 0){throw 'Eingabe ohne Freigabe'}
   $old=Get-EditorText
-  Set-JamesFocus
-  $approval=Find-JamesElement 'Einmal ausführen'
-  $approval.SetFocus()
-  Write-Host 'Start Klick'
-  [TestDocument]::Diagnostic($editHandle)
-  Send-TestKeys ' '
+  Invoke-ApprovalClick 'Einmal ausführen'
   $null=Find-JamesElement 'Neuer Auftrag'
   if([TestDocument]::Caret($editHandle) -eq 0 -or (Get-EditorText) -ne $old){throw 'Unpassender Klick im Editor'}
   Write-Host 'Bestätigter Mausklick auf markierte Position im Editor erfolgreich.'
@@ -268,8 +280,7 @@ try {
   if(!$Shell.AppActivate($editor.Id)){throw 'Editor nicht aktiv'}
   Start-Sleep -Milliseconds 300
   Send-TestKeys 'NEU'
-  Set-JamesFocus
-  Invoke-JamesControl 'Einmal ausführen'
+  Invoke-ApprovalClick 'Einmal ausführen'
   $null=Find-JamesElement '*Fenster*geändert*' 'Text'
   $after=Get-EditorText
   if($after -like '*ungewollt*' -or $after -notlike '*NEU*'){throw 'Veraltete Freigabe nicht abgewiesen'}
@@ -280,10 +291,7 @@ try {
   Send-TestKeys '^a'
   Send-TestKeys (('Pos1, dann Ende, dann '*5)+'Pos1, dann Ende')
   Invoke-JamesControl 'Eingabe vorbereiten'
-  Set-JamesFocus
-  $batch=Find-JamesElement 'Alle 12 Navigationsschritte ausführen'
-  $batch.SetFocus()
-  Send-TestKeys ' '
+  Invoke-ApprovalClick 'Alle 12 Navigationsschritte ausführen'
   for($i=0;$i -lt 50 -and [TestDocument]::GetForegroundWindow() -ne $editHandle;$i++){Start-Sleep -Milliseconds 20}
   if([TestDocument]::GetForegroundWindow() -ne $editHandle){throw 'Lange Folge wurde nicht gestartet'}
   Start-Sleep -Milliseconds 215
