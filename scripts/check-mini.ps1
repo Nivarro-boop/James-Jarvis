@@ -56,11 +56,33 @@ function Select-WindowTest {
   Start-Sleep -Milliseconds 400
 }
 function Get-EditorText {
-  $win=[System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $editor.Id).MainWindowHandle)
+  $mainHandle=(Get-Process -Id $editor.Id).MainWindowHandle
+  if(-not ('TestDocument' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class TestDocument {
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr prev, string className, string title);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr hwnd, int message, int maxLength, StringBuilder contents);
+  public static string Text(IntPtr parent) {
+    var edit=FindWindowEx(parent,IntPtr.Zero,"Edit",null);
+    if(edit==IntPtr.Zero)return null;
+    var content=new StringBuilder(300);
+    SendMessage(edit,13,300,content);
+    return content.ToString();
+  }
+}
+'@
+  }
+  $classic=[TestDocument]::Text($mainHandle)
+  if ($classic){return $classic}
+  $win=[System.Windows.Automation.AutomationElement]::FromHandle($mainHandle)
   $elements=$win.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
   foreach ($el in $elements) {
     $pattern=$null
     if($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$pattern)){return $pattern.DocumentRange.GetText(-1)}
+    if($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and $pattern.Current.Value -like "*Hello from a local test fixture*"){return $pattern.Current.Value}
   }
   throw 'Kein Text im Editor gefunden.'
 }
