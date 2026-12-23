@@ -1,0 +1,16 @@
+<Project>
+  <!--
+    llama.cpp baut sein Shader-Werkzeug in Schritten, die aufeinander aufbauen (configure, build, install).
+    CMake erlaubt MSBuild, solche Schritte parallel zu starten. Weil llama-cpp-sys-2 TrackFileAccess
+    abschaltet, erkennt MSBuild die Reihenfolge nicht, und "install" kann vor "configure" fertig sein wollen.
+    Nur für dieses eine Projekt laufen die Schritte deshalb nacheinander.
+    Eingebunden über DirectoryBuildTargetsPath in .cargo/config.toml.
+  -->
+  <Target Name="ShaderToolStepsInOrder" BeforeTargets="CustomBuild" Condition="'$(MSBuildProjectName)' == 'vulkan-shaders-gen'">
+    <ItemGroup>
+      <CustomBuild>
+        <BuildInParallel>false</BuildInParallel>
+      </CustomBuild>
+    </ItemGroup>
+  </Target>
+</Project>

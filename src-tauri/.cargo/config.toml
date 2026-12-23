@@ -4,3 +4,5 @@
 LIBCLANG_PATH = { value = "C:/Program Files/LLVM/bin", force = false }
 # llama.cpp nicht mit allen Kernen bauen: Der Build soll den PC nicht lahmlegen.
 CMAKE_BUILD_PARALLEL_LEVEL = { value = "4", force = false }
+# Baut das Shader-Werkzeug von llama.cpp Schritt für Schritt statt parallel (siehe shader-tool.targets).
+DirectoryBuildTargetsPath = { value = "shader-tool.targets", relative = true }
