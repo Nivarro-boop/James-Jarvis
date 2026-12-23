@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-windows"
+description = "Enables the mini_windows command without any pre-configured scope."
+commands.allow = ["mini_windows"]
+
+[[permission]]
+identifier = "deny-mini-windows"
+description = "Denies the mini_windows command without any pre-configured scope."
+commands.deny = ["mini_windows"]

@@ -14,6 +14,7 @@ import { StudyTimer } from "./StudyTimer";
 import { AgentsPanel, LocalFiles } from "./AgentsPanel";
 import { RemindersPanel } from "./Reminders";
 import { RoutinesPanel, SkillsPanel } from "./Learned";
+import { WalletPanel, CalendarPanel } from "./WalletPanel";
 import { MoneyEnginePanel } from "./MoneyEngine";
 import { useStore } from "../store";
 import type { Panel } from "../types";
@@ -86,6 +87,10 @@ function LiveClock() {
 function Body({ panel }: { panel: Panel }) {
   const d = panel.data ?? {};
   switch (panel.kind) {
+    case "wallet":
+      return <WalletPanel initial={d} />;
+    case "calendar":
+      return <CalendarPanel events={d.events ?? []} />;
     case "earning_research":
       return <ResearchPanel initial={d} />;
     case "paid_work_plan":

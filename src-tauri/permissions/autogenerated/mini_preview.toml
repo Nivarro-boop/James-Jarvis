@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-preview"
+description = "Enables the mini_preview command without any pre-configured scope."
+commands.allow = ["mini_preview"]
+
+[[permission]]
+identifier = "deny-mini-preview"
+description = "Denies the mini_preview command without any pre-configured scope."
+commands.deny = ["mini_preview"]

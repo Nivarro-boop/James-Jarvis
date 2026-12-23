@@ -6,7 +6,7 @@ export class CaptureEpoch {
   isCurrent(value: number): boolean { return value === this.value; }
 }
 
-const WAKE_WINDOW_MS = 12_000;
+export const WAKE_WINDOW_MS = 12_000;
 
 // Die Spracherkennung schreibt den Namen je nach Aussprache unterschiedlich. Whisper hört „Hey James“
 // auf Deutsch auch als „Hey Games“ oder „Hey Chames“; diese Formen zählen nur mit Anrede davor.
@@ -159,7 +159,7 @@ export function confirmAnswer(text: string): boolean | null {
 }
 
 export type AppCommand =
-  | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "memory" | "account" | "learn" | "close"
+  | "mini" | "qr" | "stop" | "new_chat" | "settings" | "history" | "jobs" | "usage" | "money" | "models" | "memory" | "account" | "connections" | "wallet" | "learn" | "close"
   | "faster" | "slower" | "speak_on" | "speak_off" | "repeat" | "listen_off";
 
 /** Kurze Sätze, die die App selbst erledigt, ohne die KI zu fragen. Wörter ohne Höflichkeitsformen. */
@@ -167,9 +167,13 @@ const APP_COMMANDS: [AppCommand, string[]][] = [
   ["stop", ["stopp", "stop", "halt", "sei still", "ruhe", "hör auf", "aufhören", "abbrechen", "psst", "pst", "schweig", "sei ruhig"]],
   ["new_chat", ["neues gespräch", "neuer chat", "neues thema", "neu anfangen", "von vorne", "fang neu an", "neustart", "gespräch löschen"]],
   ["settings", ["einstellungen", "einstellungen öffnen", "öffne einstellungen", "öffne die einstellungen", "zeig einstellungen", "zeig die einstellungen"]],
+  ["mini", ["james mini", "öffne james mini", "mini öffnen", "öffne mini", "skydive", "skydive mini", "öffne skydive", "öffne skydive mini", "sky dive mini", "freefall", "free fall", "öffne freefall", "öffne free fall"]],
+  ["qr", ["qr code", "qrcode", "qr code erstellen", "erstelle einen qr code", "öffne den qr code"]],
   ["history", ["verlauf", "verlauf öffnen", "öffne verlauf", "öffne den verlauf", "zeig verlauf", "zeig den verlauf", "alte gespräche", "gespeicherte gespräche"]],
   ["models", ["modelle", "modelle öffnen", "öffne modelle", "öffne die modelle", "zeig modelle", "zeig die modelle", "modell laden", "modelle laden"]],
   ["memory", ["gedächtnis", "gedächtnis öffnen", "öffne gedächtnis", "öffne das gedächtnis", "zeig gedächtnis", "zeig das gedächtnis", "dein gedächtnis"]],
+  ["wallet", ["apple wallet", "wallet", "wallet öffnen", "öffne wallet", "öffne apple wallet", "wallet pass erstellen", "erstelle einen wallet pass", "neuer wallet pass", "pass für apple wallet erstellen"]],
+  ["connections", ["verbindungen öffnen", "öffne verbindungen", "google verbinden", "verbinde google", "google workspace verbinden", "google einrichten"]],
   ["account", ["konto", "konto öffnen", "öffne konto", "öffne mein konto", "mein konto", "zeig mein konto", "konto und abgleich", "jetzt abgleichen"]],
   ["learn", ["lernen", "lernbereich", "lernen öffnen", "öffne lernen", "zeig lernen", "ich will lernen", "lass uns lernen", "schwächen üben", "meine schwächen"]],
   ["money", ["money engine", "money engine öffnen", "öffne money engine", "öffne die money engine", "zeig money engine", "zeig die money engine"]],
@@ -188,6 +192,12 @@ export function appCommand(text: string): AppCommand | null {
   if (!said || said.split(" ").length > 6) return null;
   for (const [command, phrases] of APP_COMMANDS) if (phrases.includes(said)) return command;
   return null;
+}
+
+/** Ein überlappender Satz kann die eigene Ausgabe sein. Nur Abbruchbefehle zulassen. */
+export function safeDuringPlayback(text: string): boolean {
+  const command = appCommand(text);
+  return command === "stop" || command === "listen_off";
 }
 
 /** The state that the orb and the status line show. */

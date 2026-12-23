@@ -28,6 +28,8 @@ pub struct Settings {
     pub effort: String,
     pub mic_enabled: bool,
     pub clap_activation: bool,
+    /// Doppelklatschen zusätzlich zum lokalen Weckwort aktivieren.
+    pub clap_with_wake: bool,
     /// „Hey James“: freihändig zuhören, sobald das Mikrofon an ist.
     pub wake_word: bool,
     /// Die einmalige Umstellung auf „immer zuhören“ ist erledigt. Fehlt das Feld (ältere Einstellungen),
@@ -100,6 +102,7 @@ impl Default for Settings {
             effort: "low".into(),
             mic_enabled: false,
             clap_activation: true,
+            clap_with_wake: false,
             wake_word: true,
             voice_first: true,
             voice_james: true,

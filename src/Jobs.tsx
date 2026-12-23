@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { EnduranceJob } from "./Endurance";
 import { getBackend } from "./backend";
 import { openMoneyEngine } from "./Navigation";
 import type { Job, JobStep } from "./types";
@@ -80,8 +81,10 @@ export function Jobs({ onClose }: { onClose: () => void }) {
     {jobs?.length === 0 && <p>Hier erscheinen deine Aufträge.</p>}
     <div className="jobs-list">
       {jobs?.map(job => <details className="settings-group" key={job.id}>
-        <summary>{job.title} · {JOB_STATUS[job.status] ?? job.status}</summary>
-        <p>{job.current_step}</p>
+        <summary>{job.endurance && "Ausdauer · "}{job.title} · {job.endurance && job.status === "failed" ? (job.current_step === "Pausiert" ? "Pausiert" : "Unterbrochen") : JOB_STATUS[job.status] ?? job.status}</summary>
+        {job.endurance && <EnduranceJob progress={job.endurance} disabled={working}
+          onResume={job.can_retry ? limits => void act(async b => { await b.retryJob(job.id, limits); onClose(); }) : undefined} />}
+        {(!job.endurance || !["Pausiert", "Unterbrochen"].includes(job.current_step)) && <p>{job.current_step}</p>}
         {job.last_error && <p className="settings-error">{job.last_error}</p>}
         {job.open_approvals.length > 0 && <ul>
           {job.open_approvals.map(approval => <li key={approval.id}>{approval.title}</li>)}
@@ -98,9 +101,9 @@ export function Jobs({ onClose }: { onClose: () => void }) {
           </li>)}
         </ul>}
         <div className="jobs-actions">
-          {job.can_cancel && <button type="button" disabled={working} onClick={() => void act(b => b.cancelJob(job.id))}>Auftrag stoppen</button>}
+          {job.can_cancel && <button type="button" disabled={working} onClick={() => void act(b => b.cancelJob(job.id))}>{job.endurance ? "Pausieren" : "Auftrag stoppen"}</button>}
           {job.status === "failed" && job.uncertain_actions > 0 && <button type="button" disabled={working} onClick={() => void act(b => b.checkJobActions(job.id))}>Unklare Schritte prüfen</button>}
-          {job.can_retry && <button type="button" disabled={working} onClick={() => void act(b => b.retryJob(job.id))}>Auftrag wiederholen</button>}
+          {job.can_retry && !job.endurance && <button type="button" disabled={working} onClick={() => void act(b => b.retryJob(job.id))}>Auftrag wiederholen</button>}
           {job.open_approvals.some(approval => approval.kind === "money_engine") &&
             <button type="button" onClick={() => { onClose(); openMoneyEngine(); }}>Freigaben in Money Engine öffnen</button>}
         </div>

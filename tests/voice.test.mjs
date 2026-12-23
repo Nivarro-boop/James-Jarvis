@@ -378,3 +378,40 @@ test("alarms are recognised by their mark and lose it for display", async () => 
   assert.deepEqual(splitAlarm(`${ALARM_MARK}Aufstehen`), { alarm: true, text: "Aufstehen" });
   assert.deepEqual(splitAlarm("Wäsche aufhängen"), { alarm: false, text: "Wäsche aufhängen" });
 });
+
+test("automatische Auswahl ignoriert leere Stimmenkennungen", async () => {
+  const { pickVoice } = await import("../src/speech.ts");
+  const voices = [
+    { voiceURI: "", name: "Aria Online", lang: "en-US" },
+    { voiceURI: "de", name: "Conrad Natural", lang: "de-DE" },
+  ];
+  assert.equal(pickVoice(voices, "", "male"), voices[1]);
+});
+
+test("Vorlesen von Wetter, Maßen und Leistung", () => {
+  assert.deepEqual(speechPassages("−3,5 °C, -4°F, 5 m/s und 2 mm Regen."),
+    ["minus 3,5 Grad Celsius, minus 4 Grad Fahrenheit, 5 Meter pro Sekunde und 2 Millimeter Regen."]);
+  assert.deepEqual(speechPassages("2 m, 30 m², 90m³ und 5 kW."), ["2 Meter, 30 Quadratmeter, 90 Kubikmeter und 5 Kilowatt."]);
+  assert.deepEqual(speechPassages("3m.txt, 5 ms, 4 ml, 9 m/s² und 2 kWh."), ["3m.txt, 5 ms, 4 Milliliter, 9 m/s² und 2 kWh."]);
+});
+
+test("Kerstin liest „ich“ mit ihrer eigenen Lauttabelle und behält Satzgrenzen", async () => {
+  const { piperIds, espeakText } = await import("../src/piperText.ts");
+  const config = { num_symbols: 130, phoneme_id_map: {
+    "^": [1], "_": [0], "$": [2], "ɪ": [74], "ç": [40], ".": [10], "d": [17], "?": [13],
+    "b": [15], "ʊ": [100], "ɐ": [50], "k": [23],
+  } };
+  const row = { ipa: "ɪc\u0327.dɪc\u0327?", ids: [1, 0, 74, 0, 16, 0, 140, 0, 10, 0, 2, 1, 0, 17, 0, 74, 0, 16, 0, 140, 0, 13, 0, 2] };
+  assert.deepEqual(piperIds(row, config), [1, 0, 74, 0, 40, 0, 10, 0, 2, 1, 0, 17, 0, 74, 0, 40, 0, 13, 0, 2]);
+  assert.equal(piperIds(row, { ...config, num_symbols: 256 }), row.ids);
+  assert.deepEqual(piperIds({ ipa: "b??k", ids: [1, 0, 15, 0, 13, 0, 13, 0, 23, 0, 2] }, config), [1, 0, 15, 0, 100, 0, 50, 0, 23, 0, 2]);
+  assert.equal(espeakText("Hallo, ich bin James. Jameson bleibt."), "Hallo, ich bin Dschejms. Jameson bleibt.");
+});
+
+test("bei überlappender Sprachausgabe sind nur Abbruchbefehle erlaubt", async () => {
+  const { safeDuringPlayback } = await import("../src/voiceLogic.ts");
+  for (const phrase of ["Stopp!", "Hey James, hör auf!", "Mikrofon aus"]) assert.equal(safeDuringPlayback(phrase), true, phrase);
+  for (const phrase of ["Ja", "Nein", "Hey James, neues Gespräch", "Einstellungen", "Erklär mir das"]) {
+    assert.equal(safeDuringPlayback(phrase), false, phrase);
+  }
+});

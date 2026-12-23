@@ -1,10 +1,13 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState, type MouseEvent } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { canListen } from "./localStt";
 import { conversationText, greeting, linkWarning, movePromptHistory, sentTexts } from "./chatLogic";
 import { getBackend, isDesktop } from "./backend";
 import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
+import { miniArgument } from "./miniLogic";
 import { LiveVoice } from "./LiveVoice";
+import { EnduranceLive, EnduranceSetup } from "./Endurance";
+import { DEFAULT_ENDURANCE, enduranceArgument, type EnduranceLimits } from "./enduranceLogic";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
 import { History } from "./History";
@@ -20,13 +23,15 @@ import { FILE_CARDS_PROMPT } from "./learnLogic";
 import { track } from "./telemetry";
 import { TelemetryConsent } from "./TelemetryConsent";
 
-import { AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ScanEye, AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
-import { commandQuery, findComposerCommand, matchingComposerCommands, type ComposerCommand } from "./composerCommands";
+import { commandQuery, findComposerCommand, matchingComposerCommands, qrArgument, type ComposerCommand } from "./composerCommands";
 import { STANDARD_MODEL, jamesLabel, modelTitle } from "./modelsLogic";
 import { Button } from "@/components/ui/button";
 
+const Mini = lazy(() => import("./Mini"));
+const LinkCode = lazy(() => import("./LinkCode"));
 const PanelHost = lazy(() => import("./panels/PanelHost").then(module => ({ default: module.PanelHost })));
 import { Cinema } from "./Cinema";
 const AnswerText = lazy(() => import("./AnswerText"));
@@ -356,13 +361,17 @@ function AutoChip({ disabled }: { disabled: boolean }) {
   </button>;
 }
 
-function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
+function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMini, onQr }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
-  onSetup: () => void; onHistory: () => void; onJobs: () => void;
+  onSetup: () => void; onHistory: () => void; onJobs: () => void; onMini: (task: string) => void; onQr: (link: string) => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
-  const history = useRef<string[]>([]);
+  const [budget, setBudget] = useState<EnduranceLimits | null>(null);
+  const progress = useStore(s => s.endurance);
+  const enduranceText = enduranceArgument(text);
+  const limits = budget ?? (enduranceText ? DEFAULT_ENDURANCE : null);
+  const commandList = useRef<HTMLUListElement>(null);
   const historyCursor = useRef({ position: -1, draft: "" });
   const draftRevision = useRef(0);
   const composing = useRef(false);
@@ -387,6 +396,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   const busy = useStore(s => !s.ready || s.submitting || s.state === "thinking");
   const mode = useStore(s => s.captureMode);
   const download = useStore(s => s.voiceDownload);
+  const capturing = useStore(s => s.captureMode === "once" || (s.captureMode === "clap" && s.voice !== "idle"));
+  const dualWake = useStore(s => !!s.settings.clap_activation && !!s.settings.clap_with_wake && s.settings.transcription_model === "local");
   const canGoLive = useStore(s => !!s.settings.mic_enabled && !!s.secrets.openai);
   const confirming = useStore(s => s.confirms.length > 0);
   const version = useStore(s => s.conversationVersion);
@@ -399,6 +410,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     draftRevision.current += 1;
     historyCursor.current = { position: -1, draft: "" };
     setText("");
+    setBudget(null);
     setCommandMenu("auto");
     setSelectedCommand(-1);
     attach.clear();
@@ -430,6 +442,11 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 150)}px`;
   }, [text]);
+  useEffect(() => {
+    if (selectedCommand >= 0) commandList.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selectedCommand]);
+  const miniTask = miniArgument(enduranceText ?? text);
+  const qrLink = qrArgument(enduranceText ?? text);
   const query = commandQuery(text);
   const commands = ready && !live && !suspended && !confirming &&
     (commandMenu === "open" || (commandMenu === "auto" && query !== null))
@@ -442,7 +459,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
   const executeCommand = (command: ComposerCommand) => {
     if (!ready || suspended || confirming || (busy && command.action !== "stop")) return;
     if (command.desktopOnly && !isDesktop) {
-      attach.setNotice("Die Auftragsübersicht ist in der Desktop-App verfügbar.");
+      attach.setNotice("Diese Funktion ist in der Windows-App verfügbar.");
       return;
     }
     attach.setNotice("");
@@ -450,18 +467,51 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     setMenu(false);
     setSelectedCommand(-1);
     setCommandMenu(command.action === "help" ? "open" : "auto");
+    if (command.action === "endurance") {
+      setBudget(DEFAULT_ENDURANCE);
+      startTyping();
+      return;
+    }
     if (command.action === "help") field.current?.focus(); else setTyping(false);
     if (command.action !== "help") runAppCommand(command.action);
   };
   /** `preset`: fester Auftrag statt des Textfelds, etwa „Lernkarten aus den Anhängen“. */
   const submit = async (preset?: string) => {
     if (composing.current) return;
+    if (preset === undefined && miniTask !== null) {
+      if (!ready || suspended || confirming || busy || live) return;
+      if (!isDesktop) {
+        attach.setNotice("James Mini ist in der Windows-App verfügbar.");
+        return;
+      }
+      updateText("");
+      setCommandMenu("auto");
+      setSelectedCommand(-1);
+      setMenu(false);
+      onMini(miniTask);
+      return;
+    }
+    if (preset === undefined && qrLink !== null) {
+      if (!ready || suspended || confirming || busy || live) return;
+      updateText("");
+      setCommandMenu("auto");
+      setSelectedCommand(-1);
+      setMenu(false);
+      onQr(qrLink);
+      return;
+    }
     if (preset === undefined) {
       const command = commands[selectedCommand] ?? exactCommand;
       if (command) { executeCommand(command); return; }
       if (query === "") { setCommandMenu("open"); return; }
     }
-    const value = (preset ?? text).trim();
+    if (preset === undefined && enduranceText === "") {
+      updateText("");
+      setBudget(DEFAULT_ENDURANCE);
+      startTyping();
+      return;
+    }
+    const value = (preset ?? enduranceText ?? text).trim();
     const files = attach.ready;
     if ((!value && files.length === 0) || busy || suspended || confirming) return;
     if (attach.reading) { attach.setNotice("Bitte warten, bis alle Dateien ausgelesen sind."); return; }
@@ -472,8 +522,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     const submittedIds = new Set(attach.files.map(file => file.id));
     if (files.length > 0) track(value === FILE_CARDS_PROMPT ? "learn:file_cards" : "feature:attachments");
     try {
-      await useStore.getState().send(value, files);
-      if (value) history.current = [value, ...history.current.filter(entry => entry !== value)].slice(0, 30);
+      await useStore.getState().send(value, files, limits ?? undefined);
+      setBudget(null);
       if (draftRevision.current === submittedDraft) {
         historyCursor.current = { position: -1, draft: "" };
         updateText("");
@@ -484,10 +534,11 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       attach.consumeSent(submittedIds);
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
-  const placeholder = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
+  const placeholder = limits ? "Was soll James für dich erledigen?" : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
-  const showField = !live && (typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
+  const showField = !live && (limits !== null || typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
   const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
+    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? "Sag „Hey James“ oder klatsche zweimal"
     : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
   return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
@@ -497,16 +548,22 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
       menuButton.current?.focus();
     }
   }}>
-    {download !== null && <p className="composer-note" role="status">Stimme wird geladen … {Math.round(download * 100)} %
-      <progress max={1} value={download} /></p>}
+    {download !== null && <p className="composer-note" role="status">Stimme {download.label} wird geladen … {Math.round(download.part * 100)} %
+      <progress max={1} value={download.part} /></p>}
+    {progress && <EnduranceLive progress={progress} onJobs={onJobs} />}
+    {!live && !busy && limits && <EnduranceSetup limits={limits} onChange={setBudget} onClose={() => {
+      if (enduranceText !== null) updateText(enduranceText);
+      setBudget(null);
+      startTyping();
+    }} />}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
       <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}
         title="James macht aus den Anhängen Lernkarten; du siehst sie vor dem Speichern"><GraduationCap aria-hidden="true" /> Lernkarten daraus</button>
     </div>}
     {attach.notice && <p className="composer-note attach-notice" role="alert">{attach.notice}</p>}
-    {!live && !exactCommand && query !== "" && <RouteNote text={text} ready={attach.ready} />}
-    {commands.length > 0 && <ul id="composer-commands" className="composer-commands" aria-label="App-Befehle">
+    {!live && qrLink === null && !exactCommand && query !== "" && <RouteNote text={enduranceText ?? text} ready={attach.ready} />}
+    {commands.length > 0 && <ul ref={commandList} id="composer-commands" className="composer-commands" aria-label="App-Befehle">
       {commands.map((command, index) => <li key={command.name}>
         <button type="button" disabled={busy && command.action !== "stop"} aria-current={index === selectedCommand || undefined}
           onClick={() => executeCommand(command)}>
@@ -587,7 +644,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
             if (available.length) setSelectedCommand(available[(start + direction + available.length) % available.length]);
           }
           else if (plainArrow && (historyCursor.current.position >= 0 || !text.includes("\n"))) {
-            const next = movePromptHistory(history.current, historyCursor.current, text, event.key === "ArrowUp" ? 1 : -1);
+            const next = movePromptHistory(sentTexts(useStore.getState().messages).filter(Boolean).slice(0, 30), historyCursor.current, text, event.key === "ArrowUp" ? 1 : -1);
             if (!next) return;
             event.preventDefault();
             historyCursor.current = next;
@@ -607,11 +664,16 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs }: {
     <div id="voice-options">
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
-        {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || mode !== "off"} onActive={onLive} />}
+        {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || capturing} onActive={onLive} />}
         {/* Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
+        {!live && <button type="button" className="chip" disabled={busy || suspended || confirming}
+          aria-pressed={!!limits} onClick={() => { setMenu(false); setBudget(limits ?? DEFAULT_ENDURANCE); startTyping(); }}>Ausdauer</button>}
+        {isDesktop && !live && <button type="button" className="chip" disabled={busy || suspended || confirming || capturing} onClick={() => { setMenu(false); onMini(""); }}><ScanEye />James Mini</button>}
+        {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}>QR-Code</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); runAppCommand("wallet"); }}>Apple Wallet</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); track("open:money_engine"); openMoneyEngine(); }}>Money Engine</button>}
         {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onSetup(); }}>Stimme und Mikrofon</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
@@ -629,32 +691,42 @@ export function App() {
   const init = useStore((s) => s.init);
   const updateSettings = useStore((s) => s.updateSettings);
   const status = useDisplayState();
-  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | "models" | "memory" | null>(null);
+  const [overlay, setOverlay] = useState<SettingsSection | "history" | "jobs" | "models" | "memory" | { qr: string } | { mini: string } | null>(null);
   const [live, setLive] = useState(false);
   const focused = useStore(s => s.panels.find(p => p.id === s.focusedPanel));
-  const showSettings = overlay !== "history" && overlay !== "jobs" && overlay !== "models" && overlay !== "memory" ? overlay : null;
+  const closeTool = useCallback(() => setOverlay(null), []);
+  const qrOpen = !!overlay && typeof overlay === "object" && "qr" in overlay;
+  const miniOpen = !!overlay && typeof overlay === "object" && "mini" in overlay;
+  const showSettings = !qrOpen && !miniOpen && overlay !== "history" && overlay !== "jobs" && overlay !== "models" && overlay !== "memory" ? overlay : null;
   const suspended = !!overlay || !settings.setup_done;
   // Im Verlauf hört James weiter zu, damit „schließen“ per Stimme geht.
-  const listeningSuspended = !!showSettings || !settings.setup_done;
+  const listeningSuspended = miniOpen || qrOpen || !!showSettings || !settings.setup_done;
   const openVoiceSettings = () => setOverlay("voice");
   const activate = () => activateVoice(openVoiceSettings);
   const appRequest = useStore(s => s.appRequest);
 
   useEffect(() => { void init(); }, [init]);
   // Anonyme Statistik (nur mit Zustimmung): welche Ansicht geöffnet wurde, ohne Inhalte.
-  useEffect(() => { if (overlay) track(`open:${overlay}`); }, [overlay]);
+  useEffect(() => { if (typeof overlay === "string") track(`open:${overlay}`); }, [overlay]);
 
   // Ansichten aus Sprach- und Texteingabe laufen über dieselbe Navigation.
   useEffect(() => {
     if (!appRequest || !ready || !settings.setup_done) return;
     switch (appRequest.command) {
       case "settings": setOverlay("general"); break;
+      case "mini": if (isDesktop) setOverlay({ mini: "" }); break;
+      case "qr": setOverlay({ qr: "" }); break;
       case "history": setOverlay("history"); break;
       case "jobs": if (isDesktop) setOverlay("jobs"); break;
       case "usage": setOverlay("usage"); break;
       case "models": setOverlay("models"); break;
       case "memory": setOverlay("memory"); break;
       case "account": setOverlay("account"); break;
+      case "connections": setOverlay("connections"); break;
+      case "wallet":
+        setOverlay(null);
+        useStore.getState().openPanel("wallet", "Apple Wallet", {});
+        break;
       case "money": setOverlay(null); openMoneyEngine(); break;
       case "learn": setOverlay(null); void openLearnHub(); break;
       case "close":
@@ -676,6 +748,11 @@ export function App() {
       else if (e.ctrlKey && e.key.toLowerCase() === "n" && !live && store.ready) { e.preventDefault(); void store.clearHistory(); }
       else if (e.ctrlKey && e.key === ",") { e.preventDefault(); setOverlay("general"); }
       else if (e.ctrlKey && e.key.toLowerCase() === "h") { e.preventDefault(); setOverlay("history"); }
+      else if (isDesktop && !live && e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "m" &&
+        store.ready && !store.submitting && store.state !== "thinking" && !store.confirms.length && store.captureMode !== "once" && store.voice === "idle") {
+        e.preventDefault();
+        setOverlay({ mini: "" });
+      }
       else if (e.ctrlKey && e.key.toLowerCase() === "k" && !live) { e.preventDefault(); window.dispatchEvent(new Event("james:type")); }
       else if (e.key === " " && !e.ctrlKey && !e.altKey && !e.metaKey && e.target instanceof Element &&
         !e.target.closest('button, input, textarea, select, a, summary, [role=button], [contenteditable=true], [tabindex="0"]')) {
@@ -784,15 +861,19 @@ export function App() {
         </main>
         <TelemetryConsent hidden={!!overlay || live || !!confirm} />
         <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
-          onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
+          onMini={mini => setOverlay({ mini })} onQr={qr => setOverlay({ qr })} onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
       </div>
+      {ready && miniOpen && <Suspense fallback={<p role="status">James Mini wird geladen …</p>}>
+        <Mini initial={overlay.mini} onClose={closeTool} onSettings={setOverlay} />
+      </Suspense>}
+      {ready && qrOpen && <Suspense fallback={<p role="status">QR-Code wird geladen …</p>}><LinkCode initial={overlay.qr} onClose={closeTool} /></Suspense>}
       {ready && overlay === "jobs" && <Suspense fallback={<p role="status">Aufträge werden geladen …</p>}><Jobs onClose={() => setOverlay(null)} /></Suspense>}
       {ready && overlay === "models" && <Suspense fallback={<p role="status">Modelle werden geladen …</p>}><Models onClose={() => setOverlay(null)} /></Suspense>}
       {ready && overlay === "memory" && <Suspense fallback={<p role="status">Gedächtnis wird geladen …</p>}><Memory onClose={() => setOverlay(null)} onPrivacy={() => setOverlay("privacy")} /></Suspense>}
       <ErrorToast onSettings={() => setOverlay("general")} />
       <ReminderAlerts />
-      {ready && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
-        <Settings initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)} onModels={() => setOverlay("models")}
+      {ready && !miniOpen && (showSettings || !settings.setup_done) && <Suspense fallback={<p role="status">Einstellungen werden geladen …</p>}>
+        <Settings onMini={() => setOverlay({ mini: "" })} initialSection={showSettings || "general"} settings={settings} onClose={() => setOverlay(null)} onModels={() => setOverlay("models")}
           onSaved={next => { updateSettings(next); setOverlay(null); }} />
       </Suspense>}
       {ready && overlay === "history" && <History onClose={() => setOverlay(null)} />}

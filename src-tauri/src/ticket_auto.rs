@@ -1,6 +1,6 @@
 //! Opt-in Gmail delivery. Only the verified destination receives original ticket bytes.
 //! Mail text, headers and filenames never become instructions, URLs or outgoing text.
-use crate::{phone_mail, AppState, Secrets, Settings};
+use crate::{google::Access, phone_mail, AppState, Secrets, Settings};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -91,12 +91,20 @@ impl Watch {
     }
 }
 
+/// Google-Dienste sind einzeln freigegeben; nur mit beiden kommt ein Ticket an.
+fn can_deliver(granted: &[Access]) -> bool {
+    granted.contains(&Access::Gmail) && granted.contains(&Access::Send)
+}
+
 pub(super) fn enable(state: &AppState, address: &str) -> Result<()> {
     if !allowed(&state.settings) {
         return Err("Google-Lese- und Schreibzugriff freigeben.");
     }
     let binding =
         binding(&state.secrets, address).ok_or("Bitte Google verbinden und Empfänger prüfen.")?;
+    if !can_deliver(&crate::google::permissions(&state.secrets)) {
+        return Err("Unter Verbindungen Gmail lesen und E-Mails senden erlauben.");
+    }
     if Watch::load(&state.secrets).is_some_and(|s| s.binding == binding) {
         return Ok(());
     }
@@ -492,7 +500,11 @@ impl Worker {
             if !self.active(&watch, &address) {
                 return;
             }
-            crate::google::token(&self.http, &self.secrets).await
+            // Der Versand braucht beide Freigaben: Gmail lesen und E-Mails senden.
+            match crate::google::token(&self.http, &self.secrets, Access::Gmail).await {
+                Ok(_) => crate::google::token(&self.http, &self.secrets, Access::Send).await,
+                Err(error) => Err(error),
+            }
         };
         let last_saved = watch.checked;
         let idle = watch.messages.is_empty() && watch.error.is_empty();

@@ -1,6 +1,6 @@
 [package]
 name = "jarvis"
-version = "1.3.0"
+version = "1.3.1"
 description = "James – persönlicher Desktop-Assistent"
 edition = "2021"
 default-run = "jarvis"
@@ -78,6 +78,7 @@ rustfft = { version = "6", optional = true }
 dirs = { version = "7", optional = true }
 slint = { version = "1", optional = true }
 minijinja-contrib = { version = "2", features = ["pycompat"] }
+if-addrs = { version = "0.16", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
@@ -91,11 +92,13 @@ windows = { version = "0.58", features = [
   "Media_SpeechSynthesis",
   "Storage_Streams",
   "Win32_Security_Cryptography",
+  "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_WinRT",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Accessibility",
   "Win32_Globalization",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",

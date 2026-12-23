@@ -1,0 +1,58 @@
+.panel-wallet, .panel-calendar { grid-column: 1 / -1; }
+.wallet-builder { container-type: inline-size; font-size: 14px; }
+.wallet-layout { display: grid; align-items: start; gap: 20px; }
+.wallet-art, .wallet-form, .wallet-delivery { min-width: 0; }
+.wallet-art { display: grid; gap: 12px; }
+.wallet-builder p, .calendar-cards p { font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.wallet-builder p[role="alert"] { color: var(--bad); padding-top: 12px; }
+.pass-preview {
+  display: grid; gap: 22px; align-content: space-between; min-height: 202px; padding: 18px 20px 22px;
+  color: #fff; background: radial-gradient(ellipse at 98% 0, #38477e 0%, transparent 62%), linear-gradient(140deg, #242e58, #171c37);
+  border: 1px solid #939ffa45; border-radius: 17px; box-shadow: 0 16px 34px -18px #000a; overflow-wrap: anywhere;
+}
+.pass-top, .pass-top span { display: flex; align-items: center; gap: 9px; }
+.pass-top { justify-content: space-between; font-size: 18px; font-weight: 680; letter-spacing: -.025em; }
+.pass-orb { width: 25px; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 68% 32%, #fbfcff 0, #c0dcff 18%, #8586ff 46%, #4d61fc 70%, #8affeb 100%); box-shadow: 0 0 13px #788aff44; }
+.pass-top em { font-size: 11px; font-weight: 570; color: #e6ecff; font-style: normal; letter-spacing: .015em; border: 1px solid #e6ecff36; padding: 2px 9px; border-radius: 50px; }
+.pass-preview small { display: block; color: #b9ceff; font-size: 10px; text-transform: uppercase; letter-spacing: .1em; font-weight: 680; margin-bottom: 4px; }
+.pass-main strong { display: block; font-size: clamp(22px, 4cqw, 31px); font-weight: 590; line-height: 1.14; letter-spacing: -.028em; }
+.pass-facts { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.pass-facts span { flex: 1 1 110px; min-width: 0; }
+.pass-facts, .pass-detail { font-weight: 540; line-height: 1.35; }
+.wallet-note { background: var(--glass); border-radius: 12px; padding: 10px 14px; }
+.wallet-note strong { font-size: 12px; font-weight: 620; }
+.wallet-note p { white-space: pre-wrap; }
+.wallet-issuer { display: flex; align-items: center; gap: 7px; }
+.wallet-issuer svg { color: var(--ok); }
+.wallet-date-place, .wallet-title-info { display: grid; gap: 10px; min-width: 0; }
+.wallet-form fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.wallet-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-weight: 540; font-size: 13px; }
+.wallet-form input, .wallet-form select, .wallet-form textarea { width: 100%; font-size: 14px; font-weight: 430; color-scheme: dark; }
+.wallet-form textarea { resize: vertical; }
+.wallet-kind { display: flex; gap: 5px; background: #08080b80; border: 1px solid var(--line); padding: 4px; border-radius: 13px; }
+.wallet-kind button { flex: 1 1 0; color: var(--muted); background: transparent; border-color: transparent; padding-inline: 5px; }
+.wallet-kind button[aria-pressed=true] { border-color: #9aa5ff48; color: #e0e4ff; background: #5b6cff26; }
+.wallet-kind svg.lucide, .wallet-reload svg.lucide { width: 16px; height: 16px; }
+.wallet-form .wallet-reload { justify-self: start; min-height: 23px; padding: 0; font-size: 13px; color: var(--accent); background: transparent; border: none; }
+.wallet-help, .wallet-result { background: #9da2d20d; border: 1px solid #9aa5ff30; padding: 12px; border-radius: 11px; font-size: 13px; }
+.wallet-help p { margin-top: 5px; }
+.wallet-result { margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+.wallet-result.downloaded { color: var(--ok); }
+.wallet-delivery { display: grid; gap: 12px; justify-items: center; text-align: center; }
+.wallet-delivery h3 { font-weight: 620; font-size: 19px; }
+.wallet-delivery svg[role="img"] { display: block; max-width: 100%; height: auto; border-radius: 12px; }
+.wallet-delivery .wallet-timer { font-size: 15px; color: var(--text); font-weight: 560; font-variant-numeric: tabular-nums; }
+.calendar-cards > div + div { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.calendar-cards strong { overflow-wrap: anywhere; font-weight: 600; }
+.calendar-cards button { margin-top: 8px; }
+@container (min-width: 620px) {
+  .wallet-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: clamp(24px, 4cqw, 48px); }
+  .wallet-art { position: sticky; top: 8px; }
+}
+@container (max-width: 619px) {
+  .wallet-layout:has(.wallet-delivery) .wallet-art { order: 2; }
+  .wallet-art { width: min(100%, 410px); margin-inline: auto; }
+}
+@container (min-width: 810px) {
+  .wallet-title-info, .wallet-date-place { grid-template-columns: minmax(226px, 1.15fr) minmax(0, 1fr); }
+}

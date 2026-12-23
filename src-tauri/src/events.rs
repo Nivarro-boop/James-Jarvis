@@ -120,6 +120,9 @@ pub enum UiEvent {
         prompt: String,
         text: String,
     },
+    Endurance {
+        progress: crate::agent::endurance::Checkpoint,
+    },
     /// Aufträge / laufende Schritte / Freigaben haben sich geändert.
     JobsChanged,
     /// Neuer Stand von Konto und Abgleich (ohne Tokens).

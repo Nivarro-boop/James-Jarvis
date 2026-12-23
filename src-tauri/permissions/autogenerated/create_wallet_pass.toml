@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-wallet-pass"
+description = "Enables the create_wallet_pass command without any pre-configured scope."
+commands.allow = ["create_wallet_pass"]
+
+[[permission]]
+identifier = "deny-create-wallet-pass"
+description = "Denies the create_wallet_pass command without any pre-configured scope."
+commands.deny = ["create_wallet_pass"]

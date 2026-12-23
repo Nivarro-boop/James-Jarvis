@@ -239,6 +239,7 @@ button.voice-primary.recording { background: var(--bad); color: #2a0a14; }
 [role=alert], .settings-error { color: var(--bad); }
 /* Unten über dem Eingabefeld: oben rechts verdeckte die Meldung Kopf und Knöpfe offener Fenster. */
 .toast { position: fixed; left: 50%; bottom: 92px; transform: translateX(-50%); z-index: 8; box-shadow: 0 10px 30px #0008; display: flex; align-items: center; gap: 10px; max-width: min(460px,91vw); padding: 12px 14px; border: 1px solid #a3475a; color: #ffe0e6; background: #2a121bf2; backdrop-filter: blur(10px); border-radius: 12px; font-size: 13px; }
+.app:has(.consent-card, .composer-commands, .endurance-box) .toast { top: 54px; bottom: auto; max-height: 28dvh; overflow-y: auto; }
 .toast span { overflow-wrap: anywhere; }
 
 /* Tool panels */
@@ -351,6 +352,7 @@ dialog::backdrop, dialog.history::backdrop { background: #050507cc; backdrop-fil
 .settings-heading { flex: none; justify-content: space-between; }
 .settings-heading h2, .confirmation-dialog h2 { font: 650 24px/1.2 var(--display); letter-spacing: -.02em; }
 .settings-heading > button { margin-left: auto; }
+.settings-heading .setup-mini { color: #97ecda; background: #64e9c411; border-color: #64e9c43d; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .setup-dialog { width: min(620px,calc(100% - 32px)); background: var(--surface); }
 .settings-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 3px; }
 .settings-content { min-width: 0; border: 0; padding: 2px 4px; margin: 0; }
@@ -1204,3 +1206,12 @@ button.learn-chip { min-height: 0; cursor: pointer; }
 .james-tiers button { display:grid; gap:5px; text-align:left; padding:15px; border:1px solid #7998b955; border-radius:13px; color:inherit; background:#6795ce0e; white-space:normal; }
 .james-tiers button[aria-pressed=true], .james-tiers button:hover:enabled { opacity:1; border-color:var(--accent-2); background:#6795ce20; }
 .james-tiers span { margin-top:5px; color:var(--accent-2); font-weight:600; }
+
+dialog.link-code { width: min(440px, calc(100% - 24px)); }
+.link-code h2 { display: flex; align-items: center; gap: 10px; }
+.link-code h2 svg { color: var(--accent); flex: none; }
+.link-code form { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.link-code p { margin: 0; color: var(--muted); font-size: 14px; }
+.link-code [role=alert] { color: var(--bad); }
+.link-code strong { text-align: center; overflow-wrap: anywhere; color: var(--accent-2); }
+.link-code img { width: min(100%, 340px, 46dvh); height: auto; flex: none; align-self: center; image-rendering: pixelated; }

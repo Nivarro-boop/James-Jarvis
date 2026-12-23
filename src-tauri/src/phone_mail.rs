@@ -69,9 +69,11 @@ async fn send(state: &AppState, raw: String) -> Result<(), String> {
     if !state.settings.lock().unwrap().tool_permissions.google_write {
         return Err("Bitte Google-Schreibzugriff unter Datenschutz freigeben.".into());
     }
-    let token = crate::google::token(&state.http, &state.secrets)
+    let token = crate::google::token(&state.http, &state.secrets, crate::google::Access::Send)
         .await
-        .map_err(|_| "Bitte Google unter Verbindungen anmelden.")?;
+        .map_err(|_| {
+            "Bitte Google unter Verbindungen anmelden und das Senden von E-Mails erlauben."
+        })?;
     let result = state
         .http
         .post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send")

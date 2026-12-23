@@ -34,7 +34,7 @@ test("dates, times, years, decimals and phone numbers read naturally", () => {
 });
 
 test("abbreviations, English words and acronyms sound German", () => {
-  assert.equal(say("Hey, ich bin James."), "Hej, ich bin Dschejms.");
+  assert.equal(say("Hey, ich bin James."), "Hej, ich bin James.");
   assert.equal(say("Schick z. B. eine E-Mail mit dem PDF usw."), "Schick zum Beispiel eine I-Mejl mit dem Pe-De-Eff und so weiter.");
   assert.equal(say("Das Update für ChatGPT ist online."), "Das Apdejt für Tschätt Ge Pe Te ist onlein.");
   assert.equal(say("Die ABC-Liste und XYZ."), "Die A-Be-Zeh-Liste und Ix-Üpsilon-Zett.");
@@ -87,4 +87,13 @@ test("own voice keeps German closing quotations and pauses after quoted question
   const question = "Sie fragt: „Geht das?“";
   assert.deepEqual(speechChunks(`${question} Danach geht sie.`), [question, "Danach geht sie."]);
   assert.equal(pauseAfter(question), 0.36);
+});
+
+test("bei Uhrzeiten entfallen führende Nullen, bei Telefonnummern bleiben sie erhalten", () => {
+  assert.equal(say("Um 08:05 Uhr geht es los."), "Um acht Uhr fünf geht es los.");
+  assert.equal(say("Von 01:00 bis 09:30."), "Von ein Uhr bis neun Uhr dreißig.");
+  assert.equal(say("Start 00:00 Uhr. Ende 07 Uhr."), "Start null Uhr. Ende sieben Uhr.");
+  assert.equal(say("Wecker: 06:15."), "Wecker: sechs Uhr fünfzehn.");
+  assert.equal(say("Ruf 0800 an."), "Ruf null acht null null an.");
+  assert.equal(spokenForm("Endstand 2:1, Code 08:15, um 25:66, 29:05 Uhr."), "Endstand 2:1, Code 08:15, um 25:66, 29:05 Uhr.");
 });

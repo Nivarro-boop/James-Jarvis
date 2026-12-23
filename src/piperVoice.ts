@@ -7,6 +7,8 @@
 // Oberfläche bleibt flüssig) und nutzt mehrere Kerne, wenn das Fenster isoliert ist.
 
 import type { VoiceGender } from "./speech";
+import { pauseAfter, polishedWav } from "./kokoroText";
+import { espeakText, piperIds, type PiperAlphabet } from "./piperText";
 
 const HF_BASE = "https://huggingface.co/diffusionstudio/piper-voices/resolve/main";
 
@@ -94,7 +96,7 @@ export async function piperRemove(gender: VoiceGender | "hd"): Promise<void> {
 // ---------- Rechenkern ----------
 
 type Ort = typeof import("onnxruntime-web/wasm");
-interface ModelConfig {
+interface ModelConfig extends PiperAlphabet {
   audio: { sample_rate: number };
   espeak: { voice: string };
   inference: { noise_scale: number; length_scale: number; noise_w: number };
@@ -140,7 +142,7 @@ function loadPhonemizer(): Promise<Phonemize> {
     });
     return (text: string, voice: string) => {
       lines.length = 0;
-      module.callMain(["-l", voice, "--input", JSON.stringify([{ text }]), "--espeak_data", "/espeak-ng-data"]);
+      module.callMain(["-l", voice, "--input", JSON.stringify([{ text: espeakText(text) }]), "--espeak_data", "/espeak-ng-data"]);
       return lines.map(line => JSON.parse(line) as { phoneme_ids?: number[]; phonemes?: string[] })
         .map(row => ({ ids: row.phoneme_ids ?? [], ipa: (row.phonemes ?? []).join("") }))
         .filter(row => row.ids.length > 0);
@@ -192,29 +194,6 @@ async function ensureEngine(gender: VoiceGender | "hd") {
   }
 }
 
-/** 16-Bit-WAV; leise Modelle werden behutsam angehoben. */
-function wav(parts: Float32Array[], rate: number): Blob {
-  const length = parts.reduce((sum, part) => sum + part.length, 0);
-  let peak = 0;
-  for (const part of parts) for (let i = 0; i < part.length; i++) peak = Math.max(peak, Math.abs(part[i]));
-  const gain = peak > 0 ? Math.min(2.5, 0.92 / peak) : 1;
-  const buffer = new ArrayBuffer(44 + length * 2);
-  const view = new DataView(buffer);
-  const ascii = (offset: number, text: string) => { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); };
-  ascii(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); ascii(8, "WAVE"); ascii(12, "fmt ");
-  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-  ascii(36, "data"); view.setUint32(40, length * 2, true);
-  let offset = 44;
-  for (const part of parts) {
-    for (let i = 0; i < part.length; i++, offset += 2) {
-      const sample = Math.max(-1, Math.min(1, part[i] * gain));
-      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-    }
-  }
-  return new Blob([buffer], { type: "audio/wav" });
-}
-
 async function synthesize(text: string, gender: VoiceGender | "hd"): Promise<Blob> {
   const [{ ort, session, config }, phonemize] = await Promise.all([ensureEngine(gender), loadPhonemizer()]);
   const sentences = phonemize(text, config.espeak.voice);
@@ -222,7 +201,8 @@ async function synthesize(text: string, gender: VoiceGender | "hd"): Promise<Blo
   const { noise_scale, length_scale, noise_w } = config.inference;
   const speaker = Object.keys(config.speaker_id_map ?? {}).length > 0;
   const parts: Float32Array[] = [];
-  for (const { ids } of sentences) {
+  for (const sentence of sentences) {
+    const ids = piperIds(sentence, config);
     const feeds: Record<string, InstanceType<Ort["Tensor"]>> = {
       input: new ort.Tensor("int64", BigInt64Array.from(ids, value => BigInt(value)), [1, ids.length]),
       input_lengths: new ort.Tensor("int64", BigInt64Array.of(BigInt(ids.length)), [1]),
@@ -232,7 +212,7 @@ async function synthesize(text: string, gender: VoiceGender | "hd"): Promise<Blo
     const result = await session.run(feeds);
     parts.push(result.output.data as Float32Array);
   }
-  return wav(parts, config.audio.sample_rate);
+  return polishedWav(parts, config.audio.sample_rate, sentences.map(({ ipa }) => pauseAfter(ipa)));
 }
 
 // Das Modell rechnet einen Abschnitt nach dem anderen.

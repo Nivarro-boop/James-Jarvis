@@ -1,0 +1,51 @@
+.endurance-box {
+  font-size: 13px;
+  padding: 10px 14px;
+  background: linear-gradient(110deg, #5b6cff16, transparent), var(--surface);
+  border: 1px solid #9aa5ff40;
+  border-radius: 16px;
+  margin-bottom: 8px;
+}
+.endurance-row, .endurance-row strong, .endurance-meter, .endurance-budget, .endurance-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.endurance-row { flex-wrap: wrap; }
+.endurance-row strong { color: var(--accent); font-size: 14px; margin-right: auto; }
+.endurance-meter, .endurance-box p, .endurance-box details, .endurance-job details { margin-top: 6px; }
+.endurance-meter, .endurance-box p, .endurance-stats {
+  color: #b7b7c8;
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.endurance-meter progress { flex: 1; min-width: 20px; height: 6px; accent-color: var(--accent-2); }
+.endurance-controls button, .endurance-budget select {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-height: 32px;
+  padding: 4px 8px;
+}
+.endurance-row svg.lucide { width: 16px; height: 16px; }
+.endurance-box summary, .endurance-job summary { color: var(--accent); cursor: pointer; }
+.endurance-box details p, .endurance-job details p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 15vh;
+  overflow: auto;
+}
+.endurance-job { border-left: 2px solid var(--accent); padding-left: 12px; margin: 10px 0; }
+.endurance-job .endurance-row { margin-top: 8px; }
+@media (max-width: 680px) {
+  .endurance-budget { order: 2; width: 100%; }
+  .endurance-budget select { flex: auto; }
+}
+.jobs .endurance-budget select { width: auto; }
+.workspace:has(.endurance-box) .welcome-orb { width: min(250px, 30vh); }
+.workspace:has(.endurance-box) .welcome { padding-block: 0; gap: 6px; }
+@media (max-height: 690px) {
+  .workspace:has(.endurance-box) .welcome-orb { width: 23vh; }
+  .workspace:has(.endurance-box) .suggestions,
+  .workspace:has(.endurance-box) .welcome .hero-hint { display: none; }
+}

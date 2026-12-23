@@ -8,6 +8,7 @@ export function Confirmation({ request }: { request: Confirm }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [working, setWorking] = useState(false);
   const listening = useStore(s => s.captureMode !== "off");
+  const canPause = useStore(s => !!s.endurance && s.settings.save_history !== false);
   const canSpeak = useStore(s => !!s.settings.mic_enabled);
   useEffect(() => {
     // Keep the element: React clears the ref before this cleanup runs, and an
@@ -39,6 +40,7 @@ export function Confirmation({ request }: { request: Confirm }) {
       ? (listening ? "Ich höre zu: Sag „Ja“ oder „Nein“." : "Du kannst auch „Ja“ oder „Nein“ sagen.")
       : "Diese Aktion bestätigst du aus Sicherheitsgründen per Klick."}</p>
     <div className="confirm-btns">
+      {canPause && <Button disabled={working} onClick={() => void useStore.getState().cancel()}>Auftrag pausieren</Button>}
       {request.voice && canSpeak && !listening && <Button className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</Button>}
       <Button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</Button>
       {request.voice && <Button disabled={working} onClick={() => void answer(true, true)} title="Selbstständig-Modus: James fragt danach nur noch bei Löschen, Senden, Herunterfahren, PowerShell und verbundenen Apps. Ausschalten unter Einstellungen → Erweitert.">Nicht mehr fragen</Button>}

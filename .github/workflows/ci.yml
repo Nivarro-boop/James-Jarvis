@@ -38,9 +38,17 @@ jobs:
       - name: Rust-Toolchain
         run: rustup toolchain install --no-self-update
 
+      # Unter src-tauri/target werden die Pfade der Vulkan-Shader-Werkzeuge von llama.cpp länger als
+      # die 260 Zeichen, die der Compiler erlaubt. Deshalb baut Cargo in einem kurzen Ordner.
+      - name: Kurzer Build-Ordner
+        shell: pwsh
+        run: |
+          $root = (Get-Item $env:GITHUB_WORKSPACE).Parent.Parent.FullName
+          "CARGO_TARGET_DIR=$(Join-Path $root 't')" >> $env:GITHUB_ENV
+
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
+          workspaces: "src-tauri -> ../../../t"
 
       - name: Frontend-Abhaengigkeiten
         run: npm ci

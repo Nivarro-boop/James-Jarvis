@@ -471,6 +471,8 @@ struct WindowInfo {
     minimized: bool,
 }
 
+pub(crate) mod mini_desktop;
+
 mod win {
     use super::WindowInfo;
     use std::ffi::c_void;

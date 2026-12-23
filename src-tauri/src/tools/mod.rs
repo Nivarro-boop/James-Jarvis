@@ -22,8 +22,10 @@ pub mod school;
 pub mod skills;
 pub mod system;
 pub mod travel;
+pub mod wallet;
 pub mod weather;
 pub mod web;
+pub mod workspace;
 
 use crate::agent::providers::ToolSpec;
 use crate::db::Db;
@@ -134,6 +136,7 @@ impl Registry {
     pub fn standard() -> Self {
         let tools: Vec<Arc<dyn Tool>> = vec![
             Arc::new(basic::Clock),
+            Arc::new(wallet::WalletDraft),
             Arc::new(earnings::Research),
             Arc::new(paid_work::Plan),
             Arc::new(paid_work::PayoutOptions),
@@ -167,6 +170,11 @@ impl Registry {
             Arc::new(google_more::TasksList),
             Arc::new(google_more::TasksAdd),
             Arc::new(google_more::ContactsSearch),
+            Arc::new(workspace::DriveCreate),
+            Arc::new(workspace::WorkspaceList::Spaces),
+            Arc::new(workspace::WorkspaceList::Messages),
+            Arc::new(workspace::WorkspaceList::Courses),
+            Arc::new(workspace::WorkspaceList::Assignments),
             Arc::new(memory::Remember),
             Arc::new(memory::ForgetMemory),
             Arc::new(memory::RecallMemory),
@@ -251,6 +259,20 @@ impl Registry {
         self.specs_for(&crate::security::ToolPermissions::default())
     }
 
+    pub fn specs_with_access(
+        &self,
+        permissions: &crate::security::ToolPermissions,
+        secrets: &crate::secrets::Secrets,
+    ) -> Vec<ToolSpec> {
+        let grants = crate::google::permissions(secrets);
+        let mut specs = self.specs_for(permissions);
+        specs.retain(|spec| {
+            crate::google::Access::for_tool(&spec.name)
+                .is_none_or(|access| grants.contains(&access))
+        });
+        specs
+    }
+
     pub fn specs_for(&self, permissions: &crate::security::ToolPermissions) -> Vec<ToolSpec> {
         let mut specs: Vec<ToolSpec> = self
             .tools
@@ -305,7 +327,7 @@ const FOUND_TOOLS_MAX: usize = 5;
 pub fn find_tools_spec() -> ToolSpec {
     ToolSpec {
         name: FIND_TOOLS.into(),
-        description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Dateien, \
+        description: "Sucht weitere Werkzeuge, die hier nicht aufgeführt sind, etwa für E-Mail, Kalender, Apple Wallet, Dateien, \
                       Fenster, Lautstärke, Lernkarten, Routinen, Erinnerungen, Notizen, MCP-Verbindungen zu Apps \
                       (add_connector) oder Fähigkeiten. Liefert passende Werkzeuge mit Parametern; rufe sie danach direkt auf."
             .into(),
@@ -394,6 +416,28 @@ pub fn find_tools(specs: &[ToolSpec], args: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_granted_workspace_tools_are_offered() {
+        let secrets = crate::secrets::Secrets::memory();
+        let registry = Registry::standard();
+        let mut permissions = crate::security::ToolPermissions::default();
+        let names = |p: &crate::security::ToolPermissions| {
+            registry
+                .specs_with_access(p, &secrets)
+                .into_iter()
+                .filter(|s| crate::google::Access::for_tool(&s.name).is_some())
+                .map(|s| s.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(names(&permissions).is_empty());
+        secrets.set("google_session", r#"{"client_id":"test","client_secret":"example","refresh_token":"demo","grants":["chat_spaces","files"]}"#).unwrap();
+        assert_eq!(names(&permissions), ["chat_spaces"]);
+        permissions.google_write = true;
+        assert_eq!(names(&permissions), ["drive_create", "chat_spaces"]);
+        permissions.google_read = false;
+        assert_eq!(names(&permissions), ["drive_create"]);
+    }
 
     #[test]
     fn core_tools_exist_and_stay_small() {

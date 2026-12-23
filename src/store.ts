@@ -8,10 +8,11 @@ import { appendMessage, assistantMessage, messagesFrom } from "./chatLogic";
 import { batchAssistantDeltas } from "./assistantEvents";
 import { contextChanged, permissionsFrom } from "./security";
 import { base64ToBlob, isSpeaking, queueSpeech, stopVoice } from "./voiceOutput";
-import { localVoiceStored, nativeRate } from "./localTts";
+import { localVoiceLabel, localVoiceStored, nativeRate } from "./localTts";
 import { localVoiceDownload, localVoiceSynthesize, localVoiceWarmUp, setVoiceMemoryMode } from "./voiceHost";
 import { localVoice, type LocalVoice } from "./voiceChoice";
 import { AnswerNarration, SPOKEN_BUDGET, speechPassages } from "./speech";
+import type { EnduranceLimits, EnduranceProgress } from "./enduranceLogic";
 import type { SendAttachment } from "./attachmentLogic";
 import type { Activity, ChatMessage, Confirm, Panel, UiEvent } from "./types";
 import { AUTOPILOT_IDLE, normalizeAutopilot, type AutopilotStatus } from "./earnings";
@@ -26,7 +27,7 @@ let clearing = false;
 let panelSeq = 0;
 
 // Panels, von denen immer nur eines offen ist (neues ersetzt altes).
-const SINGLETON = new Set(["weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines", "shopping", "school"]);
+const SINGLETON = new Set(["wallet", "calendar", "weather", "clock", "notes", "tasks", "income", "calc", "limit", "memory", "web_results", "web_page", "files", "earning_research", "paid_work_plan", "payout_options", "flashcards", "quiz", "explain", "learn", "agents", "local_files", "reminders", "money_engine", "skills", "routines", "shopping", "school"]);
 
 interface Store {
   ready: boolean;
@@ -49,7 +50,7 @@ interface Store {
   error: string | null;
   micLevel: number;
   /** Fortschritt des Stimm-Downloads (0 bis 1), null ohne Download. */
-  voiceDownload: number | null;
+  voiceDownload: { label: string; part: number } | null;
   /** Zähler; jede Änderung startet oder beendet eine Aufnahme (siehe VoiceControl). */
   micToggle: number;
   toggleMic: () => void;
@@ -65,7 +66,8 @@ interface Store {
   cloudStatus: CloudStatus | null;
   updateSettings: (settings: any) => void;
   init: () => Promise<void>;
-  send: (text: string, attachments?: SendAttachment[]) => Promise<void>;
+  endurance: EnduranceProgress | null;
+  send: (text: string, attachments?: SendAttachment[], endurance?: EnduranceLimits) => Promise<void>;
   cancel: () => Promise<void>;
   clearHistory: () => Promise<void>;
   /** Öffnet ein gespeichertes Gespräch; neue Fragen hängen daran an. */
@@ -222,9 +224,11 @@ async function prepareLocalVoiceNow(settings: any, force: boolean): Promise<void
   // Während des Downloads bleibt der Zustand offen, damit Antworten auf die Stimme warten.
   localReady.delete(voice);
   downloading.add(voice);
-  useStore.setState({ voiceDownload: 0 });
+  const label = localVoiceLabel(voice);
+  const report = (part: number) => useStore.setState({ voiceDownload: { label, part } });
+  report(0);
   try {
-    await localVoiceDownload(voice, part => useStore.setState({ voiceDownload: part }));
+    await localVoiceDownload(voice, report);
     localReady.set(voice, true);
     localVoiceWarmUp(voice);
   } catch (error) {
@@ -361,7 +365,8 @@ export const useStore = create<Store>((set, get) => ({
     await initPromise;
   },
 
-  send: async (text, attachments = []) => {
+  endurance: null,
+  send: async (text, attachments = [], endurance) => {
     text = text.trim();
     if (!text && attachments.length === 0) return;
     if (!get().ready || get().submitting || get().state === "thinking") {
@@ -369,7 +374,7 @@ export const useStore = create<Store>((set, get) => ({
     }
     set({ submitting: true, error: null });
     stopReading();
-    try { const backend = await getBackend(); await backend.send(text, attachments); }
+    try { const backend = await getBackend(); await backend.send(text, attachments, endurance); }
     catch (e) { set({ error: String(e) }); throw e; }
     finally { set({ submitting: false }); }
   },
@@ -410,7 +415,7 @@ export const useStore = create<Store>((set, get) => ({
     const rest = get().panels.filter(p => p.kind !== kind);
     // Eine neue Kennung, damit ein erneut geöffnetes Panel (etwa Lernkarten eines anderen Stapels) frisch startet.
     const id = kind === "earning_research" || kind === "money_engine" ? kind : `${kind}-${++panelSeq}`;
-    set({ panels: [{ id, kind, title, data }, ...rest].slice(0, 8), focusedPanel: null });
+    set({ panels: [{ id, kind, title, data }, ...rest].slice(0, 8), focusedPanel: kind === "wallet" ? id : null });
   },
   moneyEngine: null,
   closePanel: (id) => set({
@@ -472,8 +477,11 @@ function syncSpeaking() {
 
 function apply(ev: UiEvent, set: Set, get: () => Store) {
   switch (ev.type) {
+    case "endurance":
+      set({ endurance: ev.progress });
+      break;
     case "state":
-      set({ state: ev.state });
+      set({ state: ev.state, ...(ev.state === "idle" && { endurance: null }) });
       syncSpeaking();
       break;
     case "user_text":
@@ -518,7 +526,7 @@ function apply(ev: UiEvent, set: Set, get: () => Store) {
       const id = ev.kind === "earning_research" || ev.kind === "money_engine" ? ev.kind : ev.id;
       const panels = [{ id, kind: ev.kind, title: ev.title, data: ev.data }, ...rest].slice(0, 8);
       // Ein neues Werkzeugergebnis soll auch aus der Großansicht sichtbar sein.
-      set({ panels, focusedPanel: get().focusedPanel === id ? id : null });
+      set({ panels, focusedPanel: ev.kind === "wallet" || get().focusedPanel === id ? id : null });
       break;
     }
     case "close_panels": {

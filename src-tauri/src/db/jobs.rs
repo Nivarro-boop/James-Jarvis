@@ -1,6 +1,7 @@
 //! Aufträge und ihre ausgeführten Schritte (inkl. externer Aktionen) in SQLite.
 
 use super::Db;
+use crate::agent::endurance::Checkpoint;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS jobs_by_updated ON jobs (updated DESC, id DESC);
+CREATE TABLE IF NOT EXISTS job_endurance (
+    job_id INTEGER PRIMARY KEY,
+    checkpoint TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS job_steps (
     id INTEGER PRIMARY KEY,
     job_id INTEGER NOT NULL,
@@ -111,6 +116,32 @@ impl Db {
         Ok(())
     }
 
+    pub fn checkpoint(&self, job_id: i64) -> Result<Option<Checkpoint>> {
+        let conn = self.conn.lock().unwrap();
+        let data: Option<String> = conn
+            .query_row(
+                "SELECT checkpoint FROM job_endurance WHERE job_id = ?1",
+                [job_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(data.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn save_checkpoint(&self, job_id: i64, checkpoint: &Checkpoint) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE job_endurance SET checkpoint = ?1 WHERE job_id = ?2",
+            params![serde_json::to_string(checkpoint)?, job_id],
+        )?;
+        anyhow::ensure!(
+            changed == 1,
+            "Zwischenstand konnte nicht gespeichert werden."
+        );
+        Ok(())
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn create_job(
         &self,
@@ -122,6 +153,34 @@ impl Db {
         retry_of: Option<i64>,
         now: i64,
     ) -> Result<i64> {
+        self.create_job_with_checkpoint(
+            kind,
+            title,
+            prompt,
+            attachments_json,
+            current_step,
+            retry_of,
+            now,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_job_with_checkpoint(
+        &self,
+        kind: &str,
+        title: &str,
+        prompt: &str,
+        attachments_json: &str,
+        current_step: &str,
+        retry_of: Option<i64>,
+        now: i64,
+        checkpoint: Option<&Checkpoint>,
+    ) -> Result<i64> {
+        anyhow::ensure!(
+            (kind == "endurance") == checkpoint.is_some(),
+            "Ungültiger Ausdauer-Auftrag."
+        );
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         tx.execute(
@@ -130,6 +189,12 @@ impl Db {
             params![kind, title, prompt, attachments_json, current_step, retry_of, now],
         )?;
         let id = tx.last_insert_rowid();
+        if let Some(state) = checkpoint {
+            tx.execute(
+                "INSERT INTO job_endurance (job_id, checkpoint) VALUES (?1, ?2)",
+                params![id, serde_json::to_string(state)?],
+            )?;
+        }
         if let Some(previous_id) = retry_of {
             let changed = tx.execute(
                 "UPDATE jobs SET status = 'retried' WHERE id = ?1 AND status = 'failed'
@@ -138,6 +203,21 @@ impl Db {
             )?;
             if changed == 0 {
                 anyhow::bail!("Dieser Auftrag kann nicht mehr wiederholt werden.");
+            }
+            // Nur die letzten Leseergebnisse und tatsächliche Ablehnungen übernehmen.
+            // Keine offenen Freigaben, laufenden Schritte oder früheren Zustimmungen kopieren.
+            if checkpoint.is_some() {
+                tx.execute(
+                    "INSERT INTO job_steps (job_id, step_key, tool_name, label, args_json, status,
+                                             external_kind, external_status, external_ref, detail, created, updated)
+                     SELECT ?1, 'context-' || id, tool_name, label, args_json, status,
+                            external_kind, external_status, external_ref, detail, created, updated
+                     FROM job_steps WHERE job_id = ?2 AND (
+                         (status = 'denied' AND detail = 'Freigabe abgelehnt oder abgelaufen.') OR
+                         id IN (SELECT id FROM job_steps WHERE job_id = ?2 AND status = 'done'
+                             AND external_kind = '' ORDER BY id DESC LIMIT 16))
+                     ORDER BY id", params![id, previous_id],
+                )?;
             }
             tx.execute(
                 "INSERT INTO job_steps (job_id, step_key, tool_name, label, args_json, status,
@@ -153,7 +233,8 @@ impl Db {
         let mut stmt = tx.prepare(
             "SELECT id FROM jobs WHERE id != ?2 AND status NOT IN ('running', 'waiting')
              AND NOT EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND external_status = 'unknown')
-             ORDER BY updated DESC, id DESC LIMIT -1 OFFSET ?1",
+             ORDER BY CASE WHEN kind = 'endurance' AND status = 'failed' THEN 0 ELSE 1 END,
+                      updated DESC, id DESC LIMIT -1 OFFSET ?1",
         )?;
         let obsolete = stmt
             .query_map([MAX_STORED_JOBS - 1, id], |r| r.get::<_, i64>(0))?
@@ -161,6 +242,7 @@ impl Db {
         drop(stmt);
         for old_id in obsolete {
             tx.execute("DELETE FROM job_steps WHERE job_id = ?1", [old_id])?;
+            tx.execute("DELETE FROM job_endurance WHERE job_id = ?1", [old_id])?;
             tx.execute("DELETE FROM jobs WHERE id = ?1", [old_id])?;
         }
         tx.commit()?;
@@ -319,7 +401,8 @@ impl Db {
              FROM jobs
              ORDER BY CASE WHEN status IN ('running', 'waiting') THEN 0
                            WHEN EXISTS (SELECT 1 FROM job_steps WHERE job_id = jobs.id AND external_status = 'unknown') THEN 1
-                           ELSE 2 END,
+                           WHEN kind = 'endurance' AND status = 'failed' THEN 2
+                           ELSE 3 END,
                       updated DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt
@@ -489,5 +572,120 @@ mod tests {
         assert_eq!(inherited.external_kind, "local");
         assert_eq!(inherited.external_status, "succeeded");
         assert_eq!(inherited.status, "skipped");
+    }
+}
+
+#[cfg(test)]
+mod endurance_tests {
+    use super::*;
+    use crate::agent::endurance::Limits;
+    use crate::jobs::{action_fingerprint, prepare_retry};
+
+    #[test]
+    fn restart_preserves_progress_denials_and_duplicate_protection_across_resumes() {
+        let db = Db::memory().unwrap();
+        let limits = Limits {
+            minutes: 30,
+            tokens: 250_000,
+        };
+        let mut state = Checkpoint::new(limits, "local".into());
+        let mut id = db
+            .create_job_with_checkpoint(
+                "endurance",
+                "Recherche",
+                "Frage",
+                "[]",
+                "Start",
+                None,
+                1,
+                Some(&state),
+            )
+            .unwrap();
+        state.plan = "Vergleichen und prüfen".into();
+        db.save_checkpoint(id, &state).unwrap();
+        db.record_job_step(
+            id,
+            "a",
+            "calc",
+            "Berechnet",
+            "{}",
+            "done",
+            "",
+            "",
+            "",
+            "12 + 4 = 16",
+            2,
+        )
+        .unwrap();
+        db.record_job_step(
+            id,
+            "b",
+            "send_gmail",
+            "E-Mail",
+            "{}",
+            "denied",
+            "email",
+            "confirmed_not_done",
+            "",
+            "Freigabe abgelehnt oder abgelaufen.",
+            3,
+        )
+        .unwrap();
+        db.record_job_step(
+            id,
+            "c",
+            "add_note",
+            "Notiz",
+            r#"{"text":"Ergebnis"}"#,
+            "done",
+            "local",
+            "succeeded",
+            "",
+            "Erledigt",
+            4,
+        )
+        .unwrap();
+        for now in [5, 10] {
+            db.recover_interrupted_jobs(now).unwrap();
+            let plan = prepare_retry(&db, id).unwrap();
+            assert!(plan.retry_prompt.contains("12 + 4 = 16"));
+            assert!(plan.prior_denials.contains("send_gmail"));
+            assert!(plan.skip_actions.contains(&action_fingerprint(
+                "add_note",
+                &serde_json::json!({"text":"Ergebnis"})
+            )));
+            let saved = plan.endurance.unwrap();
+            assert_eq!(saved.plan, state.plan);
+            let previous = id;
+            id = db
+                .create_job_with_checkpoint(
+                    "endurance",
+                    "Recherche",
+                    "Frage",
+                    "[]",
+                    "neu",
+                    Some(previous),
+                    now + 1,
+                    Some(&saved),
+                )
+                .unwrap();
+            assert!(prepare_retry(&db, previous).is_err());
+        }
+        db.record_job_step(
+            id,
+            "d",
+            "send_gmail",
+            "E-Mail",
+            "{}",
+            "running",
+            "email",
+            "unknown",
+            "",
+            "",
+            20,
+        )
+        .unwrap();
+        db.recover_interrupted_jobs(21).unwrap();
+        assert!(prepare_retry(&db, id).is_err());
     }
 }

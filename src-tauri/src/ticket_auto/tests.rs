@@ -51,6 +51,14 @@ fn permission_account_address_or_opt_out_stop_delivery() {
 }
 
 #[test]
+fn delivery_needs_both_google_permissions() {
+    assert!(can_deliver(&[Access::Gmail, Access::Send]));
+    for granted in [&[][..], &[Access::Gmail], &[Access::Send, Access::Events]] {
+        assert!(!can_deliver(granted));
+    }
+}
+
+#[test]
 fn ignores_history_sent_messages_spam_and_loops() {
     let mut msg = json!({"internalDate":"1000","labelIds":["INBOX"],"payload":{}});
     assert_eq!(incoming(&msg, 1000, 2000), Some(1000));

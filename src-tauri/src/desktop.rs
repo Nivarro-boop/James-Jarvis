@@ -82,6 +82,11 @@ pub fn setup(app: &AppHandle, hotkey: &str) -> Result<(), Box<dyn std::error::Er
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if let Some(state) = w.try_state::<crate::AppState>() {
+                    state.wallet.cancel(None);
+                    state.mini.cancel(None);
+                    let _ = crate::mini_dock::restore(&w, &state);
+                }
                 let _ = w.hide();
             }
         });

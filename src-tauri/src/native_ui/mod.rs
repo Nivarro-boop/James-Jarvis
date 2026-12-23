@@ -519,7 +519,7 @@ fn try_run() -> anyhow::Result<()> {
                 return;
             }
             ui.set_error_text(SharedString::default());
-            match crate::send_message_core(&state, text, None) {
+            match crate::send_message_core(&state, text, None, None) {
                 Ok(()) => {
                     ui.set_draft(SharedString::default());
                     ui.set_busy(true);

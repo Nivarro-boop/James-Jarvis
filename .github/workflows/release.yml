@@ -34,9 +34,17 @@ jobs:
       - name: Rust-Toolchain
         run: rustup toolchain install --no-self-update
 
+      # Unter src-tauri/target werden die Pfade der Vulkan-Shader-Werkzeuge von llama.cpp länger als
+      # die 260 Zeichen, die der Compiler erlaubt. Deshalb baut Cargo in einem kurzen Ordner.
+      - name: Kurzer Build-Ordner
+        shell: pwsh
+        run: |
+          $root = (Get-Item $env:GITHUB_WORKSPACE).Parent.Parent.FullName
+          "CARGO_TARGET_DIR=$(Join-Path $root 't')" >> $env:GITHUB_ENV
+
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
+          workspaces: "src-tauri -> ../../../t"
 
       - name: Frontend-Abhaengigkeiten
         run: npm ci
@@ -95,7 +103,7 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
-          files: ${{ github.workspace }}\src-tauri\target\release\James.exe
+          files: ${{ env.CARGO_TARGET_DIR }}\release\James.exe
           file-digest: SHA256
 
       # Tauri darf die signierte App nicht nachträglich ändern.
@@ -109,7 +117,7 @@ jobs:
           endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
-          files-folder: src-tauri/target/release/bundle/nsis
+          files-folder: ${{ env.CARGO_TARGET_DIR }}/release/bundle/nsis
           files-folder-filter: exe
           file-digest: SHA256
 
@@ -117,9 +125,9 @@ jobs:
         if: steps.sign.outputs.enabled == 'true'
         shell: pwsh
         run: |
-          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe -File)
+          $installer = @(Get-ChildItem $env:CARGO_TARGET_DIR/release/bundle/nsis/*-setup.exe -File)
           if (!$installer.Count) { throw "Installer fehlt." }
-          foreach ($file in @((Get-Item src-tauri/target/release/James.exe)) + $installer) {
+          foreach ($file in @((Get-Item $env:CARGO_TARGET_DIR/release/James.exe)) + $installer) {
             $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
             if ($signature.Status -ne 'Valid') { throw "Ungültige Signatur: $($file.Name)" }
             if (!$signature.TimeStamperCertificate) { throw "Zeitstempel fehlt: $($file.Name)" }
@@ -130,10 +138,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Jarvis-Setup
-          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          path: ${{ env.CARGO_TARGET_DIR }}/release/bundle/nsis/*-setup.exe
 
       - name: An Release haengen
         if: startsWith(github.ref, 'refs/tags/') && steps.sign.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: src-tauri/target/release/bundle/nsis/*-setup.exe
+          files: ${{ env.CARGO_TARGET_DIR }}/release/bundle/nsis/*-setup.exe

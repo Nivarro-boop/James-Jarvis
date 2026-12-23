@@ -1,10 +1,10 @@
 {
   "name": "jarvis",
   "private": true,
-  "version": "1.3.0",
+  "version": "1.3.1",
   "type": "module",
   "scripts": {
-    "voice-assets": "node scripts/copy-voice-assets.mjs",
+    "voice-assets": "node scripts/copy-voice-assets.mjs && node scripts/mini-voice-assets.mjs",
     "dev": "npm run voice-assets && vite",
     "build": "npm run voice-assets && tsc --noEmit && vite build",
     "preview": "vite preview",
@@ -27,6 +27,7 @@
     "marked": "^18.2.0",
     "onnxruntime-web": "^1.31.1",
     "qrcode.react": "^4.2.0",
+    "qrcode-generator": "2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3",

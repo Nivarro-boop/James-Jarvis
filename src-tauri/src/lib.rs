@@ -27,6 +27,9 @@ mod jobs;
 mod learning;
 mod local_llm;
 mod memory;
+mod mini;
+mod mini_commands;
+mod mini_dock;
 mod models_hub;
 mod money_engine;
 #[cfg(feature = "native-ui")]
@@ -49,8 +52,10 @@ mod usage;
 #[cfg(feature = "native-voice")]
 mod voice;
 mod voice_server;
+mod wallet;
 mod webfetch;
 
+use agent::endurance::{Checkpoint, Limits, Run};
 use agent::providers::{mock::MockProvider, Msg, Provider};
 use agent::Confirmer;
 use config::Settings;
@@ -63,7 +68,7 @@ use secrets::Secrets;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Freigabe auch dann, wenn eine Hintergrundaufgabe unerwartet abbricht.
 struct BusyReset(Arc<AtomicBool>);
@@ -155,6 +160,8 @@ struct AppState {
     secrets: Arc<Secrets>,
     chatgpt_lock: Arc<tokio::sync::Mutex<()>>,
     google_lock: Arc<tokio::sync::Mutex<()>>,
+    google_cancel: tokio::sync::Notify,
+    wallet: wallet::Transfers,
     db: Arc<Db>,
     http: reqwest::Client,
     registry: Arc<tools::Registry>,
@@ -168,6 +175,8 @@ struct AppState {
     /// Selbstprüfung nach Antworten (Fakten und Fähigkeiten lernen).
     learner: Arc<learning::Learner>,
     active_chat: Arc<ActiveChat>,
+    mini: mini::Controller,
+    mini_layout: Mutex<Option<mini_dock::Layout>>,
     /// Automatik: Die letzte Antwort kam aus der Cloud (kurze Rückfragen bleiben dort).
     last_cloud: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
@@ -871,6 +880,8 @@ impl AppState {
             secrets,
             chatgpt_lock,
             google_lock: Arc::new(tokio::sync::Mutex::new(())),
+            google_cancel: tokio::sync::Notify::new(),
+            wallet: wallet::Transfers::default(),
             db,
             http,
             registry: Arc::new(tools::Registry::standard().with_connectors(connectors.clone())),
@@ -881,6 +892,8 @@ impl AppState {
             busy: Arc::new(AtomicBool::new(false)),
             learner: Arc::new(learning::Learner::default()),
             active_chat: Arc::new(ActiveChat::default()),
+            mini: mini::Controller::default(),
+            mini_layout: Mutex::new(None),
             last_cloud: Arc::new(AtomicBool::new(false)),
             transcribing: Arc::new(AtomicBool::new(false)),
             speaking: tokio::sync::Mutex::new(()),
@@ -1382,7 +1395,7 @@ fn get_bootstrap(state: State<'_, AppState>) -> serde_json::Value {
             "dodo": state.secrets.has("dodo_api_key"),
             "stripe": state.secrets.has("stripe_api_key"),
         },
-        "tools": state.registry.specs_for(&settings.tool_permissions).iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "tools": state.registry.specs_with_access(&settings.tool_permissions, &state.secrets).iter().map(|s| &s.name).collect::<Vec<_>>(),
         "connectors": state.connectors.status(),
         "connector_tokens": settings.connectors.iter()
             .filter(|c| state.secrets.has(&connectors::token_key(&c.id)))
@@ -1442,6 +1455,7 @@ fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<(
     }
     state.cloud.note_settings(&current, &settings);
     local_llm::set_memory_mode(&settings.memory_mode);
+    state.mini.cancel(None);
     *current = settings;
     if research_permissions_changed {
         state.db.research_changed.notify_one();
@@ -1613,26 +1627,75 @@ async fn chatgpt_models(state: State<'_, AppState>) -> Result<serde_json::Value,
 }
 
 #[tauri::command]
-async fn connect_google(state: State<'_, AppState>) -> Result<(), String> {
-    #[derive(serde::Deserialize)]
-    struct DesktopClient {
-        client_id: String,
-        client_secret: String,
+async fn wallet_options() -> Result<wallet::Options, String> {
+    tokio::task::spawn_blocking(wallet::options)
+        .await
+        .map_err(|_| "Wallet-Einrichtung konnte nicht geprüft werden.")?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_wallet_pass(
+    state: State<'_, AppState>,
+    draft: wallet::Draft,
+    issuer: String,
+    ip: std::net::Ipv4Addr,
+) -> Result<wallet::Share, String> {
+    state
+        .wallet
+        .create(draft, issuer, ip)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn wallet_transfer_status(state: State<'_, AppState>, id: String) -> wallet::Phase {
+    state.wallet.status(&id)
+}
+
+#[tauri::command]
+fn cancel_wallet_transfer(state: State<'_, AppState>, id: String) {
+    state.wallet.cancel(Some(&id));
+}
+
+const GOOGLE_CLIENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google-client.json"));
+
+#[tauri::command]
+fn google_status(state: State<'_, AppState>) -> google::Status {
+    google::status(&state.secrets, GOOGLE_CLIENT)
+}
+
+#[tauri::command]
+async fn connect_google(
+    state: State<'_, AppState>,
+    client_json: Option<String>,
+    requested: Vec<google::Access>,
+) -> Result<(), String> {
+    let _guard = state
+        .google_lock
+        .try_lock()
+        .map_err(|_| "Eine Google-Anfrage läuft bereits.")?;
+    tokio::select! {
+        _ = state.google_cancel.notified() => Err("Google-Anmeldung abgebrochen.".into()),
+        result = google::connect(&state.http, &state.secrets, GOOGLE_CLIENT, client_json.as_deref(), requested) =>
+            result.map_err(|e| e.to_string()),
     }
-    let client: DesktopClient = serde_json::from_slice(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/google-client.json"
-    )))
-    .map_err(|_| "Für diese James-Version wurde kein Google-Client eingerichtet.")?;
-    let _guard = state.google_lock.lock().await;
-    google::connect(
-        &state.http,
-        &state.secrets,
-        client.client_id,
-        client.client_secret,
-    )
-    .await
-    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn cancel_google_login(state: State<'_, AppState>) {
+    state.google_cancel.notify_waiters();
+}
+
+#[tauri::command]
+async fn check_google(state: State<'_, AppState>) -> Result<Vec<google::Check>, String> {
+    let _guard = state
+        .google_lock
+        .try_lock()
+        .map_err(|_| "Eine Google-Anfrage läuft bereits.")?;
+    google::check(&state.http, &state.secrets)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1678,7 +1741,7 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
         .timeout(std::time::Duration::from_secs(15))
         .json(&serde_json::json!({
             "session": {
-                "model": "gpt-live-1",
+                "model": "gpt-live-1.1",
                 "store": false,
                 "client": { "data_channel": { "allowed_client_events": ["session.close"] } },
                 "instructions": live_instructions(),
@@ -1692,7 +1755,7 @@ async fn start_live(state: State<'_, AppState>, sdp: String) -> Result<String, S
     match response.status().as_u16() {
         200..=299 => {}
         401 | 403 | 404 => {
-            return Err("Prüfe, ob dein API-Projekt Zugriff auf GPT-Live-1 hat.".into())
+            return Err("Prüfe, ob dein API-Projekt Zugriff auf GPT-Live-1.1 hat.".into())
         }
         429 => {
             return Err(
@@ -2219,7 +2282,9 @@ fn warm_local_model(state: State<'_, AppState>) {
         let mut permissions = settings.tool_permissions.clone();
         permissions.google_read &= google_connected;
         permissions.google_write &= google_connected;
-        let specs = state.registry.specs_for(&permissions);
+        let specs = state
+            .registry
+            .specs_with_access(&permissions, &state.secrets);
         let mut file = settings.model_for("local");
         if file.is_empty() {
             file = engine::STANDARD_FILE.to_string();
@@ -2328,6 +2393,10 @@ struct DbJobRecorder {
 }
 
 impl agent::ActionRecorder for DbJobRecorder {
+    fn on_progress(&self, state: &Checkpoint) -> anyhow::Result<()> {
+        self.db.save_checkpoint(self.job_id, state)
+    }
+
     fn on_model_step(&self, label: &str) {
         let _ = self
             .db
@@ -2458,14 +2527,16 @@ fn send_message(
     state: State<'_, AppState>,
     text: String,
     attachments: Option<Vec<attachments::SendAttachment>>,
+    endurance: Option<Limits>,
 ) -> Result<(), String> {
-    send_message_core(&state, text, attachments)
+    send_message_core(&state, text, attachments, endurance)
 }
 
 fn send_message_core(
     state: &AppState,
     text: String,
     attachments: Option<Vec<attachments::SendAttachment>>,
+    endurance: Option<Limits>,
 ) -> Result<(), String> {
     let attachments = attachments.unwrap_or_default();
     attachments::validate_send_attachments(&attachments).map_err(|e| e.to_string())?;
@@ -2489,6 +2560,8 @@ fn send_message_core(
         attachments,
         None,
         std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+        endurance.map(|limits| Checkpoint::new(limits, String::new())),
     )
 }
 
@@ -2503,7 +2576,12 @@ fn start_chat_turn(
     attachments: Vec<attachments::SendAttachment>,
     retry_of: Option<i64>,
     skip_actions: std::collections::HashSet<String>,
+    prior_denials: std::collections::HashSet<String>,
+    mut endurance: Option<Checkpoint>,
 ) -> Result<(), String> {
+    if let Some(state) = &endurance {
+        state.limits.validate().map_err(|e| e.to_string())?;
+    }
     let attachment_bytes: usize = attachments.iter().map(|a| a.text.len()).sum();
     // Nur eine Runde gleichzeitig.
     let Some(chat_turn) = state.active_chat.begin(state.busy.clone()) else {
@@ -2518,11 +2596,19 @@ fn start_chat_turn(
     let mut route = router::Route::Local;
     let mut route_note = None;
     if let Some(cloud) = router::auto_cloud(&base) {
-        let wanted = router::route_request(
-            &job_prompt,
-            attachment_bytes,
-            state.last_cloud.load(Ordering::SeqCst),
-        );
+        let wanted = if let Some(previous) = endurance.as_ref().filter(|_| retry_of.is_some()) {
+            if previous.provider == cloud {
+                router::Route::Cloud("Fortsetzung")
+            } else {
+                router::Route::Local
+            }
+        } else {
+            router::route_request(
+                &job_prompt,
+                attachment_bytes,
+                state.last_cloud.load(Ordering::SeqCst),
+            )
+        };
         route_note = Some("Auf diesem PC".to_string());
         if let router::Route::Cloud(reason) = wanted {
             match pick_provider(
@@ -2545,6 +2631,12 @@ fn start_chat_turn(
         }
     }
     let settings = router::settings_for(&base, route);
+    if let Some(progress) = &mut endurance {
+        if retry_of.is_some() && progress.provider != settings.provider {
+            return Err(format!("Dieser Zwischenstand gehört zum Anbieter „{}“. Wähle ihn zum Fortsetzen erneut aus.", progress.provider));
+        }
+        progress.provider = settings.provider.clone();
+    }
     state
         .last_cloud
         .store(route != router::Route::Local, Ordering::SeqCst);
@@ -2586,14 +2678,19 @@ fn start_chat_turn(
         let stored = serde_json::to_string(&attachments)
             .map_err(anyhow::Error::from)
             .and_then(|attachments_json| {
-                db.create_job(
-                    "chat",
+                db.create_job_with_checkpoint(
+                    if endurance.is_some() {
+                        "endurance"
+                    } else {
+                        "chat"
+                    },
                     &job_title,
                     &job_prompt,
                     &attachments_json,
                     "Anfrage gestartet",
                     retry_of,
                     unix_now(),
+                    endurance.as_ref(),
                 )
             });
         match stored {
@@ -2654,7 +2751,9 @@ fn start_chat_turn(
         };
         let mut system = agent_system_prompt(&settings);
         if !google_connected {
-            system.push_str(" Für Gmail, Kalender, Drive, Google-Aufgaben und Kontakte muss der Nutzer zuerst unter Einstellungen → Dienste sein Google-Konto verbinden. Biete bei Bedarf Anleitung an.");
+            system.push_str(" Für Google Workspace (Gmail, Kalender, Meet, Drive, Docs, Sheets, Slides, Forms, Aufgaben, Kontakte, Chat und Classroom) zuerst unter Einstellungen → Verbindungen Google verbinden. Bitte nie um eine Client-Datei oder Zugangsdaten im Chat.");
+        } else {
+            system.push_str(" Google Workspace ist eingerichtet. Biete nur verfügbare Werkzeuge an. Fehlende Google-Zugriffe können unter Einstellungen → Verbindungen erneuert werden. Für Schreibaktionen sind zusätzlich die Freigabe unter Erweitert → Datenschutz und ein Klick nötig.");
         }
         // Lokale KI: Der Prompt-Anfang bleibt von Frage zu Frage gleich, damit die Engine ihn
         // wiederverwendet und nur Neues lesen muss. Passendes findet dort recall_memory.
@@ -2694,7 +2793,13 @@ fn start_chat_turn(
         }
 
         // Kopie bearbeiten: Bei einem unerwarteten Abbruch bleibt der alte Verlauf erhalten.
-        let mut local = history.lock().unwrap().clone();
+        let resuming = retry_of.is_some() && endurance.is_some();
+        // Der gespeicherte Auftrag darf keinen fremden, inzwischen geöffneten Chat übernehmen.
+        let mut local = if resuming {
+            Vec::new()
+        } else {
+            history.lock().unwrap().clone()
+        };
         agent::compact_tool_results(&mut local, agent::OLD_TOOL_RESULT_BYTES);
         // Automatisch verdichten: Lokale Modelle haben wenig Gesprächsspeicher, die Cloud kostet je Token.
         let budget = match settings.provider.as_str() {
@@ -2724,6 +2829,8 @@ fn start_chat_turn(
         local.push(Msg::user(model_text));
 
         let hooks = agent::TurnHooks {
+            endurance: endurance.map(|state| Run::new(state, emit.clone())),
+            prior_denials,
             skip_actions,
             recorder: job_id.map(|id| {
                 Arc::new(DbJobRecorder {
@@ -2750,6 +2857,12 @@ fn start_chat_turn(
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Interner Fehler während der Antwort.")));
 
+        let long_task = hooks.endurance.is_some();
+        if result.is_err() {
+            if let Some(run) = &hooks.endurance {
+                let _ = run.save(hooks.recorder.as_deref());
+            }
+        }
         let attempted_tools = if result.is_err() {
             agent::recover_failed_turn(&mut local, initial_len)
         } else {
@@ -2762,17 +2875,29 @@ fn start_chat_turn(
             .map(|m| m.content.clone());
         if result.is_ok()
             && answer.is_some()
+            && !long_task
             && settings.self_learning
             && settings.tool_permissions.memory
         {
             learner.after_turn(raw_provider, &local, initial_len, &question);
         }
-        // Gesprächsgedächtnis: Kurzfassung des ganzen Gesprächs, bevor der Verlauf weitergeht.
-        let episode = (result.is_ok() && settings.save_history && settings.tool_permissions.memory)
-            .then(|| agent::episode_summary(&local))
-            .flatten();
-        *history.lock().unwrap() = local;
+        if resuming {
+            // Im sichtbaren Gespräch nur die Fortsetzung und die Antwort notieren.
+            // Zwischenschritte des alten Auftrags bleiben in dessen Auftragsprotokoll.
+            if let Some(text) = &answer {
+                let mut visible = history.lock().unwrap();
+                visible.push(Msg::user(question.clone()));
+                visible.push(Msg::assistant(text.clone()));
+            }
+        } else {
+            *history.lock().unwrap() = local;
+        }
         if let (true, true, Some(answer)) = (result.is_ok(), settings.save_history, answer) {
+            let episode = settings
+                .tool_permissions
+                .memory
+                .then(|| agent::episode_summary(&history.lock().unwrap()))
+                .flatten();
             let mut current = conversation.lock().unwrap();
             match ctx.db.save_exchange(*current, &question, &answer) {
                 Ok(id) => {
@@ -2798,16 +2923,39 @@ fn start_chat_turn(
                 message.push_str(" Bereits versuchte Aktionen sind in der Aktivität sichtbar. Bitte vor einem erneuten Versuch prüfen.");
             }
             if let Some(id) = job_id {
-                let step_label = if cancelled {
+                let step_label = if long_task && cancelled {
+                    "Pausiert"
+                } else if long_task {
+                    "Unterbrochen"
+                } else if cancelled {
                     "Abgebrochen"
                 } else {
                     "Fehlgeschlagen"
                 };
-                let _ = ctx
-                    .db
-                    .update_job_state(id, "failed", step_label, &message, unix_now());
+                let _ = ctx.db.update_job_state(
+                    id,
+                    "failed",
+                    step_label,
+                    if long_task && cancelled { "" } else { &message },
+                    unix_now(),
+                );
             }
-            if cancelled {
+            if cancelled || long_task {
+                if long_task {
+                    if cancelled {
+                        message = if job_id.is_some() {
+                            "Ausdauer pausiert."
+                        } else {
+                            "Ausdauer gestoppt."
+                        }
+                        .into();
+                    }
+                    if job_id.is_some() {
+                        message.push_str(" Den Zwischenstand findest du unter „Aufträge“ (/jobs).");
+                    } else {
+                        message.push_str(" Der Verlauf ist ausgeschaltet. Es wurde kein Zwischenstand gespeichert.");
+                    }
+                }
                 emit(UiEvent::AssistantDone {
                     turn,
                     text: message,
@@ -2938,7 +3086,11 @@ fn resolve_job_action(
 }
 
 #[tauri::command]
-async fn retry_job(state: State<'_, AppState>, job_id: i64) -> Result<Vec<jobs::JobView>, String> {
+async fn retry_job(
+    state: State<'_, AppState>,
+    job_id: i64,
+    endurance: Option<Limits>,
+) -> Result<Vec<jobs::JobView>, String> {
     match job_id {
         jobs::RESEARCH_JOB_ID => {
             let permissions = state.settings.lock().unwrap().tool_permissions.clone();
@@ -2976,7 +3128,17 @@ async fn retry_job(state: State<'_, AppState>, job_id: i64) -> Result<Vec<jobs::
             attachments::validate_send_attachments(&attachments).map_err(|e| e.to_string())?;
             let model_text =
                 attachments::format_prompt_with_attachments(&plan.retry_prompt, &attachments);
-            let display_text = format!("Wiederholung: {}", plan.original_job.title);
+            let resumed = match (plan.endurance, endurance) {
+                (Some(previous), Some(limits)) => Some(previous.resume(limits)),
+                (None, None) => None,
+                _ => return Err("Bitte prüfe das Ausdauer-Budget in der Auftragsübersicht.".into()),
+            };
+            let action = if resumed.is_some() {
+                "Fortsetzung"
+            } else {
+                "Wiederholung"
+            };
+            let display_text = format!("{action}: {}", plan.original_job.title);
             let history_question = attachments::history_question_text(&display_text, &attachments);
             start_chat_turn(
                 &state,
@@ -2988,6 +3150,8 @@ async fn retry_job(state: State<'_, AppState>, job_id: i64) -> Result<Vec<jobs::
                 attachments,
                 Some(id),
                 plan.skip_actions,
+                plan.prior_denials,
+                resumed,
             )?;
         }
         _ => return Err("Dieser Auftrag unterstützt keine Wiederholung.".into()),
@@ -3560,7 +3724,12 @@ fn window_minimize(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn window_hide(state: State<'_, AppState>) {
+fn window_hide(app: AppHandle, state: State<'_, AppState>) {
+    state.wallet.cancel(None);
+    state.mini.cancel(None);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = mini_dock::restore(&w, &state);
+    }
     state.host.window(WindowAction::Hide);
 }
 
@@ -3587,6 +3756,7 @@ fn agent_system_prompt(settings: &Settings) -> String {
          Nutze passende Werkzeuge, unabhängige gleichzeitig, aufwendige Teilaufgaben per delegate_tasks. Apps über mcp_, neue Verbindungen mit add_connector, eigene Einstellungen mit change_setting. Recherche im Hintergrund mit web_search/read_webpage, open_web_search/open_link nur auf Sichtwunsch. Flüge direkt search_flights (Standard Google Flights), genannte Website search_on_site, Nachrichten news_search, Preise compare_prices.\n\
          PC: Pfade aus find_files/list_folder, read_text_file/write_text_file, list_windows/window_action/arrange_windows, windows_setting, tidy_folder, set_volume/set_brightness, power_action, Bildschirm look_at_screen. Nur falls erlaubt und nötig run_powershell, erst lesen, nie ungefragt löschen.\n\
          Lernen schrittweise mit Beispiel und Kontrollfrage, vertieft explain_topic. flashcards_add (eine Sache je Karte, bei Anhängen nur Wesentliches), flashcards_review (Schwächen weak=true), flashcards_grade, quiz, study_timer. Tagesplan day_overview, shopping_list, school_planner, Wecker set_reminder alarm=true.\n\
+         Apple Wallet mit wallet_draft: nur persönliche Karten vorbereiten, der Nutzer prüft und signiert in James. Nie Schlüssel, Passwörter oder Zertifikate im Chat anfordern.\n\
          Jobs suchen/Status/Stopp mit earning_research (Sekunden, ohne Dauer 15 Minuten ansagen), selbstständig einreichen nur auf Wunsch per start_autopilot mit Dauer, autopilot_status für Stand/Stopp. Konkrete Aufträge mit plan_paid_work nach Zeitbudget, Können, Kosten, Aufwand und Bedingungen vergleichen. Treffer mit Quelle und nächstem Schritt, Entwurf auf Wunsch. Keine Jobs, Beträge oder Zeiten erfinden. Einnahmen nur nach Annahme, Lieferung, Zahlung und Nutzerbestätigung erfassen. Geldstand money_status, Auszahlung payout_options, Konto und Zahlungsstatus beim Anbieter.\n\
          Du sprichst mit {name}. Heute ist der {now}. Für die genaue Uhrzeit nutze das Werkzeug clock."
     )
@@ -3733,6 +3903,11 @@ pub fn run() {
             set_secret,
             check_api_key,
             ocr::screenshot_text,
+            mini_commands::mini_windows,
+            mini_commands::mini_preview,
+            mini_commands::mini_step,
+            mini_commands::mini_cancel,
+            mini_dock::mini_dock,
             start_live,
             transcribe_audio,
             stt_native_missing,
@@ -3755,7 +3930,14 @@ pub fn run() {
             disconnect_chatgpt,
             chatgpt_models,
             connect_google,
+            google_status,
+            check_google,
+            cancel_google_login,
             disconnect_google,
+            wallet_options,
+            create_wallet_pass,
+            wallet_transfer_status,
+            cancel_wallet_transfer,
             resolve_confirm,
             extract_attachment,
             preview_send_route,

@@ -1,6 +1,6 @@
 # James einfach starten
 
-Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage: Wo soll James denken? Wähle **Auf diesem PC** oder **ChatGPT-Konto**. Darunter stehen die Links **mit API-Schlüssel** und **nur ausprobieren**. Das Mikrofon ist schon eingeschaltet, und die Stimme Martin lädt nach dem Start von selbst. Klicke auf **James starten**. Alles andere änderst du später unter Einstellungen.
+Beim ersten Start erscheint „Willkommen bei James“ mit einer einzigen Frage: Wo soll James denken? Wähle **Auf diesem PC** oder **ChatGPT-Konto**. Darunter stehen die Links **mit API-Schlüssel** und **nur ausprobieren**. Das Mikrofon ist in der Einrichtung vorausgewählt. Die Standardstimme James lädt automatisch. Klicke auf **James starten**. Alles andere änderst du später unter Einstellungen.
 
 ## Kostenlos auf diesem PC
 
@@ -56,6 +56,13 @@ Wähle die Karte **Nur ausprobieren** und klicke auf **James starten**. Dafür b
 4. Starte das **Kartenquiz**. Damit kannst du dich testen, ohne den Lernplan zu ändern. Für geplante Wiederholungen klickst du auf die Anzahl der fälligen Karten.
 
 [Weitere Lernoptionen und Tastenkürzel](README.md#lernen)
+## Google Workspace verbinden
+
+Tippe `/google` oder sage „Google verbinden“. Wähle die Dienste und melde dich im Browser an. Unter **Einstellungen → Verbindungen** kannst du auch eine eigene Desktop-Client-JSON auswählen. [Anleitung zu Google Workspace](docs/GOOGLE-WORKSPACE.md)
+
+## Eine Karte aufs iPhone bringen
+
+Tippe `/wallet` oder öffne **⋯ → Apple Wallet**. Fülle die Karte aus oder wähle bei einem angezeigten Google-Kalendertermin **Als Wallet-Pass**. Mit einem gültigen Apple-Passzertifikat kann James die Karte signieren. Scanne im selben privaten WLAN den QR-Code und tippe in Apple Wallet auf **Hinzufügen**. [Voraussetzungen und Anleitung](docs/APPLE-WALLET.md)
 
 ## Live mit James sprechen
 
@@ -65,7 +72,7 @@ Für Desktop-Aktionen wie die Auftragssuche und für Tool-Freigaben nutze weiter
 
 ## James-Stimme einstellen
 
-Voreingestellt ist **Martin · lokal, natürlich**. James lädt die Stimme beim ersten Start selbst herunter; sie spricht offline auf deinem PC. Eine andere Stimme wählst du unter **Einstellungen → Stimme**. **Stimme jetzt laden** holt sie vorab, mit **Stimme testen** hörst du sie an. Stell das Sprechtempo mit dem Regler ein und klicke auf **Speichern**.
+Voreingestellt ist **James · eigene deutsche Stimme, lokal (Standard)**. Nach dem einmaligen Download von rund 400 MB spricht James offline auf deinem PC. Eine andere Stimme wählst du unter **Einstellungen → Stimme**. **Stimme jetzt laden** holt sie vorab, mit **Stimme testen** hörst du sie an. Stell das Sprechtempo mit dem Regler ein und klicke auf **Speichern**.
 
 ## Bezahlte Aufträge finden
 

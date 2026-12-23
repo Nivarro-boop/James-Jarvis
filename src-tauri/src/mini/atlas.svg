@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="552" viewBox="0 0 920 552">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="{{sky}}"/><stop offset="1" stop-color="{{horizon}}"/></linearGradient>
+    <linearGradient id="water" x2="0" y2="1"><stop stop-color="#75c5b9"/><stop offset="1" stop-color="#24787b"/></linearGradient>
+    <clipPath id="crop"><rect x="44" y="115" width="832" height="270" rx="18"/></clipPath>
+    <path id="pine" d="M0 0 -7 25 -4 24 -13 45 -8 42 -19 68 19 68 8 42 13 45 4 24 7 25Z"/>
+  </defs>
+  <rect width="920" height="552" fill="#faf8ef"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#153e43">
+    <path d="M43 78 63 42 82 78H69L62 65 55 78M72 48 78 39 100 78H88Z" fill="#207b68"/>
+    <text x="111" y="76" font-size="40" font-weight="700" letter-spacing="-2">Atlas</text>
+    <rect x="564" y="35" rx="26" width="296" height="54" fill="white" stroke="{{border}}" stroke-width="3"/>
+    <g fill="none" stroke="#516c69" stroke-width="3.5"><circle cx="595" cy="59" r="9"/><path d="m602 66 8 8"/></g>
+    <text x="624" y="70" font-size="23" fill="#516c69">{{query}}</text>
+    <g clip-path="url(#crop)">
+      <path d="M44 115H876V385H44Z" fill="url(#sky)"/>
+      <circle cx="645" cy="199" r="56" fill="#fff5c3"/>
+      <path d="M75 310 280 201 365 233 512 172 660 271 839 207 880 285V337H70" fill="#79ada2"/>
+      <path d="M35 256 178 203 231 222 315 146 473 279 540 241 583 261 732 188 898 300V342H35" fill="#398383"/>
+      <path d="m249 206 66-60 80 67-47-19-9 12-29-24-20 23 1-13Z" fill="#fff6de"/>
+      <path d="M35 207 190 259 257 241 385 297 495 308 729 260 885 194V331H35" fill="#196267"/>
+      <path d="M35 315H882V393H35Z" fill="url(#water)"/>
+      <path d="M472 325h170m-135 9h108m-197 19h175m-145 16h56M322 337h94" stroke="#d4e4bc" stroke-width="3"/>
+      <path d="M40 251 196 285 257 314 347 340 187 331 335 386H40M884 237 741 287 704 318 612 345 778 338 645 389H884" fill="#11474e"/>
+      <g fill="#0c353b"><path d="M35 299 209 363 387 391H35M888 309 627 390H887"/>
+        <use href="#pine" transform="translate(95 179) scale(2.5)"/><use href="#pine" transform="translate(146 219) scale(2)"/><use href="#pine" transform="translate(195 270) scale(1.3)"/>
+        <use href="#pine" transform="translate(797 233) scale(1.8)"/><use href="#pine" transform="translate(751 260) scale(1.3)"/><use href="#pine" transform="translate(851 165) scale(2.5)"/>
+      </g>
+      <path d="m447 185 9 5 10-7m8 17 7 4 7-5m44-48 8 4 7-6" fill="none" stroke="#264b51" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <text x="50" y="422" font-size="18" font-weight="600" letter-spacing="2" fill="#48776d">{{status}}</text>
+    <text x="48" y="469" font-size="44" font-weight="700" letter-spacing="-1">{{title}}</text>
+    <text x="50" y="509" font-size="24" fill="#486764">{{distance}}</text>
+    <rect x="672" y="437" width="178" height="62" rx="31" fill="{{fill}}" stroke="{{outline}}" stroke-width="4"/>
+    <text x="761" y="476" text-anchor="middle" fill="{{ink}}" font-size="24" font-weight="600">{{save}}</text>
+  </g>
+</svg>

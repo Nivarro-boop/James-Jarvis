@@ -1,6 +1,10 @@
 // Brücke zum Rust-Kern. Im echten Fenster über Tauri-IPC; im Browser (Vite-Dev
 // ohne Tauri) über einen Mock, damit Oberfläche und Panels auch so testbar sind.
 
+import type { WalletDraft, WalletOptions, WalletShare, WalletPhase } from "./walletLogic";
+import type { GoogleAccess, GoogleStatus, GoogleCheck } from "./workspaceAccess";
+import type { MiniTask, MiniView, MiniWindow } from "./miniLogic";
+import type { EnduranceLimits } from "./enduranceLogic";
 import type { Job, UiEvent } from "./types";
 import type { UsageSummary } from "./usageLogic";
 import type { Flashcard, FlashcardSession, Grade, StudyStats } from "./learnLogic";
@@ -77,13 +81,13 @@ interface Backend {
   screenshotText(image: string): Promise<string>;
   extractAttachment(name: string, data: string): Promise<ExtractedAttachment>;
   previewSendRoute(text: string, attachmentBytes: number): Promise<RoutePreview>;
-  send(text: string, attachments?: SendAttachment[]): Promise<void>;
+  send(text: string, attachments?: SendAttachment[], endurance?: EnduranceLimits): Promise<void>;
   cancel(): Promise<void>;
   listJobs(): Promise<Job[]>;
   cancelJob(jobId: number): Promise<void>;
   checkJobActions(jobId: number): Promise<Job[]>;
   resolveJobAction(jobId: number, stepId: number, decision: "skip" | "retry"): Promise<Job[]>;
-  retryJob(jobId: number): Promise<Job[]>;
+  retryJob(jobId: number, endurance?: EnduranceLimits): Promise<Job[]>;
   resolveConfirm(id: string, approved: boolean): Promise<void>;
   saveSettings(settings: any): Promise<void>;
   setSecret(key: string, value: string): Promise<boolean>;
@@ -137,6 +141,11 @@ interface Backend {
   checkConnector(connector: Connector, token?: string): Promise<string[]>;
   checkApiKey(provider: string, value: string): Promise<void>;
   clearHistory(): Promise<void>;
+  miniWindows(): Promise<MiniWindow[]>;
+  miniPreview(sessionId: string, windowId: string): Promise<MiniView>;
+  miniStep(sessionId: string, ticket: string, task: MiniTask): Promise<MiniView>;
+  miniCancel(sessionId: string): Promise<void>;
+  miniDock(pinned: boolean): Promise<void>;
   startLive(sdp: string): Promise<string>;
   transcribeAudio(audio: string, mime: string): Promise<string>;
   /** Native Spracherkennung im Rust-Kern: fehlende Dateien [Datei, Adresse im Zwischenspeicher]. */
@@ -183,8 +192,15 @@ interface Backend {
   connectChatgpt(): Promise<void>;
   disconnectChatgpt(): Promise<void>;
   chatgptModels(): Promise<{slug: string; display_name: string}[]>;
-  connectGoogle(): Promise<void>;
+  googleStatus(): Promise<GoogleStatus>;
+  connectGoogle(requested: GoogleAccess[], clientJson?: string): Promise<void>;
+  cancelGoogleLogin(): Promise<void>;
+  checkGoogle(): Promise<GoogleCheck[]>;
   disconnectGoogle(): Promise<void>;
+  walletOptions(): Promise<WalletOptions>;
+  createWalletPass(draft: WalletDraft, issuer: string, ip: string): Promise<WalletShare>;
+  walletTransferStatus(id: string): Promise<WalletPhase>;
+  cancelWalletTransfer(id: string): Promise<void>;
   openUrl(url: string): Promise<void>;
   minimize(): void;
   toggleMaximize(): void;
@@ -217,13 +233,13 @@ async function realBackend(): Promise<Backend> {
     screenshotText: image => invoke("screenshot_text", { image }),
     extractAttachment: (name, data) => invoke("extract_attachment", { name, data }),
     previewSendRoute: (text, attachmentBytes) => invoke("preview_send_route", { text, attachmentBytes }),
-    send: (text, attachments) => invoke("send_message", { text, attachments: attachments?.length ? attachments : null }),
+    send: (text, attachments, endurance) => invoke("send_message", { text, endurance: endurance ?? null, attachments: attachments?.length ? attachments : null }),
     cancel: () => invoke("cancel_turn"),
     listJobs: () => invoke("list_jobs"),
     cancelJob: jobId => invoke("cancel_job", { jobId }),
     checkJobActions: jobId => invoke("check_job_actions", { jobId }),
     resolveJobAction: (jobId, stepId, decision) => invoke("resolve_job_action", { jobId, stepId, decision }),
-    retryJob: jobId => invoke("retry_job", { jobId }),
+    retryJob: (jobId, endurance) => invoke("retry_job", { jobId, endurance: endurance ?? null }),
     resolveConfirm: (id, approved) => invoke("resolve_confirm", { id, approved }),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     setSecret: (key, value) => invoke("set_secret", { key, value }),
@@ -261,6 +277,11 @@ async function realBackend(): Promise<Backend> {
     checkConnector: (connector, token) => invoke("check_connector", { connector, token: token || null }),
     checkApiKey: (provider, value) => invoke("check_api_key", { provider, value }),
     clearHistory: () => invoke("clear_history"),
+    miniWindows: () => invoke("mini_windows"),
+    miniPreview: (sessionId, windowId) => invoke("mini_preview", { sessionId, windowId }),
+    miniStep: (sessionId, ticket, task) => invoke("mini_step", { sessionId, ticket, task }),
+    miniCancel: sessionId => invoke("mini_cancel", { sessionId }),
+    miniDock: pinned => invoke("mini_dock", { pinned }),
     startLive: sdp => invoke("start_live", { sdp }),
     transcribeAudio: (audio, mime) => invoke("transcribe_audio", { audio, mime }),
     sttNativeMissing: () => invoke("stt_native_missing"),
@@ -299,8 +320,15 @@ async function realBackend(): Promise<Backend> {
     connectChatgpt: () => invoke("connect_chatgpt"),
     disconnectChatgpt: () => invoke("disconnect_chatgpt"),
     chatgptModels: () => invoke("chatgpt_models"),
-    connectGoogle: () => invoke("connect_google"),
+    googleStatus: () => invoke("google_status"),
+    connectGoogle: (requested, clientJson) => invoke("connect_google", { requested, clientJson: clientJson ?? null }),
+    cancelGoogleLogin: () => invoke("cancel_google_login"),
+    checkGoogle: () => invoke("check_google"),
     disconnectGoogle: () => invoke("disconnect_google"),
+    walletOptions: () => invoke("wallet_options"),
+    createWalletPass: (draft, issuer, ip) => invoke("create_wallet_pass", { draft, issuer, ip }),
+    walletTransferStatus: id => invoke("wallet_transfer_status", { id }),
+    cancelWalletTransfer: id => invoke("cancel_wallet_transfer", { id }),
     openUrl: (url) => invoke("open_url", { url }),
     minimize: () => void invoke("window_minimize"),
     toggleMaximize: () => {

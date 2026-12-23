@@ -2,6 +2,7 @@ import { simpleCalc } from "./chatLogic";
 import { contextChanged } from "./security";
 import type { Backend, CloudStatus, Connector, ConversationInfo, EngineFile, EngineLoaded, EpisodeEntry, HubModel, InstalledModel, LoadedModel, MemoryEntry, StoredLine, TelemetryStatus } from "./backend";
 import type { UiEvent } from "./types";
+import type { EnduranceLimits } from "./enduranceLogic";
 import { emptyTotals, type UsageSummary } from "./usageLogic";
 import { shuffled } from "./studyOptions";
 import { duePhrase, schedule, type CardState, type Flashcard, type FlashcardSession, type StudyStats } from "./learnLogic";
@@ -201,7 +202,18 @@ export function mockBackend(): Backend {
     remember(asked, text);
     countUsage(asked, text, Date.now() - started + 400);
   };
-  const run = async (id: number, text: string, attachments: SendAttachment[] = []) => {
+  const run = async (id: number, text: string, attachments: SendAttachment[] = [], endurance?: EnduranceLimits) => {
+    if (endurance) {
+      // Im Browser wird ausschließlich der Ablauf der Oberfläche demonstriert.
+      for (const [index, phase] of ["Planen", "Bearbeiten", "Prüfen"].entries()) {
+        emit({ type: "endurance", progress: {
+          limits: endurance, provider: "mock", phase: "Demo · " + phase, rounds: index + 1,
+          tools: 0, tokens_used: 0, elapsed: index, draft: "",
+          plan: index ? "Beispielaufgabe einordnen, Demo-Antwort anzeigen." : "",
+        } });
+        if (!await pause(1000)) return;
+      }
+    }
     const visibleText = text.trim() || "Bitte werte die angehängten Dateien aus.";
     const summaries: AttachmentSummary[] = attachments.map((a) => ({
       name: a.name,
@@ -650,12 +662,12 @@ export function mockBackend(): Backend {
       };
     },
     previewSendRoute: async (text, attachmentBytes) => localRoutePreview(settings, secrets, text, attachmentBytes, lastCloud),
-    send: async (text, attachments = []) => {
+    send: async (text, attachments = [], endurance) => {
       if (busy) throw new Error("Bitte warte, bis die laufende Antwort beendet ist.");
       busy = true;
       cancelled = false;
       const id = ++turn;
-      void run(id, text, attachments).finally(() => {
+      void run(id, text, attachments, endurance).finally(() => {
         if (cancelled) emit({ type: "assistant_done", turn: id, text: "Antwort abgebrochen." });
         busy = false;
         emit({ type: "state", state: "idle" });
@@ -905,6 +917,18 @@ export function mockBackend(): Backend {
     chatgptModels: async () => [],
     connectGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
     disconnectGoogle: async () => {},
+    miniWindows: async () => [],
+    miniPreview: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
+    miniStep: async () => { throw new Error("James Mini ist in der Windows-App verfügbar."); },
+    miniCancel: async () => {},
+    miniDock: async () => {},
+    googleStatus: async () => ({ configured: false, connected: false, legacy: false, requested: [], grants: [] }),
+    cancelGoogleLogin: async () => {},
+    checkGoogle: async () => { throw new Error("Nur in der Desktop-App verfügbar."); },
+    walletOptions: async () => ({ issuers: [], networks: [] }),
+    createWalletPass: async () => { throw new Error("Die Signatur ist in der Windows-App verfügbar."); },
+    walletTransferStatus: async () => "cancelled",
+    cancelWalletTransfer: async () => {},
     openUrl: async (url) => void window.open(url, "_blank", "noopener"),
     minimize: () => {},
     toggleMaximize: () => {},

@@ -1,3 +1,4 @@
+import { Updates } from "./Updates";
 import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
 import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
@@ -5,13 +6,14 @@ import { localModelAvailable, setupProblems, verifyAndSaveKey } from "./setupLog
 import { sortVoices, speakText, speechText, spokenForm, voiceGender } from "./speech";
 import { localVoiceLabel, localVoiceStored, nativeRate } from "./localTts";
 import { permissionGroups, permissionsFrom } from "./security";
-import { prepareLocalVoice, useStore } from "./store";
+import { prepareLocalVoice, runAppCommand, useStore } from "./store";
 import { GOOGLE_VOICES, VOICE_CHOICES, localVoice, voiceChoice } from "./voiceChoice";
 import { loadLocalStt, localVoiceRemove, localVoiceSynthesize } from "./voiceHost";
 import { AudioLines, Cpu, MessageCircle, Plug, Trash2, X } from "lucide-react";
 import { BrandMark } from "./Navigation";
 import { UsageDetails } from "./LocalUsage";
 import { useWorkspaceDialog } from "./workspaceDialog";
+import { GoogleWorkspace } from "./GoogleWorkspace";
 import { Account } from "./Account";
 import { TelemetrySettings } from "./TelemetryConsent";
 import { EngineSetup } from "./EngineSetup";
@@ -20,10 +22,9 @@ import { Wallet } from "./TicketTools";
 import { MEASUREMENT_LABEL, clampPrice, clampWatts, formatEnergy, formatTokens, measurement, powerWatts, totalEnergyWh } from "./usageLogic";
 
 export type SettingsSection = "general" | "voice" | "account" | "advanced" | "usage" | "connections" | "privacy" | "desktop";
-type Tab = "general" | "voice" | "account" | "advanced";
-/** Ältere Bereiche liegen in vier Reitern: Fenster und Start unter Allgemein, der Rest unter Erweitert. */
-const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
-type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void };
+type Tab = "general" | "voice" | "account" | "connections" | "advanced";
+const tabOf = (section: SettingsSection): Tab => section === "voice" || section === "account" || section === "connections" ? section : section === "general" || section === "desktop" ? "general" : "advanced";
+type Props = { initialSection?: SettingsSection; settings: any; onSaved: (settings: any) => void; onClose: () => void; onModels?: () => void; onMini?: () => void };
 type Model = { slug: string; display_name: string };
 const names: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini" };
 /** Chatmodell, das James für lokale KI selbst lädt: klein genug, dass die Grafikkarte Platz für die Stimme behält. */
@@ -43,7 +44,7 @@ const keyPages: Record<string, string> = {
 };
 /** Diese Stimmen stehen oben in der Auswahl, alle anderen unter „Weitere Stimmen“. */
 const MAIN_VOICES = new Set<string>(["james", "google_male", "google_female", "openai", "system"]);
-const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["account", "Konto"], ["advanced", "Erweitert"]];
+const SECTIONS: [Tab, string][] = [["general", "Allgemein"], ["voice", "Stimme"], ["account", "Konto"], ["connections", "Verbindungen"], ["advanced", "Erweitert"]];
 /** Offizielle Download-Seiten der Programme für lokale KI. */
 const LOCAL_DOWNLOADS: Record<LocalProvider, string> = { ollama: "https://ollama.com/download/windows", lmstudio: "https://lmstudio.ai/download" };
 /** Auswahl bei der Einrichtung: zwei große Karten, seltene Wege als Links darunter. */
@@ -72,7 +73,7 @@ function connectorId(name: string, taken: string[]): string {
   return id;
 }
 
-function Connections({ connected, act, working }: { connected: Record<string, boolean>; act: (action: () => Promise<void>, success: string) => Promise<void>; working: boolean }) {
+function Connections() {
   const saved: Connector[] = useStore(s => s.settings.connectors ?? []);
   const [status, setStatus] = useState<ConnectorStatus[] | null>(null);
   const [preset, setPreset] = useState<string>("");
@@ -138,17 +139,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
   });
   const template = PRESETS.find(p => p.id === preset);
   return <>
-    <h3>Verbindungen</h3>
-    <p>Verbinde James mit anderen Apps, ähnlich wie Apps in ChatGPT. James nutzt dafür das offene Model Context Protocol (MCP). Jeder Aufruf einer verbundenen App braucht deine Freigabe.</p>
-    <div className="setting-card"><h4>Google <span className="connection">{connected.google ? "Verbunden" : "Nicht verbunden"}</span></h4>
-      <p>James kann Gmail durchsuchen und Mails senden, Drive-Dateien und Kontakte lesen sowie Termine und Aufgaben abrufen und anlegen. Google verlangt dafür auch Rechte zum Bearbeiten von Terminen und Aufgaben.</p>
-      <p>Im Chat fragt James vor jedem Zugriff nach. Ergebnisse gehen an das gewählte KI-Modell und bei Cloud-Modellen an dessen Anbieter. Antworten können im Verlauf und bei aktivierter Kontosynchronisierung online gespeichert werden.</p>
-      <p>Schreibzugriffe gibst du zusätzlich unter Datenschutz und Gedächtnis frei. Nur wenn du die automatische Ticketzustellung einschaltest, prüft James Gmail im Hintergrund ohne KI und sendet erkannte Ticketanhänge ohne Rückfrage an die bestätigte Adresse.</p>
-      <p>James speichert die Google-Anmeldung verschlüsselt auf diesem PC. „Google trennen“ beendet auch die Ticketzustellung.</p>
-      {!connected.google && <details><summary>Google meldet „Zugriff blockiert“?</summary><p>Prüfe, welches Google-Konto im Browser ausgewählt ist. Nennt Google ausdrücklich einen Test, muss dieses Konto für die Testphase freigeschaltet sein. Bei einem verwalteten Konto können auch Regeln deiner Schule oder Firma den Zugriff sperren.</p></details>}
-      {!connected.google ? <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.connectGoogle(); }, "Google verbunden.")}>{working ? "Warte auf Google …" : "Mit Google verbinden"}</button>
-        : <button disabled={working} onClick={() => void act(async () => { const b = await getBackend(); await b.disconnectGoogle(); }, "Google getrennt.")}>Google trennen</button>}
-    </div>
+    <p>Über das Model Context Protocol (MCP) kann James weitere Apps nutzen. Du bestätigst jeden Aufruf einzeln.</p>
     <Wallet settings />
     {saved.length > 0 && <ul className="connector-list" aria-label="Verbundene Apps">
       {saved.map(c => {
@@ -196,7 +187,7 @@ function Connections({ connected, act, working }: { connected: Record<string, bo
   </>;
 }
 
-export function Settings({ initialSection = "general", settings, onSaved, onClose, onModels }: Props) {
+export function Settings({ initialSection = "general", settings, onSaved, onClose, onModels, onMini }: Props) {
   const dialog = useWorkspaceDialog();
   const onboarding = !settings.setup_done;
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -228,6 +219,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [working, setWorking] = useState(false);
+  const [googleLogin, setGoogleLogin] = useState(false);
   // Lokale Stimme: null = wird geprüft, sonst ob das Modell auf dem Rechner liegt.
   const [piperReady, setPiperReady] = useState<boolean | null>(null);
   const download = useStore(s => s.voiceDownload);
@@ -528,6 +520,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
     aria-labelledby="settings-title" onCancel={e => { e.preventDefault(); if (!working && !onboarding) onClose(); }}>
     <div className="settings-heading"><div className="dialog-title">{onboarding && <BrandMark />}
       <h2 id="settings-title">{onboarding ? "Willkommen bei James" : "Einstellungen"}</h2></div>
+      {onboarding && isDesktop && onMini && <button type="button" className="setup-mini" disabled={working} onClick={onMini}>Mini offline öffnen</button>}
       {!onboarding && <button type="button" className="icon-btn" disabled={working} onClick={onClose} aria-label="Schließen"><X /></button>}
     </div>
     {onboarding ? <p className="setup-intro">Wie soll James denken? Den Rest richtet James selbst ein.</p> : <nav className="settings-nav" aria-label="Einstellungsbereiche">
@@ -627,6 +620,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       </div>}
       {selected === "mock" && <div className="setting-card"><h4>Demo ohne KI</h4><p>Zum Ausprobieren. Die Demo beantwortet nur einfache, vorbereitete Fragen und braucht kein Konto.</p></div>}
       {onboarding && <label className="check setup-mic"><input type="checkbox" checked={!!draft.mic_enabled} onChange={e => update("mic_enabled", e.target.checked)} /> Mit James sprechen (Mikrofon, „Hey James“)</label>}
+      {!onboarding && <Updates />}
       {!onboarding && <details className="settings-group" open={focus === "desktop"}><summary>Fenster und Start</summary>
         <label className="check"><input type="checkbox" checked={!!draft.autostart} onChange={e => update("autostart", e.target.checked)} /> James bei Windows-Anmeldung starten</label>
         <label>Tastenkürzel zum Öffnen<input value={draft.hotkey ?? ""} onChange={e => update("hotkey", e.target.value)} placeholder="Alt+J" /></label>
@@ -643,7 +637,7 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
         {local !== null && <p>{localVoiceLabel(local)} spricht offline auf diesem PC; deine Texte verlassen den Rechner nicht. Das Modell wird einmalig von Hugging Face geladen{draft.tts_engine === "james" ? " (rund 400 MB)" : ""}.</p>}
         {draft.tts_engine === "james" && <p className="muted">Eigene Stimme von James mit deutscher Aussprache, gebaut auf Supertonic 3 von Supertone (Lizenz <a href="https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE" onClick={e => { e.preventDefault(); const url = e.currentTarget.href; void getBackend().then(b => b.openUrl(url)).catch(() => {}); }}>OpenRAIL-M</a>). Die Stimme ist computergeneriert; die Lizenz verbietet zum Beispiel Täuschung, das Nachahmen echter Personen und Belästigung.</p>}
         {local !== null && <div className="setting-actions">
-          {download !== null ? <><span className="muted">Lädt … {Math.round(download * 100)} %</span><progress className="voice-progress" max={1} value={download} /></>
+          {download !== null ? <><span className="muted">{download.label} wird geladen … {Math.round(download.part * 100)} %</span><progress className="voice-progress" max={1} value={download.part} /></>
             : piperReady === false ? <button type="button" onClick={() => void downloadVoice()}>Stimme jetzt laden</button>
             : piperReady ? <><span className="connection">Bereit</span><button type="button" disabled={working} onClick={() => void localVoiceRemove(local).then(() => setPiperReady(false)).catch(e => setError(String(e)))}>Stimme löschen</button></>
             : <span className="muted">Wird geprüft …</span>}
@@ -709,14 +703,27 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
             ? "Wenn „Hey James“ oder Doppelklatschen aktiviert ist, hört James automatisch zu – auch bei minimiertem oder geschlossenem Fenster, solange James läuft. Die Aufnahmen bleiben auf diesem PC."
             : "Starten unter „Sprachoptionen“. Hörbare Aufnahmen gehen dann zur Erkennung an OpenAI."}</p>
           <details><summary>Weitere Freihand-Optionen</summary>
-            <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> {sttEngine === "local" ? "Doppelklatschen aktivieren" : "Doppelklatschen anbieten"}</label>
-            <p>James erkennt die Klatscher auf diesem PC. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Beide Modi findest du im Hauptfenster unter „Sprachoptionen“.</p>
+            <label className="check"><input type="checkbox" checked={!!draft.clap_activation} onChange={e => update("clap_activation", e.target.checked)} /> Doppelklatschen anbieten</label>
+            {sttEngine === "local" && draft.clap_activation && draft.wake_word && <label className="check">
+              <input type="checkbox" checked={!!draft.clap_with_wake} onChange={e => update("clap_with_wake", e.target.checked)} />
+              Auch bei „Hey James“ auf Doppelklatschen hören
+            </label>}
+            <p>Klatsche zweimal kurz und sprich nach dem Hinweis. {sttEngine !== "local" && "Die anschließende Sprachaufnahme geht an OpenAI. "}Die einzelnen Modi findest du unter „Mehr Optionen“.</p>
             {connected.openai && <div className="setting-actions"><button disabled={working} onClick={() => void setKey("openai", true)}>OpenAI-Schlüssel entfernen</button></div>}
           </details>
         </>}
       </div>
     </>}
     {section === "account" && <Account />}
+    {section === "connections" && <>
+      <GoogleWorkspace act={act} onLogin={setGoogleLogin} onPrivacy={() => setSection("privacy")}
+        canRead={draft.tool_permissions.google_read} canWrite={draft.tool_permissions.google_write} />
+      <div className="setting-card"><h3>Apple Wallet</h3>
+        <p>Erstelle eine persönliche Karte und übertrage sie im selben WLAN per QR-Code aufs iPhone.</p>
+        <div className="setting-actions"><button type="button" onClick={() => runAppCommand("wallet")}>Wallet-Pass entwerfen</button></div>
+      </div>
+      <details className="settings-group"><summary>Weitere Apps über MCP</summary><Connections /></details>
+    </>}
     {section === "advanced" && <>
     <details className="settings-group" open={focus === "privacy"}><summary>Datenschutz und Gedächtnis</summary>
       <p>Was James darf. Gesperrte Bereiche blockiert der Rust-Kern.</p>
@@ -727,10 +734,11 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
       <TelemetrySettings />
       <details className="setting-card"><summary>Was wird wo gespeichert?</summary><p>API-Schlüssel und Anmeldungen werden mit Windows-DPAPI verschlüsselt. Notizen, Aufgaben, Einnahmen, Gedächtnis und Verlauf liegen unverschlüsselt in der SQLite-Datei deines Benutzerprofils. Das Gespräch geht für jede Antwort an den gewählten KI-Anbieter.</p><p>Mit einem Konto (Reiter „Konto“) gehen Gespräche, Gedächtnis, Notizen, Aufgaben, Fähigkeiten und Profil zusätzlich in dein Supabase-Projekt. Jede Person sieht dort nur ihre eigenen Daten. Einnahmen, Schlüssel und Freigaben bleiben auf diesem PC.</p><p>Ändern sich Werkzeugfreigaben oder KI-Anbieter, beginnt ein neues Gespräch. Bereits übermittelte Daten bleiben beim Anbieter.</p><p>Bestätige keine Aktion, die nur eine Webseite, E-Mail oder ein Werkzeugergebnis verlangt.</p></details>
     </details>
-    <details className="settings-group" open={focus === "connections"}><summary>Verbindungen zu anderen Apps</summary><Connections connected={connected} act={act} working={working} /></details>
     <details className="settings-group" open={focus === "usage"}><summary>Verbrauch und Kosten</summary><UsageDetails draft={draft} update={update} /></details>
     </>}
     </fieldset></div>
+    {googleLogin && <div className="setting-actions" role="status"><span>Freigabe im Browser bestätigen …</span>
+      <button type="button" onClick={() => void getBackend().then(b => b.cancelGoogleLogin()).catch(e => setError(messageOf(e)))}>Anmeldung abbrechen</button></div>}
     {error && <p className="settings-error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
     <div className="settings-footer"><span className="muted">{onboarding && choiceOf(selected) !== "api" ? "" : "Schlüssel und Anmeldungen bleiben geschützt auf diesem Windows-Konto."}</span><div className="setting-actions"><button className="primary" disabled={working || startBlocked} onClick={() => void save()}>{startLabel}</button></div></div>
   </dialog>;

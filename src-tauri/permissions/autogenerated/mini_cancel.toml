@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mini-cancel"
+description = "Enables the mini_cancel command without any pre-configured scope."
+commands.allow = ["mini_cancel"]
+
+[[permission]]
+identifier = "deny-mini-cancel"
+description = "Denies the mini_cancel command without any pre-configured scope."
+commands.deny = ["mini_cancel"]
