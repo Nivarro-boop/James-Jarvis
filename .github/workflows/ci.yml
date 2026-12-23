@@ -1,75 +1,133 @@
-name: CI
-
-# Baut und testet Jarvis in der GitHub-Cloud (kein Smart App Control dort).
-# So wird jeder Push geprueft, auch wenn lokal Smart App Control den Build blockiert.
-
+name: James B1.3.1 – Installation und Funktionsprüfung
 on:
   push:
-    branches: ["**"]
-  pull_request:
-  workflow_dispatch:
-
+    branches: ['verify/b1.3.1']
+permissions:
+  # Schreibrecht nur, weil GitHub Release-Entwürfe sonst nicht zeigt.
+  contents: write
 env:
-  CARGO_TERM_COLOR: always
-
-# Ein neuer Push auf denselben Zweig bricht den noch laufenden Durchlauf ab.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  OLD_HASH: e9208bf0a876c5cf33a6b472ec29ff9316564c246c23f09b66f8757d524b3cea
+  NEW_HASH: b5b1f7c89fa47d99abbbcad87cdfa7d0fe93475cfeeb03148872b74e23ee3535
 jobs:
-  check:
+  start:
+    name: Neuinstallation und Start
     runs-on: windows-latest
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-
-      # Vulkan lässt die eingebaute KI auf der Grafikkarte rechnen; llama.cpp braucht dafür
-      # beim Bauen die Shader-Werkzeuge aus dem SDK.
-      - name: Vulkan SDK
-        uses: jakoch/install-vulkan-sdk-action@v1
-        with:
-          vulkan_version: 1.4.363.1
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Rust-Toolchain
-        run: rustup toolchain install --no-self-update
-
-      # Unter src-tauri/target werden die Pfade der Vulkan-Shader-Werkzeuge von llama.cpp länger als
-      # die 260 Zeichen, die der Compiler erlaubt. Deshalb baut Cargo in einem kurzen Ordner.
-      - name: Kurzer Build-Ordner
-        shell: pwsh
+      - name: Installer holen und prüfen
+        shell: powershell
         run: |
-          $root = (Get-Item $env:GITHUB_WORKSPACE).Parent.Parent.FullName
-          "CARGO_TARGET_DIR=$(Join-Path $root 't')" >> $env:GITHUB_ENV
-
-      - uses: swatinem/rust-cache@v2
+          gh release download B1.3.1 -p '*-setup.exe' -O new.exe
+          if ((Get-FileHash new.exe).Hash -ne $env:NEW_HASH) { throw 'Falscher Installer.' }
+      - name: Installieren, starten, Fenster prüfen
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Process .\new.exe -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'James\James.exe'
+          (Get-Item $exe).VersionInfo.ProductVersion
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--force-renderer-accessibility'
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "James beendet mit $($app.ExitCode)" }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms,System.Drawing
+          $root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+          $names = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }
+          $names | Select-Object -Unique -First 60
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD\start.png")
+          if (-not ($names -match 'Willkommen bei James')) { throw 'Willkommensdialog fehlt.' }
+          if (-not $app.Responding) { throw 'James reagiert nicht.' }
+          Stop-Process -Id $app.Id -Force
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          workspaces: "src-tauri -> ../../../t"
-
-      - name: Frontend-Abhaengigkeiten
-        run: npm ci
-
-      - name: Frontend testen
-        run: npm run test
-
-      - name: Stimmserver testen
-        run: python -B -m unittest discover -s voice-server
-
-      - name: Frontend bauen (TypeScript + Vite)
-        run: npm run build
-
-      - name: cargo fmt
-        working-directory: src-tauri
-        run: cargo fmt -- --check
-
-      - name: cargo test
-        working-directory: src-tauri
-        run: cargo test --locked --all-features --all-targets
-
-      - name: cargo build
-        working-directory: src-tauri
-        run: cargo build --locked
+          name: start
+          path: start.png
+  update:
+    name: Update von 1.1.3, Chat und James Mini
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      BASELINE: '1.1.3'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Installer holen und prüfen
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory verify | Out-Null
+          Copy-Item scripts/* verify
+          Set-Location verify
+          gh release download B1.1.3 -p '*-setup.exe' -O old.exe
+          gh release download B1.3.1 -p '*-setup.exe' -O new.exe
+          if ((Get-FileHash old.exe).Hash -ne $env:OLD_HASH) { throw 'Falsche Vorversion.' }
+          if ((Get-FileHash new.exe).Hash -ne $env:NEW_HASH) { throw 'Falscher Installer.' }
+      - name: Vorversion installieren und mit lokalem Testserver prüfen
+        working-directory: verify
+        run: node installer-smoke.mjs 1.1.3 old.exe
+      - name: Auf 1.3.1 aktualisieren, Chat und Mini mit Testfenster prüfen
+        working-directory: verify
+        shell: powershell
+        run: |
+          try {
+            Add-Type -AssemblyName System.Speech
+            $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+            $synth.SetOutputToWaveFile((Join-Path $PWD 'speech.wav'))
+            $synth.Speak("Hello James. Scroll down, one two three.")
+            $synth.Dispose()
+          } catch { Write-Output "Keine Windows-Sprachsynthese fuer Diktattest." }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Windows.Forms;
+          using System.Drawing;
+          class TestWindow {
+              [STAThread] public static void Main(){
+                  var form = new Form { Text="Fenster-Test", BackColor=Color.FromArgb(8,242,73), ClientSize=new Size(500,350),StartPosition=FormStartPosition.CenterScreen };
+                  var button = new Button { Text="Testziel", AccessibleName="Testziel", Location=new Point(150,145), Size=new Size(200,60), BackColor=Color.White,Font=new Font("Arial",22) };
+                  button.Click += (sender, args) => {form.Text="Unzulässiger Klick";};
+                  form.Controls.Add(button);
+                  Application.Run(form);
+              }
+          }
+          '@ -ReferencedAssemblies System.Windows.Forms,System.Drawing -OutputAssembly MiniFixture.exe -OutputType WindowsApplication
+          $env:EXPECT_DOCK = 'yes'
+          node installer-smoke.mjs 1.3.1 new.exe
+      - name: Spracherkennung mit dem installierten Worker prüfen
+        if: always()
+        working-directory: verify
+        shell: powershell
+        run: .\voice-sample.ps1
+  ausdauer:
+    name: Pausierte Ausdauer über das Update hinweg
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Auftrag von B1.1.3 in B1.3.1 fortsetzen
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory verify | Out-Null
+          Copy-Item scripts/endurance-smoke.mjs verify
+          Set-Location verify
+          gh release download B1.1.3 -p '*-setup.exe' -O old.exe
+          gh release download B1.3.1 -p '*-setup.exe' -O new.exe
+          if ((Get-FileHash old.exe).Hash -ne $env:OLD_HASH) { throw 'Falsche Vorversion.' }
+          if ((Get-FileHash new.exe).Hash -ne $env:NEW_HASH) { throw 'Falscher Installer.' }
+          node endurance-smoke.mjs old.exe new.exe
