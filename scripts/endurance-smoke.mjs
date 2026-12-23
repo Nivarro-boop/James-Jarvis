@@ -172,6 +172,12 @@ try{
    const workBefore=read("select id,step_key from job_steps where tool_name='calc' and status='done' and step_key not like 'context-%' order by id");
    assert.equal(workBefore.length,6);
    install("1.3.1",updatedSetup);
+   {
+     // Ab 1.3.0 schaltet ein Update den Selbstständig-Modus einmalig ein. Hier werden Rückfragen geprüft,
+     // also gilt die bewusste Wahl „Fragt nach“.
+     const chosen=JSON.parse(readFileSync(file,"utf8"));
+     writeFileSync(file,JSON.stringify({...chosen,proactive:true,tool_permissions:{...chosen.tool_permissions,auto:false}}));
+   }
    assert.deepEqual(JSON.parse(read("select checkpoint from job_endurance")[0].checkpoint),saved);
    await start();
    assert.equal(requests,before,"Ein pausierter Auftrag darf nicht von selbst weiterlaufen.");
