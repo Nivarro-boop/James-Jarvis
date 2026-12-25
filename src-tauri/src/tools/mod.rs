@@ -3,6 +3,7 @@
 
 pub mod autopilot;
 pub mod basic;
+pub mod browser;
 pub mod daily;
 pub mod delegate;
 pub mod earnings;
@@ -165,6 +166,12 @@ impl Registry {
             Arc::new(extended::ListIncome),
             Arc::new(web::WebSearch),
             Arc::new(web::ReadWebpage),
+            Arc::new(browser::BrowserOpen),
+            Arc::new(browser::BrowserRead),
+            Arc::new(browser::BrowserClick),
+            Arc::new(browser::BrowserType),
+            Arc::new(browser::BrowserScroll),
+            Arc::new(browser::BrowserClose),
             Arc::new(google_more::DriveSearch),
             Arc::new(google_more::DriveRead),
             Arc::new(google_more::TasksList),
@@ -478,6 +485,10 @@ mod tests {
         assert!(found.contains("flashcards_review"), "{found}");
         let found = find_tools(&specs, &json!({"query": "Flugticket"}));
         assert!(found.contains("search_flights"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Formular ausfüllen"}));
+        assert!(found.contains("browser_type"), "{found}");
+        let found = find_tools(&specs, &json!({"query": "Flug buchen"}));
+        assert!(found.contains("browser_open"), "{found}");
         let found = find_tools(&specs, &json!({"query": "xyzzy"}));
         assert!(found.starts_with("Kein Werkzeug"), "{found}");
         assert!(found.contains("set_volume"));
