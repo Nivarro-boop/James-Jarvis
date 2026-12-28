@@ -81,6 +81,8 @@ minijinja-contrib = { version = "2", features = ["pycompat"] }
 if-addrs = { version = "0.16", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# Dieselbe Fassung wie in wry: Der James-Browser hält damit Anfragen ins eigene Netz auf.
+webview2-com = "0.39"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Devices_Radios",

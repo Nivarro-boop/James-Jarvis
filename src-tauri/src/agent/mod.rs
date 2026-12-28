@@ -12,8 +12,9 @@ use providers::{Chunk, Msg, Provider, Turn};
 /// Fragt den Nutzer um Zustimmung für riskante Tools.
 #[async_trait]
 pub trait Confirmer: Send + Sync {
-    /// `voice` = ein gesprochenes „Ja“ darf die Freigabe erteilen (siehe `security::voice_confirmable`).
-    async fn ask(&self, id: &str, title: &str, detail: &str, voice: bool) -> bool;
+    /// `tool` = Name des Werkzeugs, das wartet. `voice` = ein gesprochenes „Ja“ darf die Freigabe
+    /// erteilen (siehe `security::voice_confirmable`); es heißt nicht, dass die Frage entfallen darf.
+    async fn ask(&self, tool: &str, title: &str, detail: &str, voice: bool) -> bool;
     /// true, sobald der Nutzer die laufende Antwort gestoppt hat.
     fn cancelled(&self) -> bool {
         false
@@ -1128,7 +1129,7 @@ async fn run_turn_at(
                 let approved = if batch_approved {
                     true
                 } else {
-                    let answer = confirm.ask(&call.id, &title, &detail, voice);
+                    let answer = confirm.ask(&call.name, &title, &detail, voice);
                     if let Some(run) = endurance {
                         run.bounded(answer).await?
                     } else {
@@ -1384,9 +1385,9 @@ struct PrefixedConfirmer<'a> {
 
 #[async_trait]
 impl Confirmer for PrefixedConfirmer<'_> {
-    async fn ask(&self, id: &str, title: &str, detail: &str, voice: bool) -> bool {
+    async fn ask(&self, tool: &str, title: &str, detail: &str, voice: bool) -> bool {
         self.inner
-            .ask(id, &format!("{} – {title}", self.prefix), detail, voice)
+            .ask(tool, &format!("{} – {title}", self.prefix), detail, voice)
             .await
     }
     fn cancelled(&self) -> bool {

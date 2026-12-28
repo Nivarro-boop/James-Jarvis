@@ -68,6 +68,8 @@ pub const QUICK_TOOLS: &[&str] = &[
     "search_flights",
     "search_on_site",
     "compare_prices",
+    // Öffnet nur das eigene Fenster; Klicken und Tippen fragen immer nach (ALWAYS_ASK_TOOLS).
+    "browser_open",
     "lock_pc",
     "arrange_windows",
     "create_folder",
@@ -104,6 +106,10 @@ pub const CLICK_ONLY_TOOLS: &[&str] = &[
     "add_connector",
 ];
 
+/// Wirken auf fremden Seiten, etwa beim Absenden eines Formulars: Sie fragen immer nach, auch im
+/// Selbstständig-Modus. Anders als bei [`CLICK_ONLY_TOOLS`] genügt ein gesprochenes „Ja“.
+pub const ALWAYS_ASK_TOOLS: &[&str] = &["browser_click", "browser_type"];
+
 /// Darf ein gesprochenes „Ja“ diese Freigabe erteilen? Nicht bei folgenreichen Aktionen und
 /// nicht bei verbundenen Apps, deren Wirkung James nicht kennt.
 pub fn voice_confirmable(tool: &str) -> bool {
@@ -125,6 +131,9 @@ impl ToolPermissions {
                 | "tasks_add"
                 | "contacts_search"
         ) {
+            return false;
+        }
+        if ALWAYS_ASK_TOOLS.contains(&tool) {
             return false;
         }
         if self.auto && !tool.starts_with("mcp_") && !CLICK_ONLY_TOOLS.contains(&tool) {
@@ -153,6 +162,9 @@ impl ToolPermissions {
             "currency_convert" | "news_headlines" | "news_search" | "compare_prices" => self.web,
             "get_weather" | "search_web" | "read_wikipedia" | "open_web_search" | "open_link"
             | "web_search" | "read_webpage" | "search_flights" | "search_on_site" => self.web,
+            // James-Browser: Zahlungsstopp und geschützte Felder regelt `browser::guard`.
+            "browser_open" | "browser_read" | "browser_click" | "browser_type"
+            | "browser_scroll" | "browser_close" => self.web,
             "system_info" | "open_app" | "clipboard_read" | "clipboard_write" | "find_files"
             | "read_text_file" | "open_file" | "lock_pc" | "list_folder" | "write_text_file"
             | "create_folder" | "move_file" | "delete_file" | "list_windows" | "window_action"
@@ -417,6 +429,37 @@ mod tests {
             ..auto.clone()
         }));
         assert!(!auto.same_access(&ToolPermissions::default()));
+    }
+
+    #[test]
+    fn browser_tools_follow_the_web_setting_and_always_ask_before_clicking_or_typing() {
+        let tools = [
+            "browser_open",
+            "browser_read",
+            "browser_click",
+            "browser_type",
+            "browser_scroll",
+            "browser_close",
+        ];
+        let offline = ToolPermissions {
+            web: false,
+            ..ToolPermissions::default()
+        };
+        for tool in tools {
+            assert!(ToolPermissions::default().allows(tool), "{tool}");
+            assert!(!offline.allows(tool), "{tool}");
+        }
+        for auto in [false, true] {
+            let p = ToolPermissions {
+                auto,
+                ..ToolPermissions::default()
+            };
+            assert!(p.skips_confirmation("browser_open"));
+            for tool in ALWAYS_ASK_TOOLS {
+                assert!(!p.skips_confirmation(tool), "{tool} auto={auto}");
+                assert!(voice_confirmable(tool), "{tool}");
+            }
+        }
     }
 
     #[test]

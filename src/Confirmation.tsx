@@ -43,7 +43,7 @@ export function Confirmation({ request }: { request: Confirm }) {
       {canPause && <Button disabled={working} onClick={() => void useStore.getState().cancel()}>Auftrag pausieren</Button>}
       {request.voice && canSpeak && !listening && <Button className="confirm-mic" disabled={working} onClick={() => useStore.getState().toggleMic()}><Mic />Antwort sprechen</Button>}
       <Button autoFocus disabled={working} onClick={() => void answer(false)}>Ablehnen</Button>
-      {request.voice && <Button disabled={working} onClick={() => void answer(true, true)} title="Selbstständig-Modus: James fragt danach nur noch bei Löschen, Senden, Herunterfahren, PowerShell und verbundenen Apps. Ausschalten unter Einstellungen → Erweitert.">Nicht mehr fragen</Button>}
+      {request.voice && <Button disabled={working} onClick={() => void answer(true, true)} title="Selbstständig-Modus: James fragt danach nur noch bei Löschen, Senden, Herunterfahren, PowerShell, verbundenen Apps und vor Klicks und Eingaben im James-Browser. Ausschalten unter Einstellungen → Erweitert.">Nicht mehr fragen</Button>}
       <Button className="primary" disabled={working} onClick={() => void answer(true)}>Einmal erlauben</Button>
     </div>
   </dialog>;
