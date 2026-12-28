@@ -61,12 +61,13 @@ static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 /// Small ließ sich in diesem Start nicht laden (beschädigt oder zu wenig Speicher): Base nehmen.
 static SMALL_BROKEN: AtomicBool = AtomicBool::new(false);
 
-/// Rechen-Threads: die Hälfte der Kerne, höchstens vier. Der Rest bleibt für Oberfläche und KI.
+/// Rechen-Threads: die Hälfte der logischen Kerne, höchstens zwölf (gemessen: Small braucht damit rund ein Drittel
+/// weniger Zeit als mit vier). Der Prozess läuft dabei mit niedriger Priorität.
 fn threads() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get() / 2)
         .unwrap_or(2)
-        .clamp(1, 4)
+        .clamp(1, 12)
 }
 
 /// Das beste vorhandene Modell: Small (versteht Deutsch viel besser), sonst Base.
@@ -249,6 +250,6 @@ mod tests {
 
     #[test]
     fn threads_leave_room_for_the_rest() {
-        assert!((1..=4).contains(&threads()));
+        assert!((1..=12).contains(&threads()));
     }
 }
