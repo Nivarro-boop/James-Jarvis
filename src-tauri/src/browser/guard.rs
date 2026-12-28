@@ -218,7 +218,8 @@ fn card_placeholder(placeholder: &str) -> bool {
         || (compact.chars().all(|c| c.is_ascii_digit()) && (15..=19).contains(&compact.len()))
 }
 
-/// Kann James in dieses Element schreiben?
+/// Kann James in dieses Element schreiben? Selbst gebaute Felder (`div` mit `role=combobox`) nur,
+/// wenn die Seite sie bearbeitbar macht; sonst bleiben sie zum Anklicken.
 pub fn is_fillable(element: &Element) -> bool {
     match element.tag.as_str() {
         "textarea" | "select" => true,
@@ -235,17 +236,22 @@ pub fn is_fillable(element: &Element) -> bool {
                 | "range"
                 | "color"
         ),
-        _ => {
-            element.editable
-                || matches!(element.role.as_str(), "textbox" | "searchbox" | "combobox")
-        }
+        _ => element.editable,
     }
+}
+
+/// Fragt dieses Element nach einer Eingabe, auch wenn James nicht hineinschreiben kann?
+/// Die Schutzregeln gelten für alle diese Felder.
+pub fn is_field(element: &Element) -> bool {
+    is_fillable(element)
+        || (!matches!(element.tag.as_str(), "input" | "textarea" | "select")
+            && matches!(element.role.as_str(), "textbox" | "searchbox" | "combobox"))
 }
 
 /// Ist dieses Feld eines, das nur der Nutzer ausfüllt? Prüft Typ, `autocomplete`, Name, ID,
 /// Label und Platzhalter. Knöpfe und Links sind nie geschützte Felder.
 pub fn sensitive_field(element: &Element) -> Option<Sensitive> {
-    if !is_fillable(element) {
+    if !is_field(element) {
         return None;
     }
     if element.kind == "password" {
@@ -353,7 +359,7 @@ fn is_pressable(element: &Element) -> bool {
         "input" => matches!(element.kind.as_str(), "submit" | "button" | "image"),
         _ => {
             matches!(element.role.as_str(), "button" | "link" | "menuitem" | "")
-                && !is_fillable(element)
+                && !is_field(element)
         }
     }
 }
@@ -667,6 +673,24 @@ mod tests {
         assert_eq!(sensitive_field(&by_placeholder), Some(Sensitive::Card));
         by_placeholder.placeholder = "1234 5678 9012 3456".into();
         assert_eq!(sensitive_field(&by_placeholder), Some(Sensitive::Card));
+    }
+
+    #[test]
+    fn custom_fields_are_only_clicked_but_stay_protected() {
+        let mut custom = field("Abflughafen");
+        custom.tag = "div".into();
+        custom.kind = String::new();
+        for role in ["combobox", "textbox", "searchbox"] {
+            custom.role = role.into();
+            assert!(!is_fillable(&custom) && is_field(&custom), "{role}");
+        }
+        assert_eq!(sensitive_field(&custom), None);
+        custom.editable = true;
+        assert!(is_fillable(&custom));
+        // Auch ein selbst gebautes Kartenfeld zeigt, dass die Seite nach der Zahlung fragt.
+        custom.editable = false;
+        custom.label = "Kartennummer".into();
+        assert_eq!(sensitive_field(&custom), Some(Sensitive::Card));
     }
 
     #[test]

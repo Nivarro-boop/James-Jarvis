@@ -12,6 +12,7 @@
       "[role=radio],[role=tab],[role=option],[role=menuitem],[role=combobox],[role=switch]," +
       "[role=textbox],[role=searchbox],[contenteditable=''],[contenteditable=true],[onclick]";
     var MAX_ELEMENTS = 400;
+    var FIELDS = "input,select,textarea,[role=combobox],[role=textbox],[role=searchbox],[contenteditable=''],[contenteditable=true]";
 
     function clip(value, max) {
       var text = value == null ? "" : String(value);
@@ -74,11 +75,13 @@
     }
 
     // Kandidaten in Dokumentreihenfolge. Versteckte Kästchen mit sichtbarem Label werden über das Label bedient.
-    function collect() {
+    // Auf sehr großen Seiten gehen Elemente im sichtbaren Bereich vor, dann Eingabefelder (die Schutzregeln
+    // brauchen sie), dann der Rest. Mit `keep` bleiben schon nummerierte Elemente immer dabei.
+    function collect(keep) {
       var found = [];
       var seen = new Set();
       var all = doc.querySelectorAll(SELECTOR);
-      for (var i = 0; i < all.length && found.length < MAX_ELEMENTS; i++) {
+      for (var i = 0; i < all.length; i++) {
         var el = all[i];
         var target = el;
         var type = inputType(el);
@@ -90,9 +93,21 @@
         }
         if (seen.has(target)) continue;
         seen.add(target);
-        found.push({ el: el, target: target });
+        found.push({ el: el, target: target, index: found.length });
       }
-      return found;
+      if (found.length <= MAX_ELEMENTS) return found;
+      var numbered = 0;
+      found.forEach(function (item) {
+        var pos = position(item.target);
+        if (keep && item.target.hasAttribute(ATTR)) {
+          item.rank = 0;
+          numbered++;
+        } else if (pos === 0) item.rank = 1;
+        else if (item.el.matches(FIELDS)) item.rank = 2;
+        else item.rank = pos > 0 ? 3 : 4;
+      });
+      found.sort(function (a, b) { return a.rank - b.rank || a.index - b.index; });
+      return found.slice(0, MAX_ELEMENTS + numbered).sort(function (a, b) { return a.index - b.index; });
     }
 
     function describe(found, id) {
@@ -172,7 +187,7 @@
     }
 
     function scan(renumber) {
-      var list = collect();
+      var list = collect(!renumber);
       if (renumber) {
         var old = doc.querySelectorAll("[" + ATTR + "]");
         for (var i = 0; i < old.length; i++) old[i].removeAttribute(ATTR);
@@ -209,8 +224,11 @@
       return { el: el, target: target };
     }
 
+    // Alles, woran die Schutzregeln ein Feld erkennen, muss noch so sein wie bei der Prüfung in Rust.
     function sameElement(info, expect) {
-      return !!expect && info.tag === expect.tag && info.type === expect.type && info.label === expect.label;
+      return !!expect && ["tag", "type", "role", "label", "name", "hid", "autocomplete", "placeholder"].every(function (key) {
+        return info[key] === expect[key];
+      });
     }
 
     function press(target) {
@@ -238,6 +256,8 @@
         el.selectedIndex = pick;
       } else if (el.isContentEditable && tag !== "input" && tag !== "textarea") {
         el.textContent = String(text);
+      } else if (tag !== "input" && tag !== "textarea") {
+        return { ok: false, reason: "field" };
       } else {
         var proto = tag === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
         var setter = Object.getOwnPropertyDescriptor(proto, "value").set;
@@ -263,6 +283,7 @@
         return { ok: true };
       }
       case "click":
+      case "focus":
       case "fill": {
         var found = find(cmd.id);
         if (!found) return { ok: false, reason: "missing" };
@@ -275,6 +296,8 @@
           return { ok: true };
         }
         found.el.focus();
+        // Rust prüft das Feld nach dem Fokus noch einmal und schickt erst dann den Text.
+        if (cmd.op === "focus") return { ok: true };
         return fill(found.el, cmd.text);
       }
       default:

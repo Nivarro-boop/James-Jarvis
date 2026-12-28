@@ -161,6 +161,8 @@ pub fn element_line(element: &Element) -> String {
                 line.push_str(" | …");
             }
         }
+    } else if guard::is_field(element) && sensitive.is_none() {
+        line.push_str(" (nur anklicken)");
     }
     if element.disabled {
         line.push_str(" (gesperrt)");
@@ -294,6 +296,18 @@ mod tests {
             element_line(&placeholder),
             "[6] Eingabefeld „Wohin?“ (leer)"
         );
+    }
+
+    #[test]
+    fn custom_fields_tell_the_model_to_click() {
+        let mut custom = element(7, "div", "", "Abflughafen");
+        custom.role = "combobox".into();
+        assert_eq!(
+            element_line(&custom),
+            "[7] Auswahl „Abflughafen“ (nur anklicken)"
+        );
+        custom.editable = true;
+        assert_eq!(element_line(&custom), "[7] Auswahl „Abflughafen“ (leer)");
     }
 
     #[test]

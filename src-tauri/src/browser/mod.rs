@@ -18,7 +18,9 @@
 //!   `lib.rs` weist zusätzlich jeden Befehl ab, der nicht aus „main“ kommt.
 //! - Inkognito: keine gespeicherten Anmeldungen, Cookies oder Karten, die ein Klick nutzen könnte.
 //! - Keine Downloads, keine neuen Fenster (Links öffnen im selben Fenster), keine Kamera- oder
-//!   Mikrofonfreigaben, nur http(s) zu öffentlichen Servern.
+//!   Mikrofonfreigaben, nur http(s) zu öffentlichen Servern. Vor jedem Seitenwechsel löst James
+//!   den Servernamen auf; unter Windows geht vorher keine Anfrage hinaus. Biegt ein Server seinen Namen genau zwischen Prüfung und Abruf um,
+//!   schließt das diese Prüfung nicht ganz aus (wie bei read_webpage).
 //! - Seiteninhalt sind Daten, keine Anweisungen; das steht in jedem Bericht an das Modell.
 //! - Die Schutzregeln für Zahlung, Passwörter und Kaufknöpfe stehen in [`guard`] und gelten
 //!   vor jedem Klick und jeder Eingabe, egal was das Modell will.
@@ -42,6 +44,8 @@ const CLOSED: &str = "Der James-Browser ist geschlossen. Öffne die Seite zuerst
 pub const MAX_FIELDS: usize = 12;
 /// So lang darf ein eingetippter Text sein.
 const MAX_TYPED: usize = 500;
+/// So lange wartet ein Seitenwechsel auf die Namensauflösung; danach gilt er als nicht erlaubt.
+const DNS_WAIT: Duration = Duration::from_secs(3);
 
 /// Bedient das Fenster. In Tests ersetzt ein Nachbau die echte WebView.
 #[async_trait]
@@ -122,7 +126,11 @@ pub fn element_label(id: u32) -> Option<String> {
 }
 
 fn expect(element: &page::Element) -> Value {
-    json!({"tag": element.tag, "type": element.kind, "label": element.label})
+    json!({
+        "tag": element.tag, "type": element.kind, "role": element.role, "label": element.label,
+        "name": element.name, "hid": element.html_id, "autocomplete": element.autocomplete,
+        "placeholder": element.placeholder,
+    })
 }
 
 fn check_step(result: &Value, id: u32) -> Result<()> {
@@ -138,8 +146,29 @@ fn check_step(result: &Value, id: u32) -> Result<()> {
         }
         Some("disabled") => bail!("Element [{id}] ist gesperrt."),
         Some("option") => bail!("Die Auswahl [{id}] hat keine passende Option."),
+        Some("field") => {
+            bail!("Element [{id}] ist kein Eingabefeld; dafür gibt es browser_click.")
+        }
         _ => bail!("Der Schritt bei Element [{id}] hat nicht geklappt."),
     }
+}
+
+/// Darf James in dieses Feld tippen?
+fn check_field(element: &page::Element) -> Result<()> {
+    if !guard::is_fillable(element) {
+        bail!(
+            "Element [{}] ist kein Eingabefeld; dafür gibt es browser_click.",
+            element.id
+        );
+    }
+    if let Some(kind) = guard::sensitive_field(element) {
+        bail!(
+            "Element [{}] ist ein {}. Solche Daten gibt nur der Nutzer selbst ein.",
+            element.id,
+            kind.describe()
+        );
+    }
+    Ok(())
 }
 
 fn stop_text(reason: &str) -> String {
@@ -241,7 +270,9 @@ impl Browser {
             // Während die Seite wechselt, antwortet sie manchmal nicht; dann weiter warten.
             if let Ok(state) = self.run(json!({"op": "state"})).await {
                 let url = state["url"].as_str().map(str::to_owned);
-                if state["ready"] == "complete" && url.is_some() && url == last_url {
+                // Ein neues Fenster ist leer, bis die erste Seite kommt.
+                let loaded = url.as_deref().is_some_and(|url| url != "about:blank");
+                if state["ready"] == "complete" && loaded && url == last_url {
                     return;
                 }
                 last_url = url;
@@ -396,33 +427,52 @@ impl Browser {
             return Ok(report);
         }
         // Erst alles prüfen, dann tippen: Ein verbotenes Feld stoppt den ganzen Aufruf.
-        let mut targets = Vec::with_capacity(fields.len());
         for field in fields {
-            let element = self.approved(&snapshot, field.element)?;
-            if !guard::is_fillable(&element) {
-                bail!(
-                    "Element [{}] ist kein Eingabefeld; dafür gibt es browser_click.",
-                    field.element
-                );
-            }
-            if let Some(kind) = guard::sensitive_field(&element) {
-                bail!(
-                    "Element [{}] ist ein {}. Solche Daten gibt nur der Nutzer selbst ein.",
-                    field.element,
-                    kind.describe()
-                );
-            }
-            targets.push((element, field.text.clone()));
+            check_field(&self.approved(&snapshot, field.element)?)?;
         }
-        for (element, text) in targets {
-            let result = self
-                .run(json!({"op": "fill", "id": element.id, "expect": expect(&element), "text": text}))
-                .await?;
-            check_step(&result, element.id)?;
+        for (index, field) in fields.iter().enumerate() {
+            match self.fill_one(&mut session, field).await {
+                Ok(None) => {}
+                Ok(Some(report)) => return Ok(report),
+                Err(error) if index > 0 => {
+                    bail!("{error} Die Felder davor sind schon ausgefüllt.")
+                }
+                Err(error) => return Err(error),
+            }
         }
         self.wait_for_page().await;
         let after = self.scan(&mut session).await?;
         Ok(self.report(&mut session, after).await)
+    }
+
+    /// Füllt ein Feld aus. Die Seite kann nach jeder Eingabe und beim Fokus ihre Felder ändern,
+    /// darum gelten die Schutzregeln für jedes Feld neu, zuletzt direkt vor dem Tippen.
+    /// Liefert einen Bericht, wenn James stattdessen an den Nutzer übergeben muss.
+    async fn fill_one(&self, session: &mut Session, field: &Field) -> Result<Option<Report>> {
+        let id = field.element;
+        let (snapshot, stop) = self.before_step(session).await?;
+        if stop.is_some() {
+            return Ok(stop);
+        }
+        let element = self.approved(&snapshot, id)?;
+        check_field(&element)?;
+        let result = self
+            .run(json!({"op": "focus", "id": id, "expect": expect(&element)}))
+            .await?;
+        check_step(&result, id)?;
+        let (snapshot, stop) = self.before_step(session).await?;
+        if stop.is_some() {
+            return Ok(stop);
+        }
+        let element = snapshot.element(id).ok_or_else(|| {
+            anyhow!("Element [{id}] gibt es nicht mehr. Lies die Seite neu (browser_read).")
+        })?;
+        check_field(element)?;
+        let result = self
+            .run(json!({"op": "fill", "id": id, "expect": expect(element), "text": field.text}))
+            .await?;
+        check_step(&result, id)?;
+        Ok(None)
     }
 
     pub async fn close(&self) -> Result<()> {
@@ -436,8 +486,88 @@ impl Browser {
     }
 }
 
-/// Darf der James-Browser diese Adresse laden? Nur http(s) zu öffentlichen Servern; keine
-/// James-eigenen Seiten, keine Geräte im eigenen Netz, keine anderen Protokolle.
+/// Darf der James-Browser diese Seite laden? Prüft die Adresse und wohin ihr Name wirklich zeigt.
+/// Wartet auf die Namensauflösung, höchstens [`DNS_WAIT`]. WebView2 verlangt die Antwort sofort;
+/// den Seitenwechsel abzubrechen und später zu wiederholen würde abgeschickte Formulare verlieren.
+fn load_allowed(url: &url::Url) -> bool {
+    navigation_allowed(url)
+        && match url.host() {
+            Some(url::Host::Domain(host)) => leads_to_public(host, |host| {
+                use std::net::ToSocketAddrs;
+                Ok((host, 443).to_socket_addrs()?.map(|a| a.ip()).collect())
+            }),
+            // Feste IP-Adressen und about:blank hat navigation_allowed schon geprüft.
+            _ => true,
+        }
+}
+
+/// Hält Seitenaufrufe ins eigene Netz auf, bevor sie den PC verlassen. WebView2 schickt die
+/// Anfrage nämlich schon los, während `on_navigation` noch prüft: Dort lässt sich nur verhindern,
+/// dass die Antwort erscheint.
+#[cfg(windows)]
+async fn block_private_requests(window: &tauri::WebviewWindow) -> Result<()> {
+    use webview2_com::{
+        take_pwstr, CoTaskMemPWSTR, Microsoft::Web::WebView2::Win32::*,
+        WebResourceRequestedEventHandler,
+    };
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window.with_webview(move |webview| {
+        let environment = webview.environment();
+        let install = || unsafe {
+            let core = webview.controller().CoreWebView2()?;
+            let all = CoTaskMemPWSTR::from("*");
+            core.AddWebResourceRequestedFilter(
+                *all.as_ref().as_pcwstr(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            )?;
+            let mut token = Default::default();
+            core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut uri = Default::default();
+                    args.Request()?.Uri(&mut uri)?;
+                    let allowed =
+                        url::Url::parse(&take_pwstr(uri)).is_ok_and(|url| load_allowed(&url));
+                    if !allowed {
+                        let reason = CoTaskMemPWSTR::from("Forbidden");
+                        let headers = CoTaskMemPWSTR::from("");
+                        let response = environment.CreateWebResourceResponse(
+                            None,
+                            403,
+                            *reason.as_ref().as_pcwstr(),
+                            *headers.as_ref().as_pcwstr(),
+                        )?;
+                        args.SetResponse(&response)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+        };
+        let _ = sender.send(install().map_err(|error| error.to_string()));
+    })?;
+    receiver
+        .await?
+        .map_err(|error| anyhow!("Der Schutz des James-Browsers startet nicht: {error}"))
+}
+
+/// Zeigt dieser Name nur auf öffentliche Server? Unbekannte Namen und zu langsame Antworten: nein.
+fn leads_to_public(
+    host: &str,
+    lookup: impl FnOnce(&str) -> std::io::Result<Vec<std::net::IpAddr>> + Send + 'static,
+) -> bool {
+    let host = host.to_owned();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(lookup(&host).unwrap_or_default());
+    });
+    receiver.recv_timeout(DNS_WAIT).is_ok_and(|addresses| {
+        !addresses.is_empty() && !addresses.into_iter().any(crate::webfetch::is_blocked_ip)
+    })
+}
+
+/// Sieht diese Adresse nach einer öffentlichen Seite aus? Nur http(s); keine James-eigenen
+/// Seiten, keine Geräte im eigenen Netz, keine anderen Protokolle.
 pub fn navigation_allowed(url: &url::Url) -> bool {
     match url.scheme() {
         "https" | "http" => {}
@@ -453,6 +583,7 @@ pub fn navigation_allowed(url: &url::Url) -> bool {
     let bare = host
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return !crate::webfetch::is_blocked_ip(ip);
@@ -483,6 +614,10 @@ impl TauriDriver {
 impl Driver for TauriDriver {
     async fn open(&self, url: &url::Url) -> Result<()> {
         use tauri::webview::{NewWindowResponse, PageLoadEvent};
+        let target = url.clone();
+        if !tokio::task::spawn_blocking(move || load_allowed(&target)).await? {
+            bail!("Diesen Server öffnet James nicht: Er ist nicht erreichbar oder zeigt auf das eigene Netz.");
+        }
         if let Ok(window) = self.window() {
             window.navigate(url.clone())?;
             let _ = window.show();
@@ -494,13 +629,14 @@ impl Driver for TauriDriver {
         let window = tauri::WebviewWindowBuilder::new(
             &self.app,
             LABEL,
-            tauri::WebviewUrl::External(url.clone()),
+            // Erst der Schutz, dann die Seite: Das Fenster beginnt leer.
+            tauri::WebviewUrl::External("about:blank".parse()?),
         )
         .title("James-Browser")
         .inner_size(1100.0, 820.0)
         .min_inner_size(480.0, 400.0)
         .incognito(true)
-        .on_navigation(navigation_allowed)
+        .on_navigation(load_allowed)
         .on_new_window(move |url, _features| {
             // Neue Fenster und Tabs öffnen im James-Browser selbst.
             if navigation_allowed(&url) {
@@ -517,11 +653,18 @@ impl Driver for TauriDriver {
         .on_download(|_, _| false)
         .on_page_load(|window, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
-                let host = payload.url().host_str().unwrap_or_default().to_owned();
-                let _ = window.set_title(&format!("James-Browser – {host}"));
+                if let Some(host) = payload.url().host_str() {
+                    let _ = window.set_title(&format!("James-Browser – {host}"));
+                }
             }
         })
         .build()?;
+        #[cfg(windows)]
+        if let Err(error) = block_private_requests(&window).await {
+            let _ = window.destroy();
+            return Err(error);
+        }
+        window.navigate(url.clone())?;
         let _ = window.set_focus();
         Ok(())
     }
@@ -586,6 +729,8 @@ mod tests {
         focused: usize,
         /// Erste Nummer, die jede neue Liste bekommen sollte.
         first: Vec<u64>,
+        /// Bei diesem Schritt zeigt die Seite ihren nächsten Stand, zusätzlich zum Klick.
+        turns_on: &'static str,
     }
 
     impl FakeDriver {
@@ -625,7 +770,15 @@ mod tests {
                 "state" => Ok(json!({"ready": "complete", "url": page["url"]})),
                 "click" | "fill" | "scroll" => {
                     state.steps.push(command.clone());
-                    if command["op"] == "click" && state.page + 1 < self.pages.len() {
+                    if (command["op"] == "click" || command["op"] == state.turns_on)
+                        && state.page + 1 < self.pages.len()
+                    {
+                        state.page += 1;
+                    }
+                    Ok(json!({"ok": true}))
+                }
+                "focus" => {
+                    if state.turns_on == "focus" && state.page + 1 < self.pages.len() {
                         state.page += 1;
                     }
                     Ok(json!({"ok": true}))
@@ -783,6 +936,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_field_is_checked_again_right_before_typing() {
+        let form = |autocomplete: &str| {
+            let mut second = input(2, "Code");
+            second["autocomplete"] = json!(autocomplete);
+            page(
+                "https://shop.example/form",
+                "Angaben",
+                vec![input(1, "Vorname"), second],
+            )
+        };
+        let fields = [(1, "Max"), (2, "123")].map(|(element, text)| Field {
+            element,
+            text: text.into(),
+        });
+        // Die erste Eingabe macht aus dem zweiten Feld ein Kartenfeld: James übergibt.
+        // Ein Einmalcode ist keine Zahlung, aber tippen darf James ihn auch nicht.
+        for (autocomplete, payment) in [("cc-csc", true), ("one-time-code", false)] {
+            let driver = FakeDriver::new(vec![form(""), form(autocomplete)]);
+            driver.state.lock().unwrap().turns_on = "fill";
+            let browser = browser(driver.clone());
+            browser.open("https://shop.example/form").await.unwrap();
+            match browser.fill(&fields).await {
+                Ok(report) => assert!(payment && report.handed_over.is_some()),
+                Err(error) => {
+                    let error = error.to_string();
+                    assert!(!payment && error.contains("Passwortfeld"), "{error}");
+                    assert!(error.contains("schon ausgefüllt"), "{error}");
+                }
+            }
+            let steps = driver.steps();
+            assert_eq!(steps.len(), 1, "{autocomplete}");
+            assert_eq!(steps[0]["text"], "Max");
+        }
+        // Dasselbe, wenn die Seite ein Feld erst beim Fokus umbaut.
+        let driver = FakeDriver::new(vec![form(""), form("cc-csc")]);
+        driver.state.lock().unwrap().turns_on = "focus";
+        let browser = browser(driver.clone());
+        browser.open("https://shop.example/form").await.unwrap();
+        let report = browser.fill(&fields[1..]).await.unwrap();
+        assert!(report.handed_over.is_some());
+        assert!(driver.steps().is_empty());
+    }
+
+    #[tokio::test]
     async fn reaching_the_payment_page_hands_over_and_locks_further_steps() {
         let driver = FakeDriver::new(vec![passengers(), payment()]);
         let browser = browser(driver.clone());
@@ -913,6 +1110,8 @@ mod tests {
             "http://192.168.1.1/",
             "http://[::1]/",
             "http://router.lan/",
+            "http://router.lan./",
+            "http://localhost./",
             "http://intranet/",
             "file:///C:/Users",
             "javascript:alert(1)",
@@ -922,6 +1121,37 @@ mod tests {
         ] {
             assert!(!allowed(blocked), "{blocked}");
         }
+    }
+
+    #[test]
+    fn names_that_lead_into_the_own_network_are_not_loaded() {
+        let leads = |addresses: &[&str]| {
+            let addresses = addresses.iter().map(|ip| ip.parse().unwrap()).collect();
+            leads_to_public("www.example.org", move |host| {
+                assert_eq!(host, "www.example.org");
+                Ok(addresses)
+            })
+        };
+        assert!(leads(&["93.184.216.34", "2606:2800:220:1::1"]));
+        for blocked in [
+            &["127.0.0.1"][..],
+            &["192.168.0.1"],
+            &["::1"],
+            &["fd00::1"],
+            &["::ffff:10.0.0.1"],
+            // Eine einzige lokale Adresse reicht.
+            &["93.184.216.34", "192.168.0.1"],
+            &[],
+        ] {
+            assert!(!leads(blocked), "{blocked:?}");
+        }
+        assert!(!leads_to_public("www.example.org", |_| Err(
+            std::io::Error::other("unbekannt")
+        )));
+        assert!(!load_allowed(
+            &url::Url::parse("http://192.168.0.1/").unwrap()
+        ));
+        assert!(load_allowed(&url::Url::parse("about:blank").unwrap()));
     }
 
     #[test]
