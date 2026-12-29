@@ -45,6 +45,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> ../../../t"
+          # Neu bauen, falls im Zwischenspeicher noch ein llama.cpp mit OpenSSL liegt.
+          prefix-key: v1-ohne-openssl
 
       - name: Frontend-Abhaengigkeiten
         run: npm ci
@@ -86,6 +88,14 @@ jobs:
           }
       - name: App bauen (Tauri)
         run: npm run tauri build -- --no-bundle -- --locked
+
+      # Alles, was die App braucht, muss im Installer oder in Windows stecken.
+      - name: Keine Abhängigkeit von OpenSSL
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem "$env:CARGO_TARGET_DIR/release" -File | Where-Object Extension -in ".exe", ".dll"
+          $bad = @($files | Where-Object { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName)) -match "lib(ssl|crypto)-3-x64\.dll" })
+          if ($bad.Count) { throw "Braucht OpenSSL, das auf anderen PCs fehlt: $($bad.Name -join ', ')" }
 
       # --- Signieren (nur wenn Secrets gesetzt) ---
       - name: Azure-Login

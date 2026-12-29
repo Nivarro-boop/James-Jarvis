@@ -6,3 +6,6 @@ LIBCLANG_PATH = { value = "C:/Program Files/LLVM/bin", force = false }
 CMAKE_BUILD_PARALLEL_LEVEL = { value = "4", force = false }
 # Baut das Shader-Werkzeug von llama.cpp Schritt für Schritt statt parallel (siehe shader-tool.targets).
 DirectoryBuildTargetsPath = { value = "shader-tool.targets", relative = true }
+# llama.cpp nicht gegen ein zufällig vorhandenes OpenSSL bauen: Auf den Build-Rechnern von GitHub liegt
+# eines, auf anderen PCs fehlen dann libssl-3-x64.dll und libcrypto-3-x64.dll und James startet nicht.
+CMAKE_DISABLE_FIND_PACKAGE_OpenSSL = "ON"
