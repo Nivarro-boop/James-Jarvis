@@ -13,8 +13,26 @@ export const WAKE_WINDOW_MS = 12_000;
 const GREETING = "(?:hey|hei|hi|hej|he|ey|hallo|okay|ok|o\\.k\\.)";
 const NAME = "(?:james|jame|jems|jäms|jeims|jeyms|jaims|jaimes|jaymes|jamez|dschejms|dschems|dschäims|tschejms|tschäms)";
 const HEARD = "(?:games|gaims|gems|chames|schems|jamie|jams|jens|jim'?s)";
-const WAKE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:(?:${GREETING}[\\s,!.]+)?${NAME}|${GREETING}[\\s,!.]+${HEARD})(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+/** Wählbare Rufnamen. Friday, Weekend und Ultron sind auch gewöhnliche Wörter oder Namen: Sie zählen nur mit Anrede davor. */
+export const WAKE_NAMES = { james: "James", ultron: "Ultron", friday: "Friday", weekend: "Weekend" } as const;
+export type WakeName = keyof typeof WAKE_NAMES;
+export const wakeNameOf = (value: unknown): WakeName => typeof value === "string" && Object.hasOwn(WAKE_NAMES, value) ? value as WakeName : "james";
+
+const OTHER_NAMES: Record<Exclude<WakeName, "james">, string> = {
+  ultron: "(?:ultron|ulton|ultran|ultra ?n|altron|olton|ulltron|ultrum)",
+  friday: "(?:friday|freiday|frei ?day|fry ?day|freitag|freude)",
+  weekend: "(?:weekend|week ?end|wiek ?end|wikend|weekends|wochenende)",
+};
+const wakeExpression = (name: WakeName) => new RegExp(`(?<![\\p{L}\\p{N}])${name === "james"
+  ? `(?:(?:${GREETING}[\\s,!.]*)?${NAME}|${GREETING}[\\s,!.]+${HEARD})`
+  : `${GREETING}[\\s,!.]*${OTHER_NAMES[name]}`}(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+let wakeName: WakeName = "james";
+let WAKE = wakeExpression(wakeName);
+/** Gilt ab der nächsten Erkennung. */
+export function setWakeName(value: unknown): void {
+  wakeName = wakeNameOf(value);
+  WAKE = wakeExpression(wakeName);
+}
 
 const LOOSE_GREETING = new RegExp(`(?<![\\p{L}\\p{N}])${GREETING}(?![\\p{L}\\p{N}])`, "iu");
 const LOOSE_NAME = /(?<![\p{L}\p{N}])(?:j|dsch|tsch|sch|ch|g)\p{L}{1,4}s(?![\p{L}\p{N}])/iu;
@@ -24,7 +42,7 @@ const LOOSE_NAME = /(?<![\p{L}\p{N}])(?:j|dsch|tsch|sch|ch|g)\p{L}{1,4}s(?![\p{L
  * Aufnahme noch einmal genau. Lieber einmal zu oft als ein überhörtes „Hey James“.
  */
 export function mightBeWake(text: string): boolean {
-  return WAKE.test(text) || LOOSE_GREETING.test(text) || LOOSE_NAME.test(text);
+  return WAKE.test(text) || LOOSE_GREETING.test(text) || (wakeName === "james" && LOOSE_NAME.test(text));
 }
 
 /** Kürzer gesprochen (ms) kann es kein „Hey James“ sein: Klopfen, Husten, ein Klick. */
@@ -156,7 +174,7 @@ function plainWords(text: string): string[] {
   return text.toLowerCase()
     .replace(/[^\p{L}\p{N}\s']/gu, " ")
     .split(/\s+/)
-    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
+    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "ultron", "friday", "weekend", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
 }
 
 const YES = new Set(["ja", "jawohl", "jep", "jo", "yes", "okay", "ok", "klar", "genau", "passt", "einverstanden", "erlaubt", "erlaube", "erlauben",

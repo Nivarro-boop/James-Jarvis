@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AssistantName } from "./AssistantName";
 import { Boxes, Brain, CircleUserRound, GraduationCap, History, Settings2, SquarePen } from "lucide-react";
 import { getBackend, type ConversationInfo } from "./backend";
 import { PhoneButton } from "./PhoneTickets";
@@ -59,7 +60,7 @@ export function Navigation({ live, current, onSettings, onModels, onMemory, onLe
   const ready = useStore(s => s.ready && !!s.settings.setup_done);
   const page = (name: string) => current === name ? "page" as const : undefined;
   return <aside className="sidebar">
-    <div className="wordmark" data-tauri-drag-region title="James"><BrandMark /><span>James</span></div>
+    <div className="wordmark" data-tauri-drag-region><BrandMark /><span><AssistantName /></span></div>
     <div className="navigation">
       <Button className="start-chat" disabled={!ready || live} title="Neues Gespräch (Strg+N)" aria-label="Neues Gespräch"
         onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><SquarePen /><span>Neues Gespräch</span></Button>

@@ -5,7 +5,7 @@ import { DEFAULT_ENDURANCE, spokenEndurance } from "./enduranceLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
-import { CaptureEpoch, DoubleClap, EARLY_RECOGNITION_MS, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, interpretWake, mightBeWake, pauseAfter, safeDuringPlayback, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { CaptureEpoch, DoubleClap, EARLY_RECOGNITION_MS, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, interpretWake, mightBeWake, pauseAfter, safeDuringPlayback, setWakeName, wakeNameOf, WAKE_NAMES, type CaptureMode, type VoicePhase } from "./voiceLogic";
 
 /** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
 const FOLLOW_UP_MS = 8000;
@@ -17,6 +17,8 @@ const MAX_RECORDING_MS = 30_000;
 const ONSET_GRACE_MS = 300;
 /** So oft je Aufnahme rechnet die Erkennung schon in einer Sprechpause; viele Denkpausen kosten sonst nur Rechenzeit. */
 const MAX_EARLY_RUNS = 8;
+/** So kurz ist meist nur der Ruf selbst: Dann hört James auch genau hin, wenn die leichte Erkennung ihn nicht erkennt. */
+const SHORT_CALL_MS = 2500;
 
 /** Erkennung, die schon in der Sprechpause begann. Gilt nur, wenn danach nichts mehr gesagt wurde. */
 interface EarlyText {
@@ -74,6 +76,12 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const combined = useStore(s => !!s.settings.clap_with_wake) && localStt && clapEnabled;
   const wakeEnabled = useStore(s => !!s.settings.wake_word);
   const pauseMs = useStore(s => s.settings.speech_pause_ms ?? 1300);
+  const chosenName = useStore(s => wakeNameOf(s.settings.wake_name));
+  setWakeName(chosenName);
+  const hey = `Hey ${WAKE_NAMES[chosenName]}`;
+  // Die laufende Aufnahme liest den Namen über den Verweis, damit ein Wechsel sofort gilt.
+  const heyRef = useRef(hey);
+  heyRef.current = hey;
 
   // The store copy lets orb and status line follow the recording.
   function setPhase(next: VoicePhase) { setPhaseState(next); useStore.setState({ voice: next }); }
@@ -296,7 +304,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           recording.requestData();
           const attempt: EarlyText = { spokenUntil: speech.lastSpeechAt, quick, pauseMs: null, text: Promise.resolve(null) };
           attempt.text = part
-            .then(() => understand(new Blob(chunks, { type: recording.mimeType || "audio/webm" }), quick, () => active() && attempt.spokenUntil === spoken.lastSpeechAt))
+            .then(() => understand(new Blob(chunks, { type: recording.mimeType || "audio/webm" }), quick, () => active() && attempt.spokenUntil === spoken.lastSpeechAt, spoken.spokenMs <= SHORT_CALL_MS))
             .then(text => { attempt.pauseMs = pauseAfter(text, pauseMs); return text; })
             .catch(() => null);
           early = attempt;
@@ -310,7 +318,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           const prepared = early?.spokenUntil === speech.lastSpeechAt ? early : null;
           const hear = async (blob: Blob, quick = false) => {
             const text = prepared && (quick || !prepared.quick) ? await prepared.text : null;
-            return text ?? (active() ? await understand(blob, quick, active) : "");
+            return text ?? (active() ? await understand(blob, quick, active, spoken.spokenMs <= SHORT_CALL_MS) : "");
           };
           if (restartAfterClap) {
             restartAfterClap = false;
@@ -346,7 +354,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           if (nextMode === "wake" && (speech.detected === false || (waiting && speech.spokenMs < MIN_WAKE_SPEECH_MS)
             || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
-            setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : (localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
+            setStatus(armedUntil.current ? `„${heyRef.current}“ erkannt – bitte sprechen` : (localStt ? `Sag „${heyRef.current}“ …` : `Sag „${heyRef.current}“ … (Erkennung bei OpenAI)`));
             cycle();
             return;
           }
@@ -374,7 +382,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               const outcome = said ? await handleSpoken(said, heardEcho) : "";
               if (!active()) return;
               if (outcome) setStatus(outcome);
-              else setStatus(armedUntil.current ? "„Hey James“ erkannt – bitte sprechen" : "Sag „Hey James“ …");
+              else setStatus(armedUntil.current ? `„${heyRef.current}“ erkannt – bitte sprechen`
+                : text ? `Gehört: „${text.slice(0, 60)}“ – sag „${heyRef.current}“` : `Sag „${heyRef.current}“ …`);
             }).catch(e => { if (active()) setError(String(e)); }).finally(() => { wakePending.current--; });
             return;
           }
@@ -411,7 +420,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         setPhase("recording");
         if (nextMode === "clap") setStatus("Klatschen erkannt · jetzt sprechen");
         else if (nextMode === "once") setStatus("Ich höre zu … eine Sprechpause oder ein Klick beendet die Aufnahme.");
-        else if (!armedUntil.current) setStatus((localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
+        else if (!armedUntil.current) setStatus(previous => previous.startsWith("Gehört:") ? previous : localStt ? `Sag „${heyRef.current}“ …` : `Sag „${heyRef.current}“ … (Erkennung bei OpenAI)`);
         const stopRecording = () => { if (active() && recording.state === "recording") recording.stop(); };
         const firstWindow = nextMode === "wake" ? 6000 : 15000;
         const closeWindow = (mayWait: boolean) => {
@@ -440,9 +449,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     return (await backend.transcribeAudio(await encode(blob), blob.type)).trim();
   }
   /** Mit `quick` erst die leichte Erkennung; klingt es nach „Hey James“, dieselbe Aufnahme genau. */
-  async function understand(blob: Blob, quick: boolean, wanted: () => boolean): Promise<string> {
+  async function understand(blob: Blob, quick: boolean, wanted: () => boolean, short = false): Promise<string> {
     const text = await recognize(blob, quick);
-    return quick && text && mightBeWake(text) && wanted() ? recognize(blob) : text;
+    return quick && text && (short || mightBeWake(text)) && wanted() ? recognize(blob) : text;
   }
   // Effekte und Ereignisse rufen immer die neueste Fassung auf, mit aktuellem Zustand.
   const beginRef = useRef(begin);
@@ -484,13 +493,13 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   };
   const showMenu = menuOpen && !suspended;
   // Beim Hintergrund-Zuhören keine Zeile unter der Eingabe: Das Eingabefeld sagt schon „Sag ‚Hey James‘ …“.
-  const quietStatus = status.startsWith("Sag „Hey James“") ? "" : status;
+  const quietStatus = status.startsWith("Sag „Hey ") ? "" : status;
   const showMeter = phase === "recording" && mode === "once";
   if (!showMenu && mode !== "once" && !error && !quietStatus) return null;
   return <div className="voice-area">
     {showMenu && <div className="voice-buttons">
       {recognitionAvailable && wakeEnabled && <button type="button" className="chip" aria-pressed={mode === "wake"} onClick={toggleWake}
-        disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? "Hey James beenden" : "„Hey James“ starten"}</button>}
+        disabled={mode === "clap" || mode === "once" || (mode === "off" && busy)}>{mode === "wake" ? `${hey} beenden` : `„${hey}“ starten`}</button>}
       {mode === "wake" && combined && <small>Doppelklatschen aktiv</small>}
       {recognitionAvailable && clapEnabled && !(mode === "wake" && combined) && <button type="button" className="chip" aria-pressed={mode === "clap"} onClick={() => { if (mode === "clap") { autoListeningPaused.current = true; stop(); } else { autoListeningPaused.current = false; void begin("clap"); } }}
         disabled={(mode !== "off" && mode !== "clap") || (mode === "off" && busy)}>{mode === "clap" ? "Klatschmodus beenden" : "Doppelklatschen starten"}</button>}

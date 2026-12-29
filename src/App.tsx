@@ -6,7 +6,9 @@ import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { miniArgument } from "./miniLogic";
 import { LiveVoice } from "./LiveVoice";
-import { EnduranceLive, EnduranceSetup } from "./Endurance";
+import { EnduranceLive } from "./Endurance";
+import { WAKE_NAMES, wakeNameOf } from "./voiceLogic";
+import { AssistantName } from "./AssistantName";
 import { DEFAULT_ENDURANCE, enduranceArgument, type EnduranceLimits } from "./enduranceLogic";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
@@ -63,7 +65,7 @@ const VOICE_ACTION = {
   wait: "Bitte warten …", cancel: "Antwort stoppen", silence: "Vorlesen stoppen",
   setup: "Mikrofon einrichten", start: "Sprechen", finish: "Aufnahme abschließen",
   opening: "Mikrofon wird geöffnet …", transcribing: "Sprache wird erkannt …",
-  endWake: "„Hey James“ beenden", endClap: "Klatschmodus beenden",
+  endWake: "Zuhören beenden", endClap: "Klatschmodus beenden",
 };
 
 function voiceAction(store: ReturnType<typeof useStore.getState>): keyof typeof VOICE_ACTION {
@@ -180,7 +182,7 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
   };
   return (
     <div className="answer">
-      <span className="speaker-name"><AudioLines aria-hidden="true" />James</span>
+      <span className="speaker-name"><AudioLines aria-hidden="true" /><AssistantName /></span>
       {message.text && <Suspense fallback={<div className="jarvis" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>}>
         <AnswerText text={message.text} onInteract={openLink} />
         <Cinema message={message} last={last} />
@@ -368,6 +370,7 @@ function VoiceDock({ live, onLive, suspended, onSetup, onJobs, onMini, onQr }: {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const [budget, setBudget] = useState<EnduranceLimits | null>(null);
+  const assistant = useStore(s => WAKE_NAMES[wakeNameOf(s.settings.wake_name)]);
   const progress = useStore(s => s.endurance);
   const enduranceText = enduranceArgument(text);
   const limits = budget ?? (enduranceText ? DEFAULT_ENDURANCE : null);
@@ -534,12 +537,12 @@ function VoiceDock({ live, onLive, suspended, onSetup, onJobs, onMini, onQr }: {
       attach.consumeSent(submittedIds);
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
-  const placeholder = limits ? "Was soll James für dich erledigen?" : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
+  const placeholder = limits ? `Ausdauer: Was soll ${assistant} erledigen?` : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
   const showField = !live && (limits !== null || typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
   const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
-    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? "Sag „Hey James“ oder klatsche zweimal"
-    : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
+    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? `Sag „Hey ${assistant}“ oder klatsche zweimal`
+    : mode !== "off" ? `Sag „Hey ${assistant}“ und dann deine Frage` : "Tippe aufs Mikrofon und sprich";
   return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       event.preventDefault();
@@ -551,11 +554,6 @@ function VoiceDock({ live, onLive, suspended, onSetup, onJobs, onMini, onQr }: {
     {download !== null && <p className="composer-note" role="status">Stimme {download.label} wird geladen … {Math.round(download.part * 100)} %
       <progress max={1} value={download.part} /></p>}
     {progress && <EnduranceLive progress={progress} onJobs={onJobs} />}
-    {!live && !busy && limits && <EnduranceSetup limits={limits} onChange={setBudget} onClose={() => {
-      if (enduranceText !== null) updateText(enduranceText);
-      setBudget(null);
-      startTyping();
-    }} />}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
       <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}
@@ -667,7 +665,8 @@ function VoiceDock({ live, onLive, suspended, onSetup, onJobs, onMini, onQr }: {
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || capturing} onActive={onLive} />}
         {/* Verlauf, Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
         {!live && <button type="button" className="chip" disabled={busy || suspended || confirming}
-          aria-pressed={!!limits} onClick={() => { setMenu(false); setBudget(limits ?? DEFAULT_ENDURANCE); startTyping(); }}><Timer aria-hidden="true" />Ausdauer</button>}
+          aria-pressed={!!limits} title={limits ? "Ausdauer ausschalten" : "Gründlich arbeiten, bis das Ergebnis fertig ist"}
+          onClick={() => { setMenu(false); if (limits && enduranceText !== null) updateText(enduranceText); setBudget(limits ? null : DEFAULT_ENDURANCE); startTyping(); }}><Timer aria-hidden="true" />Ausdauer</button>}
         {isDesktop && !live && <button type="button" className="chip" disabled={busy || suspended || confirming || capturing} onClick={() => { setMenu(false); onMini(""); }}><ScanEye />James Mini</button>}
         {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}><QrCode aria-hidden="true" />QR-Code</button>}
         {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}><ListChecks aria-hidden="true" />Aufträge</button>}

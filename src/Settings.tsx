@@ -1,4 +1,5 @@
 import { Updates } from "./Updates";
+import { WAKE_NAMES, wakeNameOf } from "./voiceLogic";
 import { base64ToBlob, stopVoice } from "./voiceOutput";
 import { useEffect, useRef, useState } from "react";
 import { getBackend, isDesktop, type Connector, type ConnectorStatus, type MemoryEntry, type VoiceServerStatus } from "./backend";
@@ -698,7 +699,9 @@ export function Settings({ initialSection = "general", settings, onSaved, onClos
           </>}
           <label>Sprechpause bis zum Senden<select value={draft.speech_pause_ms ?? 1300} onChange={e => update("speech_pause_ms", Number(e.target.value))}>
             <option value={800}>Kurz · 0,8 Sekunden</option><option value={1300}>Normal · 1,3 Sekunden</option><option value={2000}>Lang · 2 Sekunden</option></select></label>
-          <label className="check"><input type="checkbox" checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> „Hey James“ – freihändig zuhören</label>
+          <label>Rufname<select value={wakeNameOf(draft.wake_name)} onChange={e => update("wake_name", e.target.value)}>
+            {Object.entries(WAKE_NAMES).map(([id, name]) => <option key={id} value={id}>Hey {name}</option>)}</select></label>
+          <label className="check"><input type="checkbox" checked={!!draft.wake_word} onChange={e => update("wake_word", e.target.checked)} /> „Hey {WAKE_NAMES[wakeNameOf(draft.wake_name)]}“ – freihändig zuhören</label>
           <p>{sttEngine === "local"
             ? "Wenn „Hey James“ oder Doppelklatschen aktiviert ist, hört James automatisch zu – auch bei minimiertem oder geschlossenem Fenster, solange James läuft. Die Aufnahmen bleiben auf diesem PC."
             : "Starten unter „Sprachoptionen“. Hörbare Aufnahmen gehen dann zur Erkennung an OpenAI."}</p>

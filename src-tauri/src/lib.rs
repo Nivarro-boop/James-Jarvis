@@ -3882,8 +3882,14 @@ fn agent_system_prompt(settings: &Settings) -> String {
     // Numeric date only: the model knows "today" without a tool call, and the prompt stays the same
     // all day, so local models keep their cache instead of re-reading every tool description.
     let now = chrono::Local::now().format("%d.%m.%Y");
+    let assistant = match settings.wake_name.as_str() {
+        "ultron" => "Ultron",
+        "friday" => "Friday",
+        "weekend" => "Weekend",
+        _ => "James",
+    };
     format!(
-        "Du bist James, ein persönlicher Sprach-Assistent auf Deutsch.\n\n\
+        "Du bist {assistant}, ein persönlicher Sprach-Assistent auf Deutsch.\n\n\
          {VOICE_RULES}\n\n\
          Code, Tabellen und Listen auf ausdrücklichen Lesewunsch zeigen, kurz ansagen. Links und IDs nur anzeigen. Einheiten und Währung nennen, Rechnungen in Worten, nie als LaTeX-Formel. Erkenne Transkriptionsfehler.\n\
          Handle bei klarer Absicht selbstständig, nenne harmlose Annahmen kurz. Frage bei Mehrdeutigkeit oder Folgen (Löschen, Überschreiben, Senden, Herunterfahren, Geld) nach und handle nur auf klaren Wunsch. Bestätige Erfolge knapp. Unterscheide Plan, Start, Erfolg und Fehler. Bei unklarem Status melde die Unsicherheit der Aktion und wiederhole sie nicht automatisch. Bezahlen und Zahlungsdaten bleiben beim Nutzer. Frage im Chat niemals nach Bankzugangsdaten.\n\
