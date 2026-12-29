@@ -522,4 +522,41 @@ mod tests {
             }
         }
     }
+
+    /// Misst Laden und Erkennen mit verschieden vielen Threads. Braucht Whisper und eine Windows-Stimme.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn timing() {
+        let clip = |text: &str| {
+            let wav = super::super::windows_tts::synthesize(text, "", "", 1.0).unwrap();
+            let pcm = super::super::audio::decode(wav).unwrap();
+            super::super::audio::resample_mono(&pcm, SAMPLE_RATE as u32)
+        };
+        let short = clip("Wie wird das Wetter morgen in Wien?");
+        let long = clip("Erinnere mich morgen um acht an den Zahnarzt, schreib danach eine E-Mail an Anna und sag ihr, dass ich erst am Nachmittag Zeit habe.");
+        for files in [&files::WHISPER, &files::WHISPER_SMALL] {
+            for threads in [4, 8, 12, 16] {
+                let start = std::time::Instant::now();
+                let mut model = Model::load(files, threads).unwrap();
+                let load = start.elapsed();
+                let mut times = Vec::new();
+                for audio in [&short, &short, &short, &long, &long] {
+                    let start = std::time::Instant::now();
+                    model.recognize(audio).unwrap();
+                    times.push(start.elapsed().as_millis());
+                }
+                let start = std::time::Instant::now();
+                let mel = log_mel(&short);
+                let mel_time = start.elapsed();
+                let features = Tensor::from_array(([1usize, N_MELS, FRAMES], mel)).unwrap();
+                let start = std::time::Instant::now();
+                model
+                    .encoder
+                    .run(ort::inputs!["input_features" => features])
+                    .unwrap();
+                println!("{} {threads} Threads: laden {load:?}, kurz/kurz/kurz/lang/lang {times:?} ms, Mel {mel_time:?}, Encoder {:?}", files.name, start.elapsed());
+            }
+        }
+    }
 }

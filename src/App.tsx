@@ -6,7 +6,9 @@ import { isSpeaking, outputLevel } from "./voiceOutput";
 import { Confirmation } from "./Confirmation";
 import { miniArgument } from "./miniLogic";
 import { LiveVoice } from "./LiveVoice";
-import { EnduranceLive, EnduranceSetup } from "./Endurance";
+import { EnduranceLive } from "./Endurance";
+import { WAKE_NAMES, wakeNameOf } from "./voiceLogic";
+import { AssistantName } from "./AssistantName";
 import { DEFAULT_ENDURANCE, enduranceArgument, type EnduranceLimits } from "./enduranceLogic";
 import { VoiceControl } from "./VoiceControl";
 import type { SettingsSection } from "./Settings";
@@ -23,7 +25,7 @@ import { FILE_CARDS_PROMPT } from "./learnLogic";
 import { track } from "./telemetry";
 import { TelemetryConsent } from "./TelemetryConsent";
 
-import { ScanEye, AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, Mic, Minus, Paperclip, Plus, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
+import { ScanEye, AudioLines, Check, Copy, Cpu, Ellipsis, Zap, GraduationCap, ImagePlus, Keyboard, ListChecks, Mic, Minus, Paperclip, QrCode, SendHorizontal, SlidersHorizontal, Square, SquareSlash, Timer, TrendingUp, Volume2, VolumeX, WalletCards, X } from "lucide-react";
 import { AttachmentTray, MessageAttachments, RouteNote, fileBase64, useAttachments } from "./Attachments";
 import { ACCEPTED_ATTR, attachmentTotalProblem } from "./attachmentLogic";
 import { commandQuery, findComposerCommand, matchingComposerCommands, qrArgument, type ComposerCommand } from "./composerCommands";
@@ -63,7 +65,7 @@ const VOICE_ACTION = {
   wait: "Bitte warten …", cancel: "Antwort stoppen", silence: "Vorlesen stoppen",
   setup: "Mikrofon einrichten", start: "Sprechen", finish: "Aufnahme abschließen",
   opening: "Mikrofon wird geöffnet …", transcribing: "Sprache wird erkannt …",
-  endWake: "„Hey James“ beenden", endClap: "Klatschmodus beenden",
+  endWake: "Zuhören beenden", endClap: "Klatschmodus beenden",
 };
 
 function voiceAction(store: ReturnType<typeof useStore.getState>): keyof typeof VOICE_ACTION {
@@ -126,7 +128,7 @@ function Welcome({ onActivate, live, paused, firstTime }: {
   const available = suggestions.filter(item => !item.permission || settings.tool_permissions?.[item.permission] !== false);
   const send = (prompt: string) => void useStore.getState().send(prompt).catch(() => {});
   return <div className="welcome">
-    <div className="welcome-orb"><LiveOrb size={300} live={live} paused={paused} onActivate={onActivate} /></div>
+    <div className="welcome-orb"><LiveOrb size={248} live={live} paused={paused} onActivate={onActivate} /></div>
     <h1 id="welcome-title">{live ? "James Live" : greeting(now.getHours(), settings.user_name)}</h1>
     {!live && firstTime && <p className="hero-hint">Tipp auf die Kugel und sprich – oder schreib unten.</p>}
     {!live && firstTime && <div className="suggestions" aria-label="Vorschläge">
@@ -180,7 +182,7 @@ const Answer = memo(function Answer({ message, last, live }: { message: ChatMess
   };
   return (
     <div className="answer">
-      <span className="speaker-name"><AudioLines aria-hidden="true" />James</span>
+      <span className="speaker-name"><AudioLines aria-hidden="true" /><AssistantName /></span>
       {message.text && <Suspense fallback={<div className="jarvis" style={{ whiteSpace: "pre-wrap" }}>{message.text}</div>}>
         <AnswerText text={message.text} onInteract={openLink} />
         <Cinema message={message} last={last} />
@@ -361,13 +363,14 @@ function AutoChip({ disabled }: { disabled: boolean }) {
   </button>;
 }
 
-function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMini, onQr }: {
+function VoiceDock({ live, onLive, suspended, onSetup, onJobs, onMini, onQr }: {
   live: boolean; onLive: (active: boolean) => void; suspended: boolean;
-  onSetup: () => void; onHistory: () => void; onJobs: () => void; onMini: (task: string) => void; onQr: (link: string) => void;
+  onSetup: () => void; onJobs: () => void; onMini: (task: string) => void; onQr: (link: string) => void;
 }) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const [budget, setBudget] = useState<EnduranceLimits | null>(null);
+  const assistant = useStore(s => WAKE_NAMES[wakeNameOf(s.settings.wake_name)]);
   const progress = useStore(s => s.endurance);
   const enduranceText = enduranceArgument(text);
   const limits = budget ?? (enduranceText ? DEFAULT_ENDURANCE : null);
@@ -534,12 +537,12 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMini
       attach.consumeSent(submittedIds);
     } catch { /* Fehlermeldung zeigt der Store */ }
   };
-  const placeholder = limits ? "Was soll James für dich erledigen?" : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
+  const placeholder = limits ? `Ausdauer: Was soll ${assistant} erledigen?` : recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : action === "cancel" ? "James denkt nach …" : "Frag James etwas …";
   const canAttach = !live && !suspended && !confirming;
   const showField = !live && (limits !== null || typing || !micOn || text.length > 0 || attach.files.length > 0 || commands.length > 0);
   const voiceHint = recording ? "Ich höre zu …" : action === "transcribing" ? "Sprache wird erkannt …" : busy ? "James denkt nach …"
-    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? "Sag „Hey James“ oder klatsche zweimal"
-    : mode !== "off" ? "Sag „Hey James“ und dann deine Frage" : "Tippe aufs Mikrofon und sprich";
+    : mode === "clap" ? "Zweimal kurz klatschen" : mode === "wake" && dualWake ? `Sag „Hey ${assistant}“ oder klatsche zweimal`
+    : mode !== "off" ? `Sag „Hey ${assistant}“ und dann deine Frage` : "Tippe aufs Mikrofon und sprich";
   return <footer className="voice-dock" aria-label="Eingabe" onKeyDown={event => {
     if (!composing.current && !event.nativeEvent.isComposing && event.key === "Escape" && menu && !live && !busy && mode === "off" && !isSpeaking()) {
       event.preventDefault();
@@ -551,11 +554,6 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMini
     {download !== null && <p className="composer-note" role="status">Stimme {download.label} wird geladen … {Math.round(download.part * 100)} %
       <progress max={1} value={download.part} /></p>}
     {progress && <EnduranceLive progress={progress} onJobs={onJobs} />}
-    {!live && !busy && limits && <EnduranceSetup limits={limits} onChange={setBudget} onClose={() => {
-      if (enduranceText !== null) updateText(enduranceText);
-      setBudget(null);
-      startTyping();
-    }} />}
     <AttachmentTray files={attach.files} onRemove={attach.remove} />
     {attach.ready.length > 0 && !text.trim() && !live && <div className="attach-quick">
       <button type="button" className="chip" disabled={busy || suspended || confirming || attach.reading} onClick={() => void submit(FILE_CARDS_PROMPT)}
@@ -665,17 +663,17 @@ function VoiceDock({ live, onLive, suspended, onSetup, onHistory, onJobs, onMini
       <VoiceControl suspended={suspended || live} menuOpen={optionsOpen && !live} />
       <div className="voice-options" hidden={!optionsOpen}>
         {canGoLive && <LiveVoice available={canGoLive} suspended={suspended || busy || confirming || capturing} onActive={onLive} />}
-        {/* Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
+        {/* Verlauf, Modelle, Gedächtnis, Lernen, Konto und Einstellungen stehen in der Leiste links; hier nur, was dort fehlt. */}
         {!live && <button type="button" className="chip" disabled={busy || suspended || confirming}
-          aria-pressed={!!limits} onClick={() => { setMenu(false); setBudget(limits ?? DEFAULT_ENDURANCE); startTyping(); }}>Ausdauer</button>}
+          aria-pressed={!!limits} title={limits ? "Ausdauer ausschalten" : "Gründlich arbeiten, bis das Ergebnis fertig ist"}
+          onClick={() => { setMenu(false); if (limits && enduranceText !== null) updateText(enduranceText); setBudget(limits ? null : DEFAULT_ENDURANCE); startTyping(); }}><Timer aria-hidden="true" />Ausdauer</button>}
         {isDesktop && !live && <button type="button" className="chip" disabled={busy || suspended || confirming || capturing} onClick={() => { setMenu(false); onMini(""); }}><ScanEye />James Mini</button>}
-        {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}>QR-Code</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onHistory(); }}>Verlauf</button>}
-        {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}>Aufträge</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}>Befehle</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); runAppCommand("wallet"); }}>Apple Wallet</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); track("open:money_engine"); openMoneyEngine(); }}>Money Engine</button>}
-        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onSetup(); }}>Stimme und Mikrofon</button>}
+        {!live && <button type="button" className="chip" disabled={suspended || confirming} onClick={() => { setMenu(false); onQr(""); }}><QrCode aria-hidden="true" />QR-Code</button>}
+        {!live && isDesktop && <button type="button" className="chip" onClick={() => { setMenu(false); onJobs(); }}><ListChecks aria-hidden="true" />Aufträge</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); setCommandMenu("open"); setSelectedCommand(-1); startTyping(); }}><SquareSlash aria-hidden="true" />Befehle</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); runAppCommand("wallet"); }}><WalletCards aria-hidden="true" />Apple Wallet</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); track("open:money_engine"); openMoneyEngine(); }}><TrendingUp aria-hidden="true" />Money Engine</button>}
+        {!live && <button type="button" className="chip" onClick={() => { setMenu(false); onSetup(); }}><SlidersHorizontal aria-hidden="true" />Stimme und Mikrofon</button>}
         {isDesktop && <ImageText key={version} disabled={busy || live || suspended || confirming || mode !== "off"} />}
       </div>
     </div>
@@ -805,8 +803,8 @@ export function App() {
   };
 
   return (
-    <div className="app">
-      <Navigation live={live} onSettings={setOverlay} onModels={() => setOverlay("models")} onMemory={() => setOverlay("memory")}
+    <div className="app" data-tauri-drag-region>
+      <Navigation live={live} current={typeof overlay === "string" ? overlay : null} onHistory={() => setOverlay("history")} onSettings={setOverlay} onModels={() => setOverlay("models")} onMemory={() => setOverlay("memory")}
         onLearn={() => { setOverlay(null); void openLearnHub(); }} />
       <div
         className={`workspace${workspaceDragging ? " workspace-dragging" : ""}`}
@@ -850,9 +848,7 @@ export function App() {
         <main className={`stage${hasPanels ? " with-panels" : ""}${focused ? " focused" : ""}${hasMessages ? " reading" : ""}`}>
           <div className="core" hidden={!!focused}>
             {hasMessages ? <>
-              <div className="chat-heading"><LiveOrb size={72} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1>
-                <button type="button" className="chip new-chat-chip" disabled={live} title="Neues Gespräch (Strg+N)"
-                  onClick={() => { useStore.getState().focusPanel(null); void useStore.getState().clearHistory(); }}><Plus aria-hidden="true" /> Neues Gespräch</button></div>
+              <div className="chat-heading"><LiveOrb size={52} onActivate={activate} live={live} paused={suspended} /><h1>Gespräch</h1></div>
               <Caption live={live} key={conversationVersion} />
             </> : <Welcome onActivate={activate} live={live} paused={suspended} firstTime={!usedJames} />}
             <Feed key={conversationVersion} />
@@ -861,7 +857,7 @@ export function App() {
         </main>
         <TelemetryConsent hidden={!!overlay || live || !!confirm} />
         <VoiceDock live={live} onLive={setLive} suspended={listeningSuspended} onSetup={openVoiceSettings}
-          onMini={mini => setOverlay({ mini })} onQr={qr => setOverlay({ qr })} onHistory={() => setOverlay("history")} onJobs={() => setOverlay("jobs")} />
+          onMini={mini => setOverlay({ mini })} onQr={qr => setOverlay({ qr })} onJobs={() => setOverlay("jobs")} />
       </div>
       {ready && miniOpen && <Suspense fallback={<p role="status">James Mini wird geladen …</p>}>
         <Mini initial={overlay.mini} onClose={closeTool} onSettings={setOverlay} />

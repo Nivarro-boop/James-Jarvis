@@ -39,6 +39,8 @@ pub fn parse_port(text: &str) -> Option<u16> {
 fn configured_lmstudio_port(home: &Path) -> Option<u16> {
     [
         "apps/bionic/.internal/http-server-config.json",
+        // Neuere Bionic-Versionen nennen die Datei anders.
+        "apps/bionic/.internal/http-server.json",
         ".internal/http-server-config.json",
     ]
     .iter()
@@ -676,6 +678,8 @@ pub async fn discover(provider: &str, saved_port: u16) -> Result<LocalModels, St
                 if !start_lmstudio(&home).await {
                     return Err("LM Studio wurde auf diesem PC nicht gefunden. Bitte LM Studio installieren und einmal öffnen.".into());
                 }
+                // Der eben gestartete Server kann einen anderen Port gewählt haben als vorher.
+                let ports = candidate_ports(configured_lmstudio_port(&home), saved_port);
                 found = wait_for(&client, &ports).await;
             }
             found

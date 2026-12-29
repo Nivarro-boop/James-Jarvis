@@ -1,11 +1,12 @@
-// Spracherkennung rechnet in der Desktop-App nativ im Rust-Kern (nativeStt); nur ohne ihn, wie lokale Stimmen,
-// in einem eigenen Worker (voiceWorker.ts), nicht im Fenster.
+// Spracherkennung und die Stimme James rechnen in der Desktop-App nativ im Rust-Kern (nativeStt, nativeVoice);
+// nur ohne ihn, wie die übrigen lokalen Stimmen, in einem eigenen Worker (voiceWorker.ts), nicht im Fenster.
 // Nach ein bis drei Minuten ohne Aufgabe beendet James den Worker; so geben die Modelle ihren Speicher (mehrere
 // hundert MB) wirklich frei. Die nächste Aufgabe startet ihn neu und lädt das Modell aus dem Cache.
 
 import { cleanTranscript } from "./localStt";
 import { getBackend, isDesktop } from "./backend";
-import { localVoiceRemove as removeVoiceFiles } from "./localTts";
+import { isEigen, localVoiceRemove as removeVoiceFiles, localVoiceStored as voiceFilesStored } from "./localTts";
+import { jamesNativeSynthesize } from "./jamesVoice";
 import type { LocalVoice } from "./voiceChoice";
 import type { VoiceReply } from "./voiceWorker";
 
@@ -182,6 +183,11 @@ export function keepSttLoaded(on: boolean): void {
   })();
 }
 
+/** Beim Start einer Aufnahme: die genaue Erkennung laden, während noch gesprochen wird. */
+export function warmStt(): void {
+  void nativeStt().then(async ready => { if (ready) await (await getBackend()).sttNativeWarm(); }).catch(() => {});
+}
+
 /** Base64 beliebiger Bytes; in Stücken, damit große Dateien den Aufrufstapel nicht sprengen. */
 export function bytesBase64(bytes: Uint8Array): string {
   let text = "";
@@ -260,24 +266,103 @@ export async function transcribeLocally(blob: Blob, quick = false): Promise<stri
   return cleanTranscript(await stt.call<string>("stt.recognize", [audio]));
 }
 
-export function localVoiceDownload(voice: LocalVoice, onProgress?: (part: number) => void): Promise<void> {
+let voiceReady: Promise<boolean> | null = null;
+let voiceFailedAt = -Infinity;
+const IMPORT_PART = 8 * 1024 * 1024;
+
+function voiceFailed(error: unknown): void {
+  console.warn(`Native Stimme: ${String(error)} James spricht vorerst im Fenster.`);
+  voiceReady = null;
+  voiceFailedAt = Date.now();
+}
+
+/** Stimmdateien, die die Oberfläche früher geladen hat, dem Rust-Kern geben. Spart rund 400 MB Download. */
+async function importVoice(missing: [string, string][]): Promise<void> {
+  if (typeof caches === "undefined") return;
+  const backend = await getBackend();
+  for (const [file, url] of missing) {
+    const hit = await caches.match(url).catch(() => undefined);
+    if (!hit) continue;
+    const blob = await hit.blob();
+    for (let offset = 0; offset < blob.size; offset += IMPORT_PART) {
+      const part = new Uint8Array(await blob.slice(offset, offset + IMPORT_PART).arrayBuffer());
+      await backend.ttsNativeImport(file, offset, bytesBase64(part));
+    }
+  }
+}
+
+/**
+ * Stimme James im Rust-Kern: lädt in rund einer Sekunde statt vieler und bremst das Fenster nicht.
+ * false = Dateien fehlen oder der Kern kann es nicht; dann gilt der Sprach-Worker.
+ */
+function nativeVoice(): Promise<boolean> {
+  if (!isDesktop || Date.now() - voiceFailedAt < NATIVE_RETRY_MS) return Promise.resolve(false);
+  return voiceReady ??= (async () => {
+    const backend = await getBackend();
+    let missing = await backend.ttsNativeMissing();
+    if (missing.length) {
+      await importVoice(missing).catch(error => console.warn(`Stimmdateien übernehmen: ${String(error)}`));
+      missing = await backend.ttsNativeMissing();
+    }
+    // Fehlt noch etwas, beim nächsten Mal neu prüfen.
+    if (missing.length) voiceReady = null;
+    return missing.length === 0;
+  })().catch(error => { voiceFailed(error); return false; });
+}
+
+export async function localVoiceStored(voice: LocalVoice): Promise<boolean> {
+  return (isEigen(voice) && await nativeVoice()) || voiceFilesStored(voice);
+}
+
+export async function localVoiceDownload(voice: LocalVoice, onProgress?: (part: number) => void): Promise<void> {
+  if (isEigen(voice) && isDesktop) {
+    if (await nativeVoice()) return;
+    try {
+      await (await getBackend()).ttsNativeDownload(part => onProgress?.(part));
+      voiceReady = null;
+      voiceFailedAt = -Infinity;
+      return;
+    } catch (error) { voiceFailed(error); }
+  }
   return tts.call<void>("tts.download", [voice], onProgress);
 }
 
-export function localVoiceSynthesize(text: string, voice: LocalVoice, rate = 1): Promise<Blob> {
+export async function localVoiceSynthesize(text: string, voice: LocalVoice, rate = 1): Promise<Blob> {
+  if (isEigen(voice) && await nativeVoice()) {
+    const backend = await getBackend();
+    let failed = false;
+    try {
+      return await jamesNativeSynthesize(text, rate, (chunk, speed) => backend.ttsNativeSpeak(chunk, speed)
+        .catch(error => { failed = true; throw error; }));
+    } catch (error) {
+      // Text ohne sprechbaren Inhalt ist kein Fehler des Kerns.
+      if (!failed) throw error;
+      voiceFailed(error);
+    }
+  }
   return tts.call<Blob>("tts.synthesize", [text, voice, rate]);
 }
 
 /** Lädt die Stimme im Hintergrund, damit die erste Antwort nicht warten muss. */
 export function localVoiceWarmUp(voice: LocalVoice): void {
-  // Läuft die Stimme schon, kein Probesatz: Er würde den ersten echten Satz nur aufhalten.
-  if (tts.touch()) return;
-  void tts.call("tts.warm", [voice]).catch(() => {});
+  void (async () => {
+    if (isEigen(voice) && await nativeVoice()) {
+      try { await (await getBackend()).ttsNativeWarm(); return; }
+      catch (error) { voiceFailed(error); }
+    }
+    // Läuft die Stimme schon, kein Probesatz: Er würde den ersten echten Satz nur aufhalten.
+    if (tts.touch()) return;
+    await tts.call("tts.warm", [voice]);
+  })().catch(() => {});
 }
 
 /** Löscht die Dateien einer Stimme; ein geladenes Modell wird vorher beendet. */
 export async function localVoiceRemove(voice: LocalVoice): Promise<void> {
   tts.stop();
+  if (isEigen(voice) && isDesktop) {
+    voiceReady = null;
+    await (await getBackend()).ttsNativeRemove();
+  }
   await removeVoiceFiles(voice);
 }
 

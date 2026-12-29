@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CaptureEpoch, SpeechActivity, interpretWake, mightBeWake } from "../src/voiceLogic.ts";
+import { CaptureEpoch, SpeechActivity, interpretWake, mightBeWake, pauseAfter, setWakeName } from "../src/voiceLogic.ts";
 import { speechPassages } from "../src/speech.ts";
 
 test("stale captures remain invalid after a restart", () => {
@@ -414,4 +414,44 @@ test("bei überlappender Sprachausgabe sind nur Abbruchbefehle erlaubt", async (
   for (const phrase of ["Ja", "Nein", "Hey James, neues Gespräch", "Einstellungen", "Erklär mir das"]) {
     assert.equal(safeDuringPlayback(phrase), false, phrase);
   }
+});
+
+test("a finished question shortens the pause, everything else keeps it", () => {
+  assert.equal(pauseAfter("Hey James, wie spät ist es?", 1300), 800);
+  assert.equal(pauseAfter("„Wie spät ist es?“", 1300), 800);
+  assert.equal(pauseAfter("Wie spät ist es?", 800), 800);
+  assert.equal(pauseAfter("Wie spät ist es?", 2000), 2000);
+  assert.equal(pauseAfter("Hey James?", 1300), 1300);
+  assert.equal(pauseAfter("Stell einen Wecker auf sieben Uhr.", 1300), 1300);
+});
+
+test("speaking on after a pause moves the last spoken moment, noise does not", () => {
+  const speech = new SpeechActivity();
+  assert.equal(speech.lastSpeechAt, null);
+  assert.equal(speech.maybeStarting, false);
+  let now = 0;
+  speech.observe(0.1, now);
+  assert.equal(speech.maybeStarting, true);
+  now += 80;
+  for (; now < 1000; now += 80) speech.observe(0.1, now);
+  const first = speech.lastSpeechAt;
+  for (; now < 1600; now += 80) speech.observe(0.002, now);
+  assert.equal(speech.maybeStarting, false);
+  assert.equal(speech.lastSpeechAt, first);
+  assert.ok(speech.finished(now, 400));
+  speech.observe(0.1, now);
+  assert.notEqual(speech.lastSpeechAt, first);
+});
+
+test("the chosen name wakes, the others do not", () => {
+  try {
+    for (const [name, call] of [["ultron", "Hey Ulton"], ["friday", "Hey Friday"], ["weekend", "Hey Weekend"]]) {
+      setWakeName(name);
+      assert.equal(interpretWake(call + ", wie spät ist es?", 0, 1000).command, "wie spät ist es?", name);
+      assert.equal(interpretWake("Hey James, wie spät ist es?", 0, 1000).command, "", name);
+    }
+    setWakeName("friday");
+    assert.equal(interpretWake("Am Friday habe ich frei.", 0, 1000).command, "");
+  } finally { setWakeName("james"); }
+  assert.equal(interpretWake("Heyjames, hallo", 0, 1000).command, "hallo");
 });

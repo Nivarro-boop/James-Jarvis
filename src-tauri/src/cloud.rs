@@ -59,6 +59,7 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "openai_voice",
     "google_voice",
     "speech_pause_ms",
+    "wake_name",
     "self_learning",
 ];
 

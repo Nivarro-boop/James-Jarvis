@@ -3,6 +3,7 @@
 //! Das Modell bleibt geladen, solange James im Hintergrund zuhört; sonst wird es nach drei Minuten frei.
 
 use super::files::{self, ModelFiles, WHISPER, WHISPER_SMALL};
+use super::threads;
 use super::whisper::Model;
 use anyhow::{bail, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// Nach so langer Ruhe gibt James das Modell frei (außer beim Zuhören im Hintergrund).
 const IDLE: Duration = Duration::from_secs(180);
+/// Hört James auf „Hey James“, bleibt auch das genaue Modell länger: Der nächste Befehl kommt oft erst nach Minuten.
+const IDLE_LISTENING: Duration = Duration::from_secs(15 * 60);
 /// Längste Aufnahme: 30 Sekunden, mit etwas Spielraum.
 const MAX_SAMPLES: usize = super::whisper::SAMPLE_RATE * 31;
 
@@ -60,14 +63,6 @@ static KEEP: AtomicBool = AtomicBool::new(false);
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 /// Small ließ sich in diesem Start nicht laden (beschädigt oder zu wenig Speicher): Base nehmen.
 static SMALL_BROKEN: AtomicBool = AtomicBool::new(false);
-
-/// Rechen-Threads: die Hälfte der Kerne, höchstens vier. Der Rest bleibt für Oberfläche und KI.
-fn threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get() / 2)
-        .unwrap_or(2)
-        .clamp(1, 4)
-}
 
 /// Das beste vorhandene Modell: Small (versteht Deutsch viel besser), sonst Base.
 fn best() -> Option<&'static ModelFiles> {
@@ -160,12 +155,12 @@ pub fn recognize(audio: &[f32], kind: Kind) -> Result<String> {
     if audio.len() > MAX_SAMPLES {
         bail!("Die Aufnahme ist länger als 30 Sekunden.");
     }
-    let _computing = crate::priority::background();
+    let _computing = crate::priority::prompt();
     with_model(kind, |model| model.recognize(audio))
 }
 
 /// Beim Zuhören im Hintergrund: das leichte Modell sofort laden und geladen lassen. Blockiert beim Laden.
-/// Das genaue Modell lädt erst beim ersten Befehl und geht nach drei Minuten Ruhe wieder.
+/// Das genaue Modell lädt erst beim ersten Befehl und geht nach längerer Ruhe wieder.
 pub fn keep(on: bool) -> Result<()> {
     KEEP.store(on, Ordering::SeqCst);
     if on && ready() {
@@ -174,10 +169,22 @@ pub fn keep(on: bool) -> Result<()> {
     Ok(())
 }
 
+/// Lädt das genaue Modell vor, während die Aufnahme noch läuft. Blockiert beim Laden.
+pub fn warm() -> Result<()> {
+    let _computing = crate::priority::prompt();
+    with_model(Kind::Best, |_| Ok(()))
+}
+
 /// Gibt Modelle frei, die lange nicht gebraucht wurden. Läuft einmal pro Minute.
-/// Beim Zuhören im Hintergrund bleibt nur das Modell für „Hey James“.
-pub fn release_when_idle() {
+/// Beim Zuhören im Hintergrund bleibt das Modell für „Hey James“ immer, das genaue eine Weile
+/// (nicht bei `saving`, dem sparsamsten Speichermodus).
+pub fn release_when_idle(saving: bool) {
     let keep = KEEP.load(Ordering::SeqCst);
+    let idle = if keep && !saving {
+        IDLE_LISTENING
+    } else {
+        IDLE
+    };
     for place in [slot(), quick_slot()] {
         let Ok(mut slot) = place.try_lock() else {
             continue;
@@ -188,7 +195,7 @@ pub fn release_when_idle() {
         if !held
             && slot
                 .as_ref()
-                .is_some_and(|loaded| loaded.used.elapsed() > IDLE)
+                .is_some_and(|loaded| loaded.used.elapsed() > idle)
         {
             *slot = None;
         }
@@ -249,6 +256,6 @@ mod tests {
 
     #[test]
     fn threads_leave_room_for_the_rest() {
-        assert!((1..=4).contains(&threads()));
+        assert!((1..=12).contains(&threads()));
     }
 }

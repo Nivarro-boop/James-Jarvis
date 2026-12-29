@@ -13,8 +13,26 @@ export const WAKE_WINDOW_MS = 12_000;
 const GREETING = "(?:hey|hei|hi|hej|he|ey|hallo|okay|ok|o\\.k\\.)";
 const NAME = "(?:james|jame|jems|jäms|jeims|jeyms|jaims|jaimes|jaymes|jamez|dschejms|dschems|dschäims|tschejms|tschäms)";
 const HEARD = "(?:games|gaims|gems|chames|schems|jamie|jams|jens|jim'?s)";
-const WAKE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:(?:${GREETING}[\\s,!.]+)?${NAME}|${GREETING}[\\s,!.]+${HEARD})(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+/** Wählbare Rufnamen. Friday, Weekend und Ultron sind auch gewöhnliche Wörter oder Namen: Sie zählen nur mit Anrede davor. */
+export const WAKE_NAMES = { james: "James", ultron: "Ultron", friday: "Friday", weekend: "Weekend" } as const;
+export type WakeName = keyof typeof WAKE_NAMES;
+export const wakeNameOf = (value: unknown): WakeName => typeof value === "string" && Object.hasOwn(WAKE_NAMES, value) ? value as WakeName : "james";
+
+const OTHER_NAMES: Record<Exclude<WakeName, "james">, string> = {
+  ultron: "(?:ultron|ulton|ultran|ultra ?n|altron|olton|ulltron|ultrum)",
+  friday: "(?:friday|freiday|frei ?day|fry ?day|freitag|freude)",
+  weekend: "(?:weekend|week ?end|wiek ?end|wikend|weekends|wochenende)",
+};
+const wakeExpression = (name: WakeName) => new RegExp(`(?<![\\p{L}\\p{N}])${name === "james"
+  ? `(?:(?:${GREETING}[\\s,!.]*)?${NAME}|${GREETING}[\\s,!.]+${HEARD})`
+  : `${GREETING}[\\s,!.]*${OTHER_NAMES[name]}`}(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+let wakeName: WakeName = "james";
+let WAKE = wakeExpression(wakeName);
+/** Gilt ab der nächsten Erkennung. */
+export function setWakeName(value: unknown): void {
+  wakeName = wakeNameOf(value);
+  WAKE = wakeExpression(wakeName);
+}
 
 const LOOSE_GREETING = new RegExp(`(?<![\\p{L}\\p{N}])${GREETING}(?![\\p{L}\\p{N}])`, "iu");
 const LOOSE_NAME = /(?<![\p{L}\p{N}])(?:j|dsch|tsch|sch|ch|g)\p{L}{1,4}s(?![\p{L}\p{N}])/iu;
@@ -24,7 +42,7 @@ const LOOSE_NAME = /(?<![\p{L}\p{N}])(?:j|dsch|tsch|sch|ch|g)\p{L}{1,4}s(?![\p{L
  * Aufnahme noch einmal genau. Lieber einmal zu oft als ein überhörtes „Hey James“.
  */
 export function mightBeWake(text: string): boolean {
-  return WAKE.test(text) || LOOSE_GREETING.test(text) || LOOSE_NAME.test(text);
+  return WAKE.test(text) || LOOSE_GREETING.test(text) || (wakeName === "james" && LOOSE_NAME.test(text));
 }
 
 /** Kürzer gesprochen (ms) kann es kein „Hey James“ sein: Klopfen, Husten, ein Klick. */
@@ -126,9 +144,26 @@ export class SpeechActivity {
     return this.frames >= 3 && this.peakRms < 0.0001 && durationMs - this.meteredMs <= 220;
   }
 
+  /** Ein lauter Rahmen, der noch nicht als Sprache zählt: Vielleicht beginnt gerade jemand zu sprechen. */
+  get maybeStarting(): boolean { return this.lastSpeech === null && this.consecutive > 0; }
+
+  /** Letzter gesprochener Moment; null ohne Sprache. */
+  get lastSpeechAt(): number | null { return this.lastSpeech; }
+
   finished(time: number, pauseMs: number): boolean {
     return this.lastSpeech !== null && time - this.lastSpeech >= pauseMs;
   }
+}
+
+/** So lange Stille (ms), dann beginnt die Erkennung schon, während die Sprechpause noch läuft. */
+export const EARLY_RECOGNITION_MS = 300;
+const QUESTION_PAUSE_MS = 800;
+const LONGEST_SHORTENED_PAUSE_MS = 1300;
+
+/** Eine erkennbar fertige Frage braucht nicht die ganze Sprechpause. Wer „Lang“ gewählt hat, behält sie. */
+export function pauseAfter(text: string, pauseMs: number): number {
+  const question = /\?[“"»«\s]*$/u.test(text) && text.trim().split(/\s+/).length >= 4;
+  return question && pauseMs <= LONGEST_SHORTENED_PAUSE_MS ? Math.min(pauseMs, QUESTION_PAUSE_MS) : pauseMs;
 }
 
 export type CaptureMode = "off" | "once" | "wake" | "clap";
@@ -139,7 +174,7 @@ function plainWords(text: string): string[] {
   return text.toLowerCase()
     .replace(/[^\p{L}\p{N}\s']/gu, " ")
     .split(/\s+/)
-    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
+    .filter(w => w && !["bitte", "mal", "jetzt", "doch", "james", "ultron", "friday", "weekend", "hey", "danke", "gerne", "gern", "einfach"].includes(w));
 }
 
 const YES = new Set(["ja", "jawohl", "jep", "jo", "yes", "okay", "ok", "klar", "genau", "passt", "einverstanden", "erlaubt", "erlaube", "erlauben",

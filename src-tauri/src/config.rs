@@ -45,6 +45,8 @@ pub struct Settings {
     /// OpenAI model used for microphone recordings.
     pub transcription_model: String,
     pub speech_pause_ms: u16,
+    /// Rufname: james | ultron | friday | weekend
+    pub wake_name: String,
     pub speech_rate: f64,
     pub tts_engine: String,
     pub speak: bool,
@@ -109,6 +111,7 @@ impl Default for Settings {
             stt_model: "small-q5".into(),
             transcription_model: "local".into(),
             speech_pause_ms: 1300,
+            wake_name: "james".into(),
             speech_rate: 1.0,
             // Eigene lokale Stimme James: deutsche Aussprache, kein Text geht ins Netz.
             tts_engine: "james".into(),
@@ -200,6 +203,12 @@ impl Settings {
         }
         if !(0.75..=1.5).contains(&self.speech_rate) {
             anyhow::bail!("Ungültiges Sprechtempo.");
+        }
+        if !matches!(
+            self.wake_name.as_str(),
+            "james" | "ultron" | "friday" | "weekend"
+        ) {
+            anyhow::bail!("Unbekannter Rufname.");
         }
         if !matches!(self.speech_pause_ms, 800 | 1300 | 2000) {
             anyhow::bail!("Ungültige Länge der Sprechpause.");

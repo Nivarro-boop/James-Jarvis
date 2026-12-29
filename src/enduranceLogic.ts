@@ -5,7 +5,8 @@ export type EnduranceProgress = {
   plan: string; draft: string; summary?: string;
 };
 
-export const DEFAULT_ENDURANCE: EnduranceLimits = { minutes: 30, tokens: 250_000 };
+/** Obergrenze, kein Ziel: James hört auf, sobald das Ergebnis steht und geprüft ist. */
+export const DEFAULT_ENDURANCE: EnduranceLimits = { minutes: 60, tokens: 500_000 };
 export const DURATIONS = [5, 15, 30, 60, 120, 240];
 export const TOKEN_BUDGETS = [50_000, 100_000, 250_000, 500_000, 1_000_000, 2_000_000];
 

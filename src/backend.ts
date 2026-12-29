@@ -155,6 +155,17 @@ interface Backend {
   /** 16-kHz-Mono als Base64 (Float32, Little Endian). */
   sttNativeRecognize(audio: string, quick?: boolean): Promise<string>;
   sttNativeKeep(on: boolean): Promise<void>;
+  /** Lädt die genaue Erkennung vor, während noch aufgenommen wird. */
+  sttNativeWarm(): Promise<void>;
+  /** Native Stimme James im Rust-Kern: fehlende Dateien [Datei, Adresse im Zwischenspeicher]. */
+  ttsNativeMissing(): Promise<[string, string][]>;
+  /** Ein Stück einer Stimmdatei (Base64) ab `offset`; true = Datei vollständig. */
+  ttsNativeImport(file: string, offset: number, data: string): Promise<boolean>;
+  ttsNativeDownload(onProgress: (part: number) => void): Promise<void>;
+  /** Abtastrate (u32) und danach Mono-Samples (f32), Little Endian. */
+  ttsNativeSpeak(text: string, speed: number): Promise<ArrayBuffer>;
+  ttsNativeWarm(): Promise<void>;
+  ttsNativeRemove(): Promise<void>;
   previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
   synthesizeSpeech(text: string): Promise<string>;
   /** Lokaler Stimm-Server (Qwen3-TTS auf der Grafikkarte). */
@@ -289,6 +300,13 @@ async function realBackend(): Promise<Backend> {
     sttNativePrepare: () => invoke("stt_native_prepare"),
     sttNativeRecognize: (audio, quick = false) => invoke("stt_native_recognize", { audio, quick }),
     sttNativeKeep: on => invoke("stt_native_keep", { on }),
+    sttNativeWarm: () => invoke("stt_native_warm"),
+    ttsNativeMissing: () => invoke("tts_native_missing"),
+    ttsNativeImport: (file, offset, data) => invoke("tts_native_import", { file, offset, data }),
+    ttsNativeDownload: onProgress => invoke("tts_native_download", { progress: new core.Channel<number>(onProgress) }),
+    ttsNativeSpeak: (text, speed) => invoke("tts_native_speak", { text, speed }),
+    ttsNativeWarm: () => invoke("tts_native_warm"),
+    ttsNativeRemove: () => invoke("tts_native_remove"),
     previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),
     synthesizeSpeech: (text) => invoke("synthesize_speech", { text }),
     voiceServerStatus: () => invoke("voice_server_status"),

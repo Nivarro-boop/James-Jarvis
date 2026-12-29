@@ -45,6 +45,13 @@ export function Models({ onClose }: { onClose: () => void }) {
   const [chatModels, setChatModels] = useState<{ slug: string; display_name: string }[]>([]);
   const [addingKey, setAddingKey] = useState<KeyProvider | null>(null);
   const [keyInput, setKeyInput] = useState("");
+  /** Modelle aus Bionic bzw. LM Studio; null = dort nichts gefunden. */
+  const [bionic, setBionic] = useState<{ port: number; models: string[] } | null>(null);
+  useEffect(() => {
+    let current = true;
+    void getBackend().then(b => b.localModels("lmstudio")).then(found => { if (current) setBionic(found); }).catch(() => {});
+    return () => { current = false; };
+  }, []);
   const active = settings.provider === "local" ? settings.models?.local || STANDARD_MODEL : "";
   const mode = asMemoryMode(settings.memory_mode);
 
@@ -260,6 +267,17 @@ export function Models({ onClose }: { onClose: () => void }) {
                 </span>}
             </li>)}</ul>}
           {files.some(f => compressible(f.quant)) && <p className="muted models-footnote">Komprimieren geht bei Modellen in F16, BF16 oder F32. Die empfohlenen Modelle sind schon komprimiert (4 Bit).</p>}
+        </section>}
+
+        {bionic && bionic.models.length > 0 && <section className="models-section">
+          <h3>Aus Bionic / LM Studio <small>schon heruntergeladen; Bionic rechnet</small></h3>
+          <ul className="models-list">{bionic.models.map(model => <li key={model} className={settings.provider === "lmstudio" && settings.models?.lmstudio === model ? "active" : ""}>
+            <span className="models-name"><strong>{model}</strong></span>
+            <span className="setting-actions">{settings.provider === "lmstudio" && settings.models?.lmstudio === model
+              ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
+              : <button type="button" disabled={busy} onClick={() => void act(() => saveSettings({ provider: "lmstudio", lmstudio_port: bionic.port,
+                models: { ...useStore.getState().settings.models, lmstudio: model } }), `James antwortet jetzt mit ${model} über Bionic.`)}>Verwenden</button>}</span>
+          </li>)}</ul>
         </section>}
 
         {onlineView()}

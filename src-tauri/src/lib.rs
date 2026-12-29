@@ -1903,6 +1903,108 @@ async fn stt_native_keep(on: bool) -> Result<(), String> {
     }
 }
 
+/// Lädt die genaue Erkennung vor, während James noch aufnimmt.
+#[tauri::command]
+async fn stt_native_warm() -> Result<(), String> {
+    #[cfg(feature = "native-voice")]
+    return crate::runtime::spawn_blocking(voice::stt::warm)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string());
+    #[cfg(not(feature = "native-voice"))]
+    Ok(())
+}
+
+/// Native Stimme James: fehlende Dateien mit der Adresse im Zwischenspeicher der Oberfläche. Leer = bereit.
+#[tauri::command]
+fn tts_native_missing() -> Result<Vec<(String, String)>, String> {
+    #[cfg(feature = "native-voice")]
+    return Ok(voice::tts::missing());
+    #[cfg(not(feature = "native-voice"))]
+    Err("Die native Stimme ist in diesem Build nicht enthalten.".into())
+}
+
+/// Übernimmt ein Stück einer Stimmdatei aus dem Zwischenspeicher der Oberfläche (Base64).
+#[tauri::command]
+async fn tts_native_import(file: String, offset: u64, data: String) -> Result<bool, String> {
+    #[cfg(feature = "native-voice")]
+    {
+        use base64::Engine as _;
+        if data.len() > 24_000_000 {
+            return Err("Das Dateistück ist zu groß.".into());
+        }
+        crate::runtime::spawn_blocking(move || {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|e| e.to_string())?;
+            voice::tts::import(&file, offset, &bytes).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(feature = "native-voice"))]
+    {
+        let _ = (file, offset, data);
+        Err("Die native Stimme ist in diesem Build nicht enthalten.".into())
+    }
+}
+
+/// Lädt die fehlenden Stimmdateien; `progress` erhält 0 bis 1.
+#[tauri::command]
+async fn tts_native_download(progress: tauri::ipc::Channel<f32>) -> Result<(), String> {
+    #[cfg(feature = "native-voice")]
+    return voice::tts::download(|part| {
+        let _ = progress.send(part);
+    })
+    .await
+    .map_err(|e| e.to_string());
+    #[cfg(not(feature = "native-voice"))]
+    {
+        let _ = progress;
+        Err("Die native Stimme ist in diesem Build nicht enthalten.".into())
+    }
+}
+
+/// Spricht einen aufbereiteten Abschnitt: Abtastrate (u32) und Mono-Samples (f32) als Bytes, Little Endian.
+#[tauri::command]
+async fn tts_native_speak(text: String, speed: f32) -> Result<tauri::ipc::Response, String> {
+    #[cfg(feature = "native-voice")]
+    return crate::runtime::spawn_blocking(move || voice::tts::speak(&text, speed))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string());
+    #[cfg(not(feature = "native-voice"))]
+    {
+        let _ = (text, speed);
+        Err("Die native Stimme ist in diesem Build nicht enthalten.".into())
+    }
+}
+
+/// Lädt die Stimme vor, sobald eine Antwort absehbar ist.
+#[tauri::command]
+async fn tts_native_warm() -> Result<(), String> {
+    #[cfg(feature = "native-voice")]
+    return crate::runtime::spawn_blocking(voice::tts::warm)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string());
+    #[cfg(not(feature = "native-voice"))]
+    Err("Die native Stimme ist in diesem Build nicht enthalten.".into())
+}
+
+/// Löscht die Dateien der nativen Stimme.
+#[tauri::command]
+async fn tts_native_remove() -> Result<(), String> {
+    #[cfg(feature = "native-voice")]
+    return crate::runtime::spawn_blocking(voice::tts::remove)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string());
+    #[cfg(not(feature = "native-voice"))]
+    Ok(())
+}
+
 #[tauri::command]
 async fn transcribe_audio(
     state: State<'_, AppState>,
@@ -3780,8 +3882,14 @@ fn agent_system_prompt(settings: &Settings) -> String {
     // Numeric date only: the model knows "today" without a tool call, and the prompt stays the same
     // all day, so local models keep their cache instead of re-reading every tool description.
     let now = chrono::Local::now().format("%d.%m.%Y");
+    let assistant = match settings.wake_name.as_str() {
+        "ultron" => "Ultron",
+        "friday" => "Friday",
+        "weekend" => "Weekend",
+        _ => "James",
+    };
     format!(
-        "Du bist James, ein persönlicher Sprach-Assistent auf Deutsch.\n\n\
+        "Du bist {assistant}, ein persönlicher Sprach-Assistent auf Deutsch.\n\n\
          {VOICE_RULES}\n\n\
          Code, Tabellen und Listen auf ausdrücklichen Lesewunsch zeigen, kurz ansagen. Links und IDs nur anzeigen. Einheiten und Währung nennen, Rechnungen in Worten, nie als LaTeX-Formel. Erkenne Transkriptionsfehler.\n\
          Handle bei klarer Absicht selbstständig, nenne harmlose Annahmen kurz. Frage bei Mehrdeutigkeit oder Folgen (Löschen, Überschreiben, Senden, Herunterfahren, Geld) nach und handle nur auf klaren Wunsch. Bestätige Erfolge knapp. Unterscheide Plan, Start, Erfolg und Fehler. Bei unklarem Status melde die Unsicherheit der Aktion und wiederhole sie nicht automatisch. Bezahlen und Zahlungsdaten bleiben beim Nutzer. Frage im Chat niemals nach Bankzugangsdaten.\n\
@@ -3843,7 +3951,15 @@ fn start_background(state: &AppState) {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 #[cfg(feature = "native-voice")]
-                voice::stt::release_when_idle();
+                {
+                    let saving = local_llm::memory_mode() == local_llm::MemoryMode::Extra;
+                    // Wartet, falls James gerade spricht; darum nicht im Takt der übrigen Aufgaben.
+                    let _ = crate::runtime::spawn_blocking(move || {
+                        voice::stt::release_when_idle(saving);
+                        voice::tts::release_when_idle(saving);
+                    })
+                    .await;
+                }
                 services.autopilot_tick().await;
                 services.engine_tick().await;
             }
@@ -3969,6 +4085,13 @@ pub fn run() {
             stt_native_prepare,
             stt_native_recognize,
             stt_native_keep,
+            stt_native_warm,
+            tts_native_missing,
+            tts_native_import,
+            tts_native_download,
+            tts_native_speak,
+            tts_native_warm,
+            tts_native_remove,
             preview_voice,
             synthesize_speech,
             voice_server_status,

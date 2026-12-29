@@ -19,9 +19,8 @@ Lizenz: Slint ist für Desktop-Programme kostenlos (Royalty-free License 2.0), w
   `desktop.rs` (Infobereich, Tastenkürzel, Mitteilungen), `voice/player.rs` und an fünf Stellen
   in `tauri::async_runtime::spawn`.
 - Alles, was der Kern der Oberfläche meldet, läuft über einen Typ: `events::UiEvent`.
-- Stimme (Mikrofon, Wake-Word, Whisper, Supertonic, Piper, Kokoro) läuft heute im WebView
-  (WebAssembly). Eine native Fassung in Rust ist begonnen (`src-tauri/src/voice/`, ONNX Runtime
-  über `ort`, Wiedergabe über `rodio`).
+- Stimme: Whisper und Supertonic (James) rechnen im Rust-Kern (`src-tauri/src/voice/`, ONNX Runtime
+  über `ort`). Mikrofon, Wake-Word, Wiedergabe, Piper und Kokoro laufen heute im WebView.
 
 ## Etappen
 

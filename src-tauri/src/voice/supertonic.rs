@@ -306,4 +306,30 @@ mod tests {
         println!("{secs:.2} s Audio in {:?}", start.elapsed());
         assert!(secs > 1.0);
     }
+
+    /// Misst Laden und Sprechen mit verschieden vielen Threads. Braucht die geladene Stimme James.
+    #[test]
+    #[ignore]
+    fn timing() {
+        for threads in [4, 8, 12, 16] {
+            let start = std::time::Instant::now();
+            let mut model = Model::load(threads).unwrap();
+            let load = start.elapsed();
+            let mut times = Vec::new();
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                let wav = model
+                    .speak(
+                        "<de>Morgen wird es in Wien sonnig, bei bis zu achtzehn Grad.</de>",
+                        BASE_SPEED,
+                    )
+                    .unwrap();
+                times.push(start.elapsed().as_millis());
+                if times.len() == 1 {
+                    println!("{:.2} s Audio", wav.len() as f32 / model.sample_rate as f32);
+                }
+            }
+            println!("{threads} Threads: laden {load:?}, sprechen {times:?} ms");
+        }
+    }
 }

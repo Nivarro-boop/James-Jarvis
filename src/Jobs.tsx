@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { EnduranceJob } from "./Endurance";
 import { getBackend } from "./backend";
@@ -73,7 +74,7 @@ export function Jobs({ onClose }: { onClose: () => void }) {
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="settings-heading">
       <h2 id="jobs-title">Aufträge</h2>
-      <button type="button" onClick={onClose} aria-label="Schließen">×</button>
+      <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen"><X aria-hidden="true" /></button>
     </div>
     {loadError && <p className="settings-error" role="alert">{loadError}</p>}
     {actionError && <p className="settings-error" role="alert">{actionError}</p>}

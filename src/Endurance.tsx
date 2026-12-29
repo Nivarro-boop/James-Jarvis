@@ -1,6 +1,6 @@
 import { PROVIDER_LABELS } from "./attachmentLogic";
 import { useEffect, useState } from "react";
-import { ListChecks, Pause, Square, Timer, X } from "lucide-react";
+import { ListChecks, Pause, Square, Timer } from "lucide-react";
 import { isDesktop } from "./backend";
 import { useStore } from "./store";
 import { DURATIONS, TOKEN_BUDGETS, durationLabel, elapsedLabel, tokenLabel, type EnduranceLimits, type EnduranceProgress } from "./enduranceLogic";
@@ -17,20 +17,6 @@ function Budget({ limits, onChange }: LimitsProps) {
       {TOKEN_BUDGETS.map(value => <option value={value} key={value}>{tokenLabel(value)} Tokens</option>)}
     </select>
   </div>;
-}
-
-export function EnduranceSetup({ limits, onChange, onClose }: LimitsProps & { onClose: () => void }) {
-  const saved = useStore(s => s.settings.save_history !== false);
-  const demo = useStore(s => !isDesktop || s.settings.provider === "mock");
-  return <section className="endurance-box" aria-label="Ausdauer für die nächste Texteingabe">
-    <div className="endurance-row">
-      <strong><Timer aria-hidden="true" />Ausdauer</strong>
-      <Budget limits={limits} onChange={onChange} />
-      <button type="button" className="icon-btn" onClick={onClose} aria-label="Ausdauer ausschalten" title="Ausdauer ausschalten"><X /></button>
-    </div>
-    <p>Nur für diese Texteingabe. {demo ? "Demo ohne echte KI-Prüfung." : "Die Tokens sind geschätzt. Online können Kosten entstehen."}
-      {isDesktop && (saved ? " Fortsetzen über /jobs." : " Ohne Verlauf ist kein Fortsetzen möglich.")}</p>
-  </section>;
 }
 
 export function EnduranceLive({ progress, onJobs }: { progress: EnduranceProgress; onJobs: () => void }) {
