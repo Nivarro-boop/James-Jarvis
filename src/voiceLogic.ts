@@ -126,9 +126,26 @@ export class SpeechActivity {
     return this.frames >= 3 && this.peakRms < 0.0001 && durationMs - this.meteredMs <= 220;
   }
 
+  /** Ein lauter Rahmen, der noch nicht als Sprache zählt: Vielleicht beginnt gerade jemand zu sprechen. */
+  get maybeStarting(): boolean { return this.lastSpeech === null && this.consecutive > 0; }
+
+  /** Letzter gesprochener Moment; null ohne Sprache. */
+  get lastSpeechAt(): number | null { return this.lastSpeech; }
+
   finished(time: number, pauseMs: number): boolean {
     return this.lastSpeech !== null && time - this.lastSpeech >= pauseMs;
   }
+}
+
+/** So lange Stille (ms), dann beginnt die Erkennung schon, während die Sprechpause noch läuft. */
+export const EARLY_RECOGNITION_MS = 300;
+const QUESTION_PAUSE_MS = 800;
+const LONGEST_SHORTENED_PAUSE_MS = 1300;
+
+/** Eine erkennbar fertige Frage braucht nicht die ganze Sprechpause. Wer „Lang“ gewählt hat, behält sie. */
+export function pauseAfter(text: string, pauseMs: number): number {
+  const question = /\?[“"»«\s]*$/u.test(text) && text.trim().split(/\s+/).length >= 4;
+  return question && pauseMs <= LONGEST_SHORTENED_PAUSE_MS ? Math.min(pauseMs, QUESTION_PAUSE_MS) : pauseMs;
 }
 
 export type CaptureMode = "off" | "once" | "wake" | "clap";

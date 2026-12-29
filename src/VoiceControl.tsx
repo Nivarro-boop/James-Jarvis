@@ -5,7 +5,7 @@ import { DEFAULT_ENDURANCE, spokenEndurance } from "./enduranceLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
-import { CaptureEpoch, DoubleClap, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, interpretWake, mightBeWake, safeDuringPlayback, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { CaptureEpoch, DoubleClap, EARLY_RECOGNITION_MS, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, interpretWake, mightBeWake, pauseAfter, safeDuringPlayback, type CaptureMode, type VoicePhase } from "./voiceLogic";
 
 /** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
 const FOLLOW_UP_MS = 8000;
@@ -13,6 +13,19 @@ const FOLLOW_UP_MS = 8000;
 const COMMAND_MAX_MS = 2500;
 /** Längste Aufnahme. Auch bei Dauerrauschen endet sie spätestens hier und wird erkannt. */
 const MAX_RECORDING_MS = 30_000;
+/** Beginnt genau am Ende des Zeitfensters jemand zu sprechen, wartet James so lange, statt das erste Wort abzuschneiden. */
+const ONSET_GRACE_MS = 300;
+/** So oft je Aufnahme rechnet die Erkennung schon in einer Sprechpause; viele Denkpausen kosten sonst nur Rechenzeit. */
+const MAX_EARLY_RUNS = 8;
+
+/** Erkennung, die schon in der Sprechpause begann. Gilt nur, wenn danach nichts mehr gesagt wurde. */
+interface EarlyText {
+  spokenUntil: number | null;
+  quick: boolean;
+  /** null = fehlgeschlagen; dann wird die fertige Aufnahme erkannt. */
+  text: Promise<string | null>;
+  pauseMs: number | null;
+}
 
 function encode(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -181,6 +194,10 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
       let noiseFloor: number | undefined;
       /** James sprach während der laufenden Aufnahme. */
       let echo = false;
+      let early: EarlyText | null = null;
+      let startEarly: (() => void) | null = null;
+      /** Beim Warten auf „Hey James“ genügt zuerst die leichte Erkennung. */
+      const onlyWaiting = () => nextMode === "wake" && !armedUntil.current && !confirmPending() && !responsePending();
       // Metering is optional: a missing AudioContext must not prevent recording.
       try {
         const context = new AudioContext();
@@ -233,7 +250,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
             if (recording && context.state === "running") {
               speech.observe(rms, now);
               if (speech.detected && isSpeaking()) echo = true;
-              if (speech.finished(now, pauseMs)) recorder.current?.stop();
+              if (early && early.spokenUntil !== speech.lastSpeechAt) early = null;
+              if (!early && speech.finished(now, EARLY_RECOGNITION_MS)) startEarly?.();
+              if (speech.finished(now, early?.pauseMs ?? pauseMs)) recorder.current?.stop();
             }
             // In Zwanzigstel-Stufen: Gleiche Werte lösen kein neues Zeichnen aus.
             const value = recording ? Math.round(Math.min(1, rms * 5) * 20) / 20 : 0;
@@ -257,17 +276,42 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         }
         const recording = new MediaRecorder(stream.current);
         recorder.current = recording;
-        speech = new SpeechActivity(noiseFloor);
+        // Eigener Verweis: Die nächste Aufnahme ersetzt `speech`, während diese noch erkannt wird.
+        const spoken = speech = new SpeechActivity(noiseFloor);
         echo = false;
         const captureStart = Date.now();
         const meterStart = performance.now();
         const chunks: Blob[] = [];
-        recording.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        let partArrived: (() => void) | null = null;
+        recording.ondataavailable = e => { if (e.data.size) chunks.push(e.data); partArrived?.(); partArrived = null; };
+        early = null;
+        let earlyRuns = 0;
+        startEarly = () => {
+          // Bei OpenAI kostet jede Erkennung Geld; während einer Antwort oder Freigabe ist die Aufnahme oft Echo.
+          if (!localStt || earlyRuns >= MAX_EARLY_RUNS || recording.state !== "recording" || responsePending() || confirmPending()) return;
+          const quick = onlyWaiting();
+          if (quick && speech.spokenMs < MIN_WAKE_SPEECH_MS) return;
+          earlyRuns++;
+          const part = new Promise<void>(resolve => { partArrived = resolve; });
+          recording.requestData();
+          const attempt: EarlyText = { spokenUntil: speech.lastSpeechAt, quick, pauseMs: null, text: Promise.resolve(null) };
+          attempt.text = part
+            .then(() => understand(new Blob(chunks, { type: recording.mimeType || "audio/webm" }), quick, () => active() && attempt.spokenUntil === spoken.lastSpeechAt))
+            .then(text => { attempt.pauseMs = pauseAfter(text, pauseMs); return text; })
+            .catch(() => null);
+          early = attempt;
+        };
         recording.onerror = () => failCapture("Die Mikrofonaufnahme ist fehlgeschlagen.");
         recording.onstop = async () => {
           if (!active()) return;
           if (timer.current) clearTimeout(timer.current);
           timer.current = null;
+          // Jetzt festhalten: Die nächste Aufnahme setzt beides zurück.
+          const prepared = early?.spokenUntil === speech.lastSpeechAt ? early : null;
+          const hear = async (blob: Blob, quick = false) => {
+            const text = prepared && (quick || !prepared.quick) ? await prepared.text : null;
+            return text ?? (active() ? await understand(blob, quick, active) : "");
+          };
           if (restartAfterClap) {
             restartAfterClap = false;
             if (!responsePending() && !confirmPending()) {
@@ -298,7 +342,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           const heardEcho = echo || isSpeaking();
           if (nextMode === "wake") noiseFloor = speech.noiseFloor;
           // Ohne Anrede, Freigabe oder laufende Antwort zählt nur, was lang genug für „Hey James“ ist.
-          const waiting = !armedUntil.current && !confirmPending() && !responsePending();
+          const waiting = onlyWaiting();
           if (nextMode === "wake" && (speech.detected === false || (waiting && speech.spokenMs < MIN_WAKE_SPEECH_MS)
             || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
             if (Date.now() >= armedUntil.current) armedUntil.current = 0;
@@ -317,8 +361,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
               if (!active()) return;
               // Beim Warten erst die leichte Erkennung; klingt es nach „Hey James“, dieselbe Aufnahme genau.
               const quick = waiting && Date.now() >= armedUntil.current;
-              let text = await recognize(blob, quick);
-              if (quick && text && mightBeWake(text) && active()) text = await recognize(blob);
+              const text = await hear(blob, quick);
               if (!active()) return;
               if (heardEcho) {
                 if (safeDuringPlayback(text)) await handleSpoken(text, true);
@@ -340,7 +383,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           try {
             const blob = new Blob(chunks, { type: recording.mimeType || "audio/webm" });
             if (!blob.size) throw new Error("Keine Audiodaten aufgenommen.");
-            const text = await recognize(blob);
+            const text = await hear(blob);
             if (!active()) return;
             if (nextMode === "clap") {
               if (text) await handleSpoken(text, heardEcho);
@@ -371,12 +414,14 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
         else if (!armedUntil.current) setStatus((localStt ? "Sag „Hey James“ …" : "Sag „Hey James“ … (Erkennung bei OpenAI)"));
         const stopRecording = () => { if (active() && recording.state === "recording") recording.stop(); };
         const firstWindow = nextMode === "wake" ? 6000 : 15000;
-        timer.current = setTimeout(() => {
+        const closeWindow = (mayWait: boolean) => {
+          if (mayWait && spoken.maybeStarting) { timer.current = setTimeout(() => closeWindow(false), ONSET_GRACE_MS); return; }
           // A command may extend past the listening window. Finish at the
           // next speech pause, with a hard limit for continuous background noise.
-          if (speech.detected) timer.current = setTimeout(stopRecording, MAX_RECORDING_MS - firstWindow);
+          if (spoken.detected) timer.current = setTimeout(stopRecording, MAX_RECORDING_MS - firstWindow);
           else stopRecording();
-        }, firstWindow);
+        };
+        timer.current = setTimeout(() => closeWindow(true), firstWindow);
       };
       if (nextMode === "clap") { waitingForClap = true; setPhase("idle"); setStatus("Bereit · zweimal kurz klatschen"); }
       else cycle();
@@ -393,6 +438,11 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     if (useStore.getState().settings.transcription_model === LOCAL_TRANSCRIPTION) return (await transcribeLocally(blob, quick)).trim();
     const backend = await getBackend();
     return (await backend.transcribeAudio(await encode(blob), blob.type)).trim();
+  }
+  /** Mit `quick` erst die leichte Erkennung; klingt es nach „Hey James“, dieselbe Aufnahme genau. */
+  async function understand(blob: Blob, quick: boolean, wanted: () => boolean): Promise<string> {
+    const text = await recognize(blob, quick);
+    return quick && text && mightBeWake(text) && wanted() ? recognize(blob) : text;
   }
   // Effekte und Ereignisse rufen immer die neueste Fassung auf, mit aktuellem Zustand.
   const beginRef = useRef(begin);
