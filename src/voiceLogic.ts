@@ -26,6 +26,7 @@ const OTHER_NAMES: Record<Exclude<WakeName, "james">, string> = {
 const wakeExpression = (name: WakeName) => new RegExp(`(?<![\\p{L}\\p{N}])${name === "james"
   ? `(?:(?:${GREETING}[\\s,!.]*)?${NAME}|${GREETING}[\\s,!.]+${HEARD})`
   : `${GREETING}[\\s,!.]*${OTHER_NAMES[name]}`}(?![\\p{L}\\p{N}])[\\s,.:!?-]*`, "iu");
+const GREETED = new RegExp(`^${GREETING}(?![\\p{L}\\p{N}])|^${GREETING}(?=${NAME})`, "iu");
 let wakeName: WakeName = "james";
 let WAKE = wakeExpression(wakeName);
 /** Gilt ab der nächsten Erkennung. */
@@ -55,9 +56,13 @@ export function interpretWake(text: string, armedUntil: number, now: number, cap
   const match = WAKE.exec(cleaned);
   if (match) {
     let command = cleaned.slice(match.index + match[0].length).trim();
-    // Name am Satzende („Wie geht's dir, James?“): der Befehl steht davor.
-    const before = cleaned.slice(0, match.index).replace(/[\s,;:–-]+$/u, "");
-    if (!command && before) command = before + (match[0].includes("?") && !/[?!.]$/u.test(before) ? "?" : "");
+    // Name am Satzende („Wie geht's dir, James?“): Der Befehl ist der letzte Satz davor, früher Gesagtes zählt nicht.
+    if (!command) {
+      const before = cleaned.slice(0, match.index).replace(/[\s,;:–-]+$/u, "").split(/(?<=[.!?…])\s+/u).pop() ?? "";
+      const asked = before && match[0].includes("?") && !/[?!.]$/u.test(before) ? before + "?" : before;
+      // „Hey James“ mit Anrede kündigt an, was kommt: Davor Gesagtes ist nur dann gemeint, wenn es eine Frage ist.
+      if (!GREETED.test(match[0]) || asked.endsWith("?")) command = asked;
+    }
     return { command, armedUntil: command ? 0 : now + WAKE_WINDOW_MS };
   }
   if (captureStart < armedUntil && cleaned) return { command: cleaned, armedUntil: 0 };
