@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { getBackend, type ConversationInfo } from "./backend";
 import { useStore } from "./store";
@@ -98,7 +99,7 @@ export function History({ onClose }: { onClose: () => void }) {
     >
       <div className="settings-heading">
         <h2 id="history-title">{pending ? "Gespräch löschen?" : "Gespeicherte Gespräche"}</h2>
-        <button type="button" disabled={working} onClick={dismiss} aria-label={pending ? "Abbrechen" : "Schließen"}>×</button>
+        <button type="button" className="icon-btn" disabled={working} onClick={dismiss} aria-label={pending ? "Abbrechen" : "Schließen"}><X aria-hidden="true" /></button>
       </div>
 
       {pending && <>

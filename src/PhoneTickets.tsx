@@ -105,7 +105,7 @@ export function PhoneButton({ saved }: { saved?: Ticket }) {
   const [visible, setVisible] = useState(false);
   return <>
     <button type="button" className="phone-button" title="Tickets ans iPhone senden" aria-label="Tickets ans iPhone senden"
-      onClick={() => setVisible(true)}><Smartphone size={19} />{saved && "Ans iPhone senden"}</button>
+      onClick={() => setVisible(true)}><Smartphone size={19} />{saved ? "Ans iPhone senden" : <span>Tickets aufs iPhone</span>}</button>
     {visible && createPortal(<PhoneTickets saved={saved} close={() => setVisible(false)} />, document.body)}
   </>;
 }
