@@ -455,3 +455,13 @@ test("the chosen name wakes, the others do not", () => {
   } finally { setWakeName("james"); }
   assert.equal(interpretWake("Heyjames, hallo", 0, 1000).command, "hallo");
 });
+
+test("talk before „Hey James“ is ignored, a name at the end still works", () => {
+  const waiting = { command: "", armedUntil: 13_000 };
+  assert.deepEqual(interpretWake("Ich gehe dann mal einkaufen. Hey James.", 0, 1000), waiting);
+  assert.deepEqual(interpretWake("und dann sagte er nein, hey James", 0, 1000), waiting);
+  assert.equal(interpretWake("Ich gehe jetzt. Hey James, wie ist das Wetter?", 0, 1000).command, "wie ist das Wetter?");
+  assert.equal(interpretWake("Wie ist das Wetter James", 0, 1000).command, "Wie ist das Wetter");
+  assert.equal(interpretWake("Das war lustig. Wie ist das Wetter, James?", 0, 1000).command, "Wie ist das Wetter?");
+  assert.equal(interpretWake("Wie ist das Wetter, hey James?", 0, 1000).command, "Wie ist das Wetter?");
+});
