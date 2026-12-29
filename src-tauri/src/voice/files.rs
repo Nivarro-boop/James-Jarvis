@@ -159,6 +159,42 @@ pub fn import(model: &ModelFiles, file: &str, bytes: &[u8]) -> Result<bool> {
     Ok(true)
 }
 
+/// Wie `import`, aber in Stücken für sehr große Dateien. `offset` ist die Stelle des Stücks in der Datei;
+/// ein Stück am Anfang beginnt neu. `true`, sobald die Datei vollständig ist.
+pub fn import_part(model: &ModelFiles, file: &str, offset: u64, bytes: &[u8]) -> Result<bool> {
+    let Some(expected) = size(model, file) else {
+        bail!("Diese Datei gehört nicht zum Stimmmodell.");
+    };
+    append(&path(model, file), expected, offset, bytes)
+}
+
+fn append(target: &std::path::Path, expected: u64, offset: u64, bytes: &[u8]) -> Result<bool> {
+    use std::io::Write as _;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let part = target.with_extension("import");
+    let mut out = if offset == 0 {
+        std::fs::File::create(&part)?
+    } else {
+        std::fs::OpenOptions::new().append(true).open(&part)?
+    };
+    let end = offset + bytes.len() as u64;
+    if out.metadata()?.len() != offset || end > expected {
+        drop(out);
+        let _ = std::fs::remove_file(&part);
+        bail!("Die zwischengespeicherte Stimmdatei passt nicht.");
+    }
+    out.write_all(bytes)?;
+    if end < expected {
+        return Ok(false);
+    }
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&part, target)?;
+    Ok(true)
+}
+
 pub fn remove(model: &ModelFiles) -> Result<()> {
     let dir = dir(model);
     if dir.exists() {
@@ -199,7 +235,7 @@ pub async fn download(model: &ModelFiles, progress: impl Fn(f32)) -> Result<()> 
     tokio::fs::create_dir_all(&folder).await?;
     let free = crate::models_hub::free_space(&folder);
     if free > 0 && total - done + (256 << 20) > free {
-        bail!("Auf der Festplatte ist zu wenig Platz für die Spracherkennung.");
+        bail!("Auf der Festplatte ist zu wenig Platz für das Sprachmodell.");
     }
     let http = client()?;
     for (file, expected) in model.files {
@@ -298,5 +334,22 @@ mod tests {
     fn import_rejects_foreign_or_wrong_size_files() {
         assert!(import(&WHISPER, "../secrets.bin", b"x").is_err());
         assert!(!import(&WHISPER, "generation_config.json", b"zu kurz").unwrap());
+        assert!(import_part(&JAMES, "../secrets.bin", 0, b"x").is_err());
+    }
+
+    #[test]
+    fn parts_are_joined_and_gaps_refused() {
+        let dir = std::env::temp_dir().join(format!("james-teile-{}", std::process::id()));
+        let target = dir.join("modell.onnx");
+        assert!(!append(&target, 6, 0, b"abc").unwrap());
+        assert!(!target.exists());
+        assert!(append(&target, 6, 3, b"def").unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+        // Lücke und Überlänge brechen ab, die fertige Datei bleibt.
+        assert!(!append(&target, 6, 0, b"abc").unwrap());
+        assert!(append(&target, 6, 4, b"ef").is_err());
+        assert!(append(&target, 6, 0, b"abcdefg").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

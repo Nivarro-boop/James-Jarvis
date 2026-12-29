@@ -180,19 +180,41 @@ const jamesIdle = releaseWhenIdle(3 * 60_000, () => {
   });
 });
 
+type Spoken = { samples: Float32Array; sampleRate: number };
+
+/** Deutsche Aussprache, Abschnitte, Klang und Pausen: gleich, egal ob das Fenster oder der Rust-Kern rechnet. */
+async function compose(text: string, speed: number, say: (chunk: string, speed: number) => Promise<Spoken>): Promise<{ parts: Float32Array[]; pauses: number[]; sampleRate: number }> {
+  const chunks = speechChunks(deutscheAussprache(text));
+  if (!chunks.length) throw new Error("Kein sprechbarer Text.");
+  const parts: Float32Array[] = [];
+  let sampleRate = 44100;
+  for (const chunk of chunks) {
+    const spoken = await say(chunk, phraseSpeed(chunk, speed));
+    sampleRate = spoken.sampleRate;
+    parts.push(voiceTone(spoken.samples, sampleRate));
+  }
+  return { parts, pauses: chunks.map(chunk => pauseAfter(chunk) * Math.sqrt(JAMES_SPEED / speed)), sampleRate };
+}
+
+const modelSpeed = (rate: number) => Math.min(1.6, Math.max(0.7, JAMES_SPEED * (Number.isFinite(rate) && rate > 0 ? rate : 1)));
+
+/** Antwort des Rust-Kerns: Abtastrate (u32), danach die Samples (f32), Little Endian. */
+export function nativeAudio(data: ArrayBuffer): Spoken {
+  if (data.byteLength < 8 || data.byteLength % 4) throw new Error("Die native Stimme lieferte keine Audiodaten.");
+  return { sampleRate: new DataView(data).getUint32(0, true), samples: new Float32Array(data, 4) };
+}
+
+/** Wie `jamesSynthesize`, nur rechnet `speak` (der Rust-Kern) die Audiodaten je Abschnitt. */
+export async function jamesNativeSynthesize(text: string, rate: number, speak: (text: string, speed: number) => Promise<ArrayBuffer>): Promise<Blob> {
+  const { parts, pauses, sampleRate } = await compose(text, modelSpeed(rate), async (chunk, speed) => nativeAudio(await speak(modelText(chunk), speed)));
+  return polishedWav(parts, sampleRate, pauses);
+}
+
 /** Spricht einen deutschen Text und liefert die Abschnitte samt Pause nach jedem Abschnitt. */
 export function jamesSamples(text: string, voice: EigeneStimme, speed = JAMES_SPEED): Promise<{ parts: Float32Array[]; pauses: number[]; sampleRate: number }> {
   const run = async () => {
     const [m, style] = await Promise.all([load(undefined, voice), profile(voice)]);
-    const chunks = speechChunks(deutscheAussprache(text));
-    if (!chunks.length) throw new Error("Kein sprechbarer Text.");
-    const parts: Float32Array[] = [];
-    for (const chunk of chunks) {
-      const samples = await speakChunk(m, style, chunk, phraseSpeed(chunk, speed));
-      parts.push(voiceTone(samples, m.sampleRate));
-    }
-    const pauses = chunks.map(chunk => pauseAfter(chunk) * Math.sqrt(JAMES_SPEED / speed));
-    return { parts, pauses, sampleRate: m.sampleRate };
+    return compose(text, speed, async (chunk, tempo) => ({ samples: await speakChunk(m, style, chunk, tempo), sampleRate: m.sampleRate }));
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});
@@ -202,8 +224,7 @@ export function jamesSamples(text: string, voice: EigeneStimme, speed = JAMES_SP
 
 /** WAV-Audio. `rate` = Sprechtempo der Einstellungen; das Modell spricht selbst schneller oder langsamer. */
 export async function jamesSynthesize(text: string, voice: EigeneStimme, rate = 1): Promise<Blob> {
-  const speed = Math.min(1.6, Math.max(0.7, JAMES_SPEED * (Number.isFinite(rate) && rate > 0 ? rate : 1)));
-  const { parts, pauses, sampleRate } = await jamesSamples(text, voice, speed);
+  const { parts, pauses, sampleRate } = await jamesSamples(text, voice, modelSpeed(rate));
   return polishedWav(parts, sampleRate, pauses);
 }
 

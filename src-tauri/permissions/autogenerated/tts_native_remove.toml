@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tts-native-remove"
+description = "Enables the tts_native_remove command without any pre-configured scope."
+commands.allow = ["tts_native_remove"]
+
+[[permission]]
+identifier = "deny-tts-native-remove"
+description = "Denies the tts_native_remove command without any pre-configured scope."
+commands.deny = ["tts_native_remove"]

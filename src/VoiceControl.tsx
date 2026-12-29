@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { LOCAL_TRANSCRIPTION, canListen } from "./localStt";
-import { keepSttLoaded, transcribeLocally } from "./voiceHost";
+import { keepSttLoaded, transcribeLocally, warmStt } from "./voiceHost";
 import { DEFAULT_ENDURANCE, spokenEndurance } from "./enduranceLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
@@ -363,6 +363,8 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           }
         };
         recording.start();
+        // Beim Warten auf „Hey James“ reicht die leichte Erkennung; ein Auftrag braucht die genaue.
+        if (localStt && (nextMode !== "wake" || armedUntil.current)) warmStt();
         setPhase("recording");
         if (nextMode === "clap") setStatus("Klatschen erkannt · jetzt sprechen");
         else if (nextMode === "once") setStatus("Ich höre zu … eine Sprechpause oder ein Klick beendet die Aufnahme.");

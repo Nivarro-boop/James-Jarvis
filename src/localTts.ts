@@ -8,7 +8,7 @@ import { piperDownload, piperRemove, piperStored, piperSynthesize, piperVoice, p
 import type { LocalVoice } from "./voiceChoice";
 
 const isCanora = (voice: LocalVoice): voice is CanoraVoice => voice in CANORA_VOICES;
-const isEigen = (voice: LocalVoice): voice is EigeneStimme => voice in EIGENE_STIMMEN;
+export const isEigen = (voice: LocalVoice): voice is EigeneStimme => voice in EIGENE_STIMMEN;
 
 /** true = die Stimme setzt das Sprechtempo selbst um; abgespielt wird dann in normaler Geschwindigkeit. */
 export const nativeRate = (voice: LocalVoice) => voice === "martin" || isCanora(voice) || isEigen(voice);
