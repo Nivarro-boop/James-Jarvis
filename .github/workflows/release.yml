@@ -45,6 +45,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "src-tauri -> ../../../t"
+          # Neu bauen, falls im Zwischenspeicher noch ein llama.cpp mit OpenSSL liegt.
+          prefix-key: v1-ohne-openssl
 
       - name: Frontend-Abhaengigkeiten
         run: npm ci
@@ -86,6 +88,14 @@ jobs:
           }
       - name: App bauen (Tauri)
         run: npm run tauri build -- --no-bundle -- --locked
+
+      # Alles, was die App braucht, muss im Installer oder in Windows stecken.
+      - name: Keine Abhängigkeit von OpenSSL
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem "$env:CARGO_TARGET_DIR/release" -File | Where-Object Extension -in ".exe", ".dll"
+          $bad = @($files | Where-Object { [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName)) -match "lib(ssl|crypto)-3-x64\.dll" })
+          if ($bad.Count) { throw "Braucht OpenSSL, das auf anderen PCs fehlt: $($bad.Name -join ', ')" }
 
       # --- Signieren (nur wenn Secrets gesetzt) ---
       - name: Azure-Login
@@ -145,3 +155,25 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ env.CARGO_TARGET_DIR }}/release/bundle/nsis/*-setup.exe
+
+      # Manueller Lauf: Installer und Prüfsumme in den vorhandenen Release-Entwurf B<Version> legen.
+      # Veröffentlichte Releases bleiben unberührt.
+      - name: In den Release-Entwurf legen
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "B$((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version)"
+          $json = gh release view $tag --json "isDraft,body" 2>$null
+          if (!$json -or !($json | ConvertFrom-Json).isDraft) { Write-Output "::notice::Kein Entwurf $tag, nichts angehängt."; exit 0 }
+          $name = "James_${tag}_x64-setup.exe"
+          $setup = @(Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis/*-setup.exe" -File)[0]
+          Copy-Item $setup.FullName $name
+          $hash = (Get-FileHash $name).Hash.ToLower()
+          "$hash  $name" | Set-Content -Encoding ascii "$name.sha256"
+          gh release upload $tag $name "$name.sha256" --clobber
+          if ($LASTEXITCODE) { throw "Hochladen fehlgeschlagen." }
+          (($json | ConvertFrom-Json).body -replace '\b[0-9a-f]{64}\b', $hash) | Set-Content -Encoding utf8 notes.md
+          gh release edit $tag --notes-file notes.md
+          if ($LASTEXITCODE) { throw "Notizen konnten nicht geändert werden." }
