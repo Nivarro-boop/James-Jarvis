@@ -7,6 +7,8 @@ export type GoogleStatus = {
   configured: boolean;
   connected: boolean;
   legacy: boolean;
+  /** Die Anmeldung nutzt noch einen früheren Google-Zugang. */
+  outdated?: boolean;
   requested: GoogleAccess[];
   grants: GoogleAccess[];
 };

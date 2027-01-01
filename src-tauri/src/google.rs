@@ -75,6 +75,20 @@ impl Access {
         })
     }
 
+    /// Name der API, wie er in der Google-Cloud-Bibliothek steht.
+    fn api(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Gmail => "Gmail API",
+            Self::Calendar => "Google Calendar API",
+            Self::Drive => "Google Drive API",
+            Self::Tasks => "Google Tasks API",
+            Self::Contacts => "People API",
+            Self::ChatSpaces => "Google Chat API",
+            Self::Classroom => "Google Classroom API",
+            _ => return None,
+        })
+    }
+
     pub fn for_tool(name: &str) -> Option<Self> {
         Some(match name {
             "search_gmail" => Self::Gmail,
@@ -176,6 +190,9 @@ struct Session {
     requested: Vec<Access>,
     #[serde(default)]
     grants: Option<Vec<Access>>,
+    /// Der Nutzer hat seine eigene Client-Datei ausgewählt.
+    #[serde(default)]
+    own_client: bool,
 }
 
 fn session(secrets: &Secrets) -> Option<Session> {
@@ -192,13 +209,15 @@ fn choose_client(
     if let Some(json) = file {
         return parse_client(json.as_bytes(), false);
     }
-    if let Some(saved) = session(secrets) {
-        return Ok(DesktopClient {
+    // Nur ein selbst ausgewählter Client hat Vorrang. Sonst käme nach einem Update der alte Client wieder.
+    let embedded = parse_client(embedded, true);
+    match session(secrets) {
+        Some(saved) if saved.own_client || embedded.is_err() => Ok(DesktopClient {
             client_id: saved.client_id,
             client_secret: saved.client_secret,
-        });
+        }),
+        _ => embedded,
     }
-    parse_client(embedded, true)
 }
 
 #[derive(Serialize)]
@@ -206,6 +225,8 @@ pub struct Status {
     configured: bool,
     connected: bool,
     legacy: bool,
+    /// Die Anmeldung nutzt noch einen früheren Google-Zugang als den eingebauten.
+    outdated: bool,
     requested: Vec<Access>,
     grants: Vec<Access>,
 }
@@ -215,6 +236,9 @@ pub fn status(secrets: &Secrets, embedded: &[u8]) -> Status {
     Status {
         configured: saved.is_some() || parse_client(embedded, true).is_ok(),
         connected: saved.is_some(),
+        outdated: saved.as_ref().is_some_and(|s| {
+            !s.own_client && parse_client(embedded, true).is_ok_and(|c| c.client_id != s.client_id)
+        }),
         legacy: saved.as_ref().is_some_and(|s| s.grants.is_none()),
         requested: saved
             .as_ref()
@@ -296,6 +320,7 @@ fn save_session(
     client: DesktopClient,
     requested: Vec<Access>,
     body: &Value,
+    own_client: bool,
 ) -> anyhow::Result<()> {
     let grants = granted(&requested, body["scope"].as_str().unwrap_or_default());
     if grants.is_empty() {
@@ -313,6 +338,7 @@ fn save_session(
         refresh_token: refresh_token.into(),
         requested,
         grants: Some(grants),
+        own_client,
     };
     secrets.set("google_session", &serde_json::to_string(&saved)?)?;
     clear_token_cache();
@@ -327,6 +353,8 @@ pub async fn connect(
     requested: Vec<Access>,
 ) -> anyhow::Result<()> {
     let client = choose_client(secrets, embedded, file)?;
+    let own_client = file.is_some()
+        || session(secrets).is_some_and(|s| s.own_client && s.client_id == client.client_id);
     let scope = scopes(&requested)?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let redirect = format!(
@@ -367,7 +395,7 @@ pub async fn connect(
         bail!("Google konnte die Anmeldung nicht abschließen ({}). Bitte Desktop-Client und Testnutzer prüfen.", response.status());
     }
     let body = response.bounded_json().await?;
-    save_session(secrets, client, requested, &body)
+    save_session(secrets, client, requested, &body, own_client)
 }
 
 async fn access_token(
@@ -446,11 +474,73 @@ pub async fn token(
 pub struct Check {
     access: Access,
     ok: bool,
-    message: &'static str,
+    message: String,
 }
 
-fn service_error(code: u16, error: &Value) -> &'static str {
-    let disabled = error
+/// Zum Erstellen von Dateien braucht jede Art ihre eigene API. Eine Datei, die es nicht gibt, zeigt ohne
+/// Schreiben, ob sie aktiv ist: „nicht gefunden“ heißt ja.
+const FILE_APIS: [(&str, &str); 4] = [
+    (
+        "Docs",
+        "https://docs.googleapis.com/v1/documents/james-api-test",
+    ),
+    (
+        "Sheets",
+        "https://sheets.googleapis.com/v4/spreadsheets/james-api-test",
+    ),
+    (
+        "Slides",
+        "https://slides.googleapis.com/v1/presentations/james-api-test",
+    ),
+    (
+        "Forms",
+        "https://forms.googleapis.com/v1/forms/james-api-test",
+    ),
+];
+
+async fn check_files(http: &reqwest::Client, token: &str) -> (bool, String) {
+    let probes = FILE_APIS.map(|(name, url)| async move {
+        let sent = http
+            .get(url)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+        match sent {
+            Err(_) => Some((name, false)),
+            Ok(r) if r.status().as_u16() == 403 => {
+                is_disabled(&r.bounded_json().await.unwrap_or_default()).then_some((name, true))
+            }
+            Ok(r) => r.status().is_server_error().then_some((name, false)),
+        }
+    });
+    let failed: Vec<_> = futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    let names = |disabled: bool| {
+        let list: Vec<&str> = failed
+            .iter()
+            .filter(|(_, off)| *off == disabled)
+            .map(|(name, _)| *name)
+            .collect();
+        list.join(", ")
+    };
+    if failed.is_empty() {
+        (true, "Erreichbar".into())
+    } else if failed.iter().any(|(_, disabled)| *disabled) {
+        (
+            false,
+            format!("API im Google-Cloud-Projekt aktivieren: {}", names(true)),
+        )
+    } else {
+        (false, format!("Keine Verbindung: {}", names(false)))
+    }
+}
+
+fn is_disabled(error: &Value) -> bool {
+    error
         .pointer("/error/details")
         .and_then(Value::as_array)
         .is_some_and(|details| {
@@ -461,10 +551,13 @@ fn service_error(code: u16, error: &Value) -> &'static str {
         || error
             .pointer("/error/errors/0/reason")
             .and_then(Value::as_str)
-            == Some("accessNotConfigured");
+            == Some("accessNotConfigured")
+}
+
+fn service_error(code: u16, error: &Value) -> &'static str {
     match code {
         401 => RECONNECT,
-        403 if disabled => "API im Google-Cloud-Projekt aktivieren.",
+        403 if is_disabled(error) => "API im Google-Cloud-Projekt aktivieren.",
         403 => "Zugriff verweigert. Freigabe und Kontorichtlinien prüfen.",
         429 => "Google-Limit erreicht. Später erneut versuchen.",
         _ => "Dienst nicht verfügbar.",
@@ -491,6 +584,14 @@ pub async fn check(http: &reqwest::Client, secrets: &Secrets) -> anyhow::Result<
         let granted = grants.contains(&access);
         let token = &token;
         async move {
+            if access == Access::Files && granted {
+                let (ok, message) = check_files(http, token).await;
+                return Check {
+                    access,
+                    ok,
+                    message,
+                };
+            }
             let Some(url) = access.probe().filter(|_| granted) else {
                 return Check {
                     access,
@@ -499,7 +600,8 @@ pub async fn check(http: &reqwest::Client, secrets: &Secrets) -> anyhow::Result<
                         "Freigabe erteilt"
                     } else {
                         "Freigabe fehlt"
-                    },
+                    }
+                    .into(),
                 };
             };
             let (ok, message) = match http
@@ -514,13 +616,23 @@ pub async fn check(http: &reqwest::Client, secrets: &Secrets) -> anyhow::Result<
                 Ok(r) => {
                     let code = r.status().as_u16();
                     let error = r.bounded_json().await.unwrap_or_default();
-                    (false, service_error(code, &error))
+                    let message = match access.api() {
+                        Some(api) if code == 403 && is_disabled(&error) => {
+                            return Check {
+                                access,
+                                ok: false,
+                                message: format!("Im Google-Cloud-Projekt aktivieren: {api}"),
+                            }
+                        }
+                        _ => service_error(code, &error),
+                    };
+                    (false, message)
                 }
             };
             Check {
                 access,
                 ok,
-                message,
+                message: message.into(),
             }
         }
     });
@@ -628,7 +740,7 @@ mod tests {
         assert!(!status(&secrets, b"{}").configured);
         let scope = scopes(&[Drive, Contacts]).unwrap();
         let tokens = json!({"refresh_token": "private-token", "scope":scope});
-        save_session(&secrets, client(), vec![Drive, Tasks], &tokens).unwrap();
+        save_session(&secrets, client(), vec![Drive, Tasks], &tokens, false).unwrap();
         let info = status(&secrets, b"{}");
         assert!(info.connected && info.configured && !info.legacy);
         assert_eq!(info.requested, [Drive, Tasks]);
@@ -654,7 +766,7 @@ mod tests {
             json!({"refresh_token":"new"}),
             json!({"refresh_token":"new","scope":"bad"}),
         ] {
-            assert!(save_session(&secrets, client(), vec![Drive], &bad).is_err());
+            assert!(save_session(&secrets, client(), vec![Drive], &bad, false).is_err());
         }
         assert_eq!(prior, secrets.get("google_session"));
         assert_eq!(
@@ -662,6 +774,20 @@ mod tests {
             client().client_id
         );
         assert!(choose_client(&secrets, b"{}", Some("invalid")).is_err());
+        // Ein neuer eingebauter Client ersetzt den alten, ein selbst gewählter bleibt.
+        let new = DESKTOP.replace("123-james", "456-neu");
+        let chosen = |secrets: &Secrets| {
+            choose_client(secrets, new.as_bytes(), None)
+                .unwrap()
+                .client_id
+        };
+        assert!(chosen(&secrets).starts_with("456-neu"));
+        assert!(status(&secrets, new.as_bytes()).outdated);
+        assert!(!status(&secrets, DESKTOP.as_bytes()).outdated);
+        assert!(!status(&secrets, b"{}").outdated);
+        save_session(&secrets, client(), vec![Drive], &tokens, true).unwrap();
+        assert!(chosen(&secrets).starts_with("123-james"));
+        assert!(!status(&secrets, new.as_bytes()).outdated);
     }
 
     #[test]

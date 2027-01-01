@@ -8,7 +8,7 @@
 import { hasGpu, releaseWhenIdle } from "./localStt";
 import { pauseAfter, polishedWav } from "./kokoroText";
 import { deutscheAussprache } from "./deutschText";
-import { mixProfile, modelText, phraseSpeed, seededNoise, speechChunks, textIds, voiceTone, type Profile, type StyleJson } from "./jamesModel";
+import { breath, canBeFine, measured, mixProfile, modelText, phraseSpeed, seededNoise, speechChunks, textIds, voiceTone, type Profile, type StyleJson } from "./jamesModel";
 
 const REPO = "Supertone/supertonic-3";
 /** Feste Modellversion: ein späterer Upload ändert die Stimme nicht unbemerkt. */
@@ -21,10 +21,11 @@ type Grundstimme = typeof GRUNDSTIMMEN[number];
 /**
  * Die eigenen Stimmen: Anteile der Grundstimmen am Stimmprofil (Summe 1).
  * Ausgewählt nach Messung (Tonhöhe, Spannweite, Verständlichkeit per Whisper):
- * James liegt warm in mittlerer Lage (um 120 Hz) mit lebendiger Satzmelodie.
+ * James liegt warm in mittlerer Lage (um 124 Hz). M1 bringt die Satzmelodie, M5 die Tiefe; der negative
+ * Anteil nimmt das Flache von M4 heraus (Spannweite 10,4 statt 7,3 Halbtöne). Nach Hörproben gewählt.
  */
 export const EIGENE_STIMMEN = {
-  james: { label: "James", mix: { M4: 0.45, M1: 0.35, M5: 0.2 } as Partial<Record<Grundstimme, number>> },
+  james: { label: "James", mix: { M1: 0.9, M5: 0.3, M4: -0.2 } as Partial<Record<Grundstimme, number>> },
 };
 export type EigeneStimme = keyof typeof EIGENE_STIMMEN;
 
@@ -193,7 +194,7 @@ async function compose(text: string, speed: number, say: (chunk: string, speed: 
     sampleRate = spoken.sampleRate;
     parts.push(voiceTone(spoken.samples, sampleRate));
   }
-  return { parts, pauses: chunks.map(chunk => pauseAfter(chunk) * Math.sqrt(JAMES_SPEED / speed)), sampleRate };
+  return { parts, pauses: chunks.map(chunk => pauseAfter(chunk) * breath(chunk) * Math.sqrt(JAMES_SPEED / speed)), sampleRate };
 }
 
 const modelSpeed = (rate: number) => Math.min(1.6, Math.max(0.7, JAMES_SPEED * (Number.isFinite(rate) && rate > 0 ? rate : 1)));
@@ -205,8 +206,15 @@ export function nativeAudio(data: ArrayBuffer): Spoken {
 }
 
 /** Wie `jamesSynthesize`, nur rechnet `speak` (der Rust-Kern) die Audiodaten je Abschnitt. */
-export async function jamesNativeSynthesize(text: string, rate: number, speak: (text: string, speed: number) => Promise<ArrayBuffer>): Promise<Blob> {
-  const { parts, pauses, sampleRate } = await compose(text, modelSpeed(rate), async (chunk, speed) => nativeAudio(await speak(modelText(chunk), speed)));
+export async function jamesNativeSynthesize(text: string, rate: number, speak: (text: string, speed: number, fine: boolean) => Promise<ArrayBuffer>, ahead: () => number = () => 0): Promise<Blob> {
+  // Alles ab hier muss fertig sein, bevor der schon fertige Ton endet: also für den ganzen Text entscheiden.
+  const fine = canBeFine(text, ahead());
+  const { parts, pauses, sampleRate } = await compose(text, modelSpeed(rate), async (chunk, speed) => {
+    const start = performance.now();
+    const audio = nativeAudio(await speak(modelText(chunk), speed, fine));
+    measured(chunk, performance.now() - start, fine);
+    return audio;
+  });
   return polishedWav(parts, sampleRate, pauses);
 }
 

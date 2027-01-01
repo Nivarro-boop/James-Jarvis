@@ -93,7 +93,7 @@ interface Backend {
   setSecret(key: string, value: string): Promise<boolean>;
   /** Findet den lokalen Modellserver selbst (Port, ggf. Serverstart) und listet seine Chatmodelle. */
   /** `running: false` = Modelle von der Festplatte gelesen; der Server startet beim ersten Chat. */
-  localModels(provider: string): Promise<{ port: number; models: string[]; running?: boolean }>;
+  localModels(provider: string): Promise<{ port: number; models: string[]; incomplete?: string[]; sizes?: Record<string, number>; running?: boolean }>;
   /** Verbrauch lokaler Modelle: heute, Monat, gesamt und die letzte Antwort. */
   localUsage(): Promise<UsageSummary | null>;
   resetLocalUsage(): Promise<UsageSummary | null>;
@@ -163,7 +163,7 @@ interface Backend {
   ttsNativeImport(file: string, offset: number, data: string): Promise<boolean>;
   ttsNativeDownload(onProgress: (part: number) => void): Promise<void>;
   /** Abtastrate (u32) und danach Mono-Samples (f32), Little Endian. */
-  ttsNativeSpeak(text: string, speed: number): Promise<ArrayBuffer>;
+  ttsNativeSpeak(text: string, speed: number, fine?: boolean): Promise<ArrayBuffer>;
   ttsNativeWarm(): Promise<void>;
   ttsNativeRemove(): Promise<void>;
   previewVoice(voice: string, gender: string, engine?: string): Promise<string>;
@@ -304,7 +304,7 @@ async function realBackend(): Promise<Backend> {
     ttsNativeMissing: () => invoke("tts_native_missing"),
     ttsNativeImport: (file, offset, data) => invoke("tts_native_import", { file, offset, data }),
     ttsNativeDownload: onProgress => invoke("tts_native_download", { progress: new core.Channel<number>(onProgress) }),
-    ttsNativeSpeak: (text, speed) => invoke("tts_native_speak", { text, speed }),
+    ttsNativeSpeak: (text, speed, fine = false) => invoke("tts_native_speak", { text, speed, fine }),
     ttsNativeWarm: () => invoke("tts_native_warm"),
     ttsNativeRemove: () => invoke("tts_native_remove"),
     previewVoice: (voice, gender, engine) => invoke("preview_voice", { voice, gender, engine: engine ?? null }),

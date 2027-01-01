@@ -7,6 +7,7 @@ import { cleanTranscript } from "./localStt";
 import { getBackend, isDesktop } from "./backend";
 import { isEigen, localVoiceRemove as removeVoiceFiles, localVoiceStored as voiceFilesStored } from "./localTts";
 import { jamesNativeSynthesize } from "./jamesVoice";
+import { secondsAhead } from "./voiceOutput";
 import type { LocalVoice } from "./voiceChoice";
 import type { VoiceReply } from "./voiceWorker";
 
@@ -332,8 +333,8 @@ export async function localVoiceSynthesize(text: string, voice: LocalVoice, rate
     const backend = await getBackend();
     let failed = false;
     try {
-      return await jamesNativeSynthesize(text, rate, (chunk, speed) => backend.ttsNativeSpeak(chunk, speed)
-        .catch(error => { failed = true; throw error; }));
+      return await jamesNativeSynthesize(text, rate, (chunk, speed, fine) => backend.ttsNativeSpeak(chunk, speed, fine)
+        .catch(error => { failed = true; throw error; }), secondsAhead);
     } catch (error) {
       // Text ohne sprechbaren Inhalt ist kein Fehler des Kerns.
       if (!failed) throw error;

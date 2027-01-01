@@ -36,6 +36,8 @@ interface Store {
   /** Phase der Mikrofonaufnahme; bestimmt mit, was Orb und Statuszeile zeigen. */
   voice: VoicePhase;
   captureMode: CaptureMode;
+  /** Das Mikrofon wartet nur auf „Hey James“; sonst Gesagtes zählt nicht. */
+  waitingForName: boolean;
   /** Wahr, solange die Systemstimme vorliest. */
   speaking: boolean;
   /** Sichtbares Gespräch, älteste Zeile zuerst. */
@@ -307,6 +309,7 @@ export const useStore = create<Store>((set, get) => ({
   state: "idle",
   voice: "idle",
   captureMode: "off",
+  waitingForName: false,
   speaking: false,
   messages: [],
   conversationVersion: 0,
@@ -359,6 +362,8 @@ export const useStore = create<Store>((set, get) => ({
         const warnings: string[] = Array.isArray(boot.warnings) ? boot.warnings : [];
         setVoiceMemoryMode(boot.settings?.memory_mode);
         set({ ready: true, settings: boot.settings ?? {}, secrets: boot.secrets ?? {}, localUsage: normalizeSummary(boot.local_usage), error: warnings.length ? warnings.join(" ") : null });
+        // Wer James rufen kann, soll auf die erste Antwort nicht warten: Das lokale Modell liest schon vor.
+        if (boot.settings?.wake_word || boot.settings?.voice_first) void backend.warmLocalModel().catch(() => {});
         // Die Stimme lädt erst beim ersten Vorlesen: Der Start bleibt schnell und braucht wenig Arbeitsspeicher.
       } catch (e) { unsubscribe?.(); set({ error: `Initialisierung: ${String(e)}` }); initPromise = null; }
     })();

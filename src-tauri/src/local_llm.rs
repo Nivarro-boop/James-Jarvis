@@ -18,6 +18,49 @@ const START_WAIT: Duration = Duration::from_secs(20);
 pub struct LocalModels {
     pub port: u16,
     pub models: Vec<String>,
+    /// Angefangene Downloads in LM Studio/Bionic: Nur Zusatzdateien sind da, das Modell selbst fehlt.
+    pub incomplete: Vec<String>,
+    /// Dateigröße in Bytes je Modell, soweit der Server sie nennt (LM Studio/Bionic).
+    pub sizes: std::collections::BTreeMap<String, u64>,
+}
+
+/// Größen aus LM Studios eigener Modellliste (`/api/v1/models`).
+fn model_sizes(body: &serde_json::Value) -> std::collections::BTreeMap<String, u64> {
+    body["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["key"].as_str()?.to_string(), m["size_bytes"].as_u64()?)))
+        .collect()
+}
+
+/// Hält LM Studio dieses Modell im Speicher? Ältere Versionen ohne diese Liste gelten als geladen.
+fn is_loaded_in(body: &serde_json::Value, model: &str) -> bool {
+    body["models"].as_array().is_none_or(|models| {
+        models.iter().any(|m| {
+            m["loaded_instances"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|one| one["id"] == model))
+        })
+    })
+}
+
+async fn lmstudio_models(port: u16) -> serde_json::Value {
+    let Ok(client) = client() else {
+        return serde_json::Value::Null;
+    };
+    match client
+        .get(format!("http://127.0.0.1:{port}/api/v1/models"))
+        .send()
+        .await
+    {
+        Ok(response) => response.bounded_json().await.unwrap_or_default(),
+        Err(_) => serde_json::Value::Null,
+    }
+}
+
+pub async fn lmstudio_loaded(port: u16, model: &str) -> bool {
+    is_loaded_in(&lmstudio_models(port).await, model)
 }
 
 fn lmstudio_home() -> Option<PathBuf> {
@@ -45,6 +88,45 @@ fn configured_lmstudio_port(home: &Path) -> Option<u16> {
     ]
     .iter()
     .find_map(|rel| parse_port(&std::fs::read_to_string(home.join(rel)).ok()?))
+}
+
+/// Zusatzdateien eines Modells (Bilderkennung, Beschleuniger), die allein nicht antworten können.
+fn is_companion_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["mmproj", "dflash", "draft"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Modellordner (`models/<Anbieter>/<Modell>`), in denen nur Zusatzdateien liegen.
+fn incomplete_models(home: &Path) -> Vec<String> {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect()
+    };
+    let mut names: Vec<String> = folders(&home.join("models"))
+        .iter()
+        .flat_map(|publisher| folders(publisher))
+        .filter(|model| {
+            let files: Vec<String> = std::fs::read_dir(model)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.to_ascii_lowercase().ends_with(".gguf"))
+                .collect();
+            !files.is_empty() && files.iter().all(|name| is_companion_file(name))
+        })
+        .filter_map(|model| Some(model.file_name()?.to_string_lossy().into_owned()))
+        .map(|name| name.strip_suffix("-GGUF").unwrap_or(&name).to_string())
+        .collect();
+    names.sort();
+    names
 }
 
 /// Ports to try in order: LM Studio's own setting, the last working port, defaults.
@@ -693,6 +775,14 @@ pub async fn discover(provider: &str, saved_port: u16) -> Result<LocalModels, St
     Ok(LocalModels {
         port,
         models: models?,
+        incomplete: match provider {
+            "lmstudio" => lmstudio_home().map_or_else(Vec::new, |home| incomplete_models(&home)),
+            _ => Vec::new(),
+        },
+        sizes: match provider {
+            "lmstudio" => model_sizes(&lmstudio_models(port).await),
+            _ => Default::default(),
+        },
     })
 }
 
@@ -775,6 +865,37 @@ pub async fn download(provider: &str, model: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_model_folder_with_only_companion_files_is_incomplete() {
+        let home = std::env::temp_dir().join(format!("james-incomplete-{}", std::process::id()));
+        let write = |model: &str, file: &str| {
+            let dir = home.join("models/lmstudio-community").join(model);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), b"x").unwrap();
+        };
+        write("Muse-30B-GGUF", "mmproj-Muse-30B.gguf");
+        write("Muse-30B-GGUF", "dflash-Muse-30B-Q4_K.gguf");
+        write("Qwen4-35B-GGUF", "mmproj-Qwen4-35B.gguf");
+        write("Qwen4-35B-GGUF", "Qwen4-35B-Q4_K_M.gguf");
+        write("Anderes", "model.safetensors");
+        let found = incomplete_models(&home);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(found, ["Muse-30B"]);
+        assert!(incomplete_models(&home).is_empty());
+    }
+
+    #[test]
+    fn reads_size_and_loaded_state_from_lm_studio() {
+        let body = json!({"models":[
+            {"key":"qwen/a","size_bytes":36981194598u64,"loaded_instances":[{"id":"qwen/a"}]},
+            {"key":"b","size_bytes":5,"loaded_instances":[]}]});
+        assert_eq!(model_sizes(&body)["qwen/a"], 36_981_194_598);
+        assert!(is_loaded_in(&body, "qwen/a"));
+        assert!(!is_loaded_in(&body, "b"));
+        assert!(is_loaded_in(&json!({"error":"x"}), "b"));
+        assert!(model_sizes(&json!(null)).is_empty());
+    }
 
     #[test]
     fn ollama_context_variants_are_named_and_hidden() {

@@ -12,6 +12,22 @@ export function phraseSpeed(text: string, speed: number): number {
   return Math.max(0.7, Math.min(1.6, speed * factor));
 }
 
+/** Nach einem langen Gedanken atmet man länger als nach einem kurzen Satz. */
+export function breath(text: string): number {
+  return Math.max(0.8, Math.min(1.2, 0.78 + text.length / 380));
+}
+
+/** Rechenzeit je Zeichen für die schnelle Fassung (ms), laufend gemessen. */
+let msPerChar = 17;
+export function measured(text: string, ms: number, fine: boolean): void {
+  if (text.length < 20 || !(ms > 0)) return;
+  msPerChar += (ms / text.length / (fine ? 2 : 1) - msPerChar) * 0.3;
+}
+/** Reicht der fertige Ton, um diesen Text doppelt so fein zu rechnen, ohne dass eine Lücke entsteht? */
+export function canBeFine(text: string, secondsAhead: number): boolean {
+  return secondsAhead * 1000 > text.length * msPerChar * 2 * 1.4;
+}
+
 /** Sanfter Hochpass gegen Rumpeln, etwas mehr Körper und Präsenz für Konsonanten.
  * Die abschließende Lautheitsanpassung und Spitzenbegrenzung übernimmt polishedWav. */
 export function voiceTone(samples: Float32Array, rate: number): Float32Array {

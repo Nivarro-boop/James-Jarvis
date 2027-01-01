@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Check, Cloud, Cpu, Download, Heart, KeyRound, Layers, MemoryStick, MessageCircle, Plus, Search, Shrink, Trash2, X } from "lucide-react";
 import { getBackend, type EngineState, type HubDetails, type HubModel } from "./backend";
-import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
+import { FEATURED, FIT_LABEL, MEMORY_MODES, STANDARD_MODEL, asMemoryMode, authorOf, compressOptions, compressible, engineSystem, featuredPick, fitLabel, modelTitle, formatBytes, formatCount, hasSpace, isTight, memoryNeed, memorySaving, modelFit, ramNeeded, recommendedVariant, serverModelNote, shortName, taskLabel, variantFile, type FeaturedModel, type MemoryMode } from "./modelsLogic";
 import { useStore } from "./store";
 import { useWorkspaceDialog } from "./workspaceDialog";
 import { KEY_PROVIDERS, keyProvider, onlineState, type KeyProvider } from "./cloudProviders";
@@ -46,12 +46,17 @@ export function Models({ onClose }: { onClose: () => void }) {
   const [addingKey, setAddingKey] = useState<KeyProvider | null>(null);
   const [keyInput, setKeyInput] = useState("");
   /** Modelle aus Bionic bzw. LM Studio; null = dort nichts gefunden. */
-  const [bionic, setBionic] = useState<{ port: number; models: string[] } | null>(null);
+  const [bionic, setBionic] = useState<{ port: number; models: string[]; incomplete?: string[]; sizes?: Record<string, number> } | null>(null);
   useEffect(() => {
     let current = true;
-    void getBackend().then(b => b.localModels("lmstudio")).then(found => { if (current) setBionic(found); }).catch(() => {});
-    return () => { current = false; };
+    const look = () => void getBackend().then(b => b.localModels("lmstudio")).then(found => { if (current) setBionic(found); }).catch(() => {});
+    look();
+    // In Bionic etwas geladen oder gelöscht: beim Zurückkehren zu James neu nachsehen.
+    window.addEventListener("focus", look);
+    return () => { current = false; window.removeEventListener("focus", look); };
   }, []);
+  /** James ist auf ein Bionic-Modell eingestellt, das es dort nicht mehr gibt. */
+  const lostModel = bionic && settings.provider === "lmstudio" && settings.models?.lmstudio && !bionic.models.includes(settings.models.lmstudio) ? settings.models.lmstudio : "";
   const active = settings.provider === "local" ? settings.models?.local || STANDARD_MODEL : "";
   const mode = asMemoryMode(settings.memory_mode);
 
@@ -122,6 +127,7 @@ export function Models({ onClose }: { onClose: () => void }) {
   const use = (file: string) => act(async () => {
     const current = useStore.getState().settings;
     await saveSettings({ provider: "local", models: { ...current.models, local: file } });
+    await (await getBackend()).warmLocalModel();
   }, `James antwortet jetzt mit ${modelTitle(file)}, direkt auf diesem PC.`);
   const remove = (file: string) => act(async () => {
     await (await getBackend()).engineDelete(file);
@@ -269,14 +275,20 @@ export function Models({ onClose }: { onClose: () => void }) {
           {files.some(f => compressible(f.quant)) && <p className="muted models-footnote">Komprimieren geht bei Modellen in F16, BF16 oder F32. Die empfohlenen Modelle sind schon komprimiert (4 Bit).</p>}
         </section>}
 
-        {bionic && bionic.models.length > 0 && <section className="models-section">
+        {bionic && <section className="models-section">
           <h3>Aus Bionic / LM Studio <small>schon heruntergeladen; Bionic rechnet</small></h3>
+          {lostModel && <p className="local-error" role="alert">James ist auf {lostModel} eingestellt, aber Bionic hat dieses Modell nicht mehr. Wähle ein anderes oder lade es in Bionic neu.</p>}
+          {bionic.models.length === 0 && <p className="muted">Bionic hat gerade kein fertiges Chatmodell. Lade dort eines herunter, dann erscheint es hier.</p>}
           <ul className="models-list">{bionic.models.map(model => <li key={model} className={settings.provider === "lmstudio" && settings.models?.lmstudio === model ? "active" : ""}>
-            <span className="models-name"><strong>{model}</strong></span>
+            <span className="models-name"><strong>{model}</strong>{bionic.sizes?.[model] ? <small>{serverModelNote(bionic.sizes[model], realSystem)}</small> : null}</span>
             <span className="setting-actions">{settings.provider === "lmstudio" && settings.models?.lmstudio === model
               ? <span className="connection"><Check aria-hidden="true" /> In Verwendung</span>
-              : <button type="button" disabled={busy} onClick={() => void act(() => saveSettings({ provider: "lmstudio", lmstudio_port: bionic.port,
-                models: { ...useStore.getState().settings.models, lmstudio: model } }), `James antwortet jetzt mit ${model} über Bionic.`)}>Verwenden</button>}</span>
+              : <button type="button" disabled={busy} onClick={() => void act(async () => {
+                await saveSettings({ provider: "lmstudio", lmstudio_port: bionic.port, models: { ...useStore.getState().settings.models, lmstudio: model } });
+                await (await getBackend()).warmLocalModel();
+              }, `James antwortet jetzt mit ${model} über Bionic und bereitet es gerade vor.`)}>Verwenden</button>}</span>
+          </li>)}{(bionic.incomplete ?? []).map(model => <li key={`incomplete-${model}`}>
+            <span className="models-name"><strong>{model}</strong><small>Unvollständig: Die Modelldatei fehlt. In Bionic fertig laden.</small></span>
           </li>)}</ul>
         </section>}
 

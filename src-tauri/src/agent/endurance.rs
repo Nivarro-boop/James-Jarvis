@@ -267,7 +267,7 @@ impl Run {
 
 fn prompt_size(turn: &Turn<'_>, provider: &str) -> usize {
     let offered;
-    let tools = if provider == "local" {
+    let tools = if matches!(provider, "local" | "ollama" | "lmstudio") {
         offered = crate::tools::offered_tools(turn.tools);
         offered.as_slice()
     } else {

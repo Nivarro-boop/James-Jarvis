@@ -10,12 +10,15 @@ use ort::value::Tensor;
 use serde_json::Value;
 use std::path::Path;
 
-/// Mischung der Grundstimmen (Summe 1): James liegt warm in mittlerer Lage.
-const MIX: &[(&str, f32)] = &[("M4", 0.45), ("M1", 0.35), ("M5", 0.2)];
+/// Mischung der Grundstimmen (Summe 1): James liegt warm in mittlerer Lage. Der negative Anteil
+/// nimmt das Flache von M4 heraus; vom Nutzer nach Hörproben gewählt. Gleich wie in `jamesVoice.ts`.
+const MIX: &[(&str, f32)] = &[("M1", 0.9), ("M5", 0.3), ("M4", -0.2)];
 /// Grundtempo des Modells (Empfehlung von Supertone); das Sprechtempo der Einstellungen wirkt darauf.
 pub const BASE_SPEED: f32 = 1.05;
 /// Schritte der Rauschformung auf der CPU (mehr klingt sauberer, kostet aber Zeit).
 const STEPS: usize = 8;
+/// Feiner geformt, doppelte Rechenzeit: für Sätze, auf die niemand wartet.
+const FINE_STEPS: usize = 16;
 
 pub struct Model {
     dp: Session,
@@ -157,7 +160,11 @@ impl Model {
     }
 
     /// Spricht einen aufbereiteten Abschnitt (`<de>…</de>`); liefert Mono-Samples.
-    pub fn speak(&mut self, text: &str, speed: f32) -> Result<Vec<f32>> {
+    pub fn speak(&mut self, text: &str, speed: f32, fine: bool) -> Result<Vec<f32>> {
+        self.speak_in(text, speed, if fine { FINE_STEPS } else { STEPS })
+    }
+
+    fn speak_in(&mut self, text: &str, speed: f32, steps: usize) -> Result<Vec<f32>> {
         if !speed.is_finite() || !(0.5..=2.0).contains(&speed) {
             bail!("Ungültiges Sprechtempo.");
         }
@@ -209,7 +216,7 @@ impl Model {
         let rate = self.sample_rate as f32;
         let frames = (((seconds * rate).floor() as usize).div_ceil(self.chunk_size)).max(1);
         let mut latent = seeded_noise(self.latent_dim * frames);
-        for step in 0..STEPS {
+        for step in 0..steps {
             let outputs = self
                 .estimator
                 .run(ort::inputs![
@@ -219,7 +226,7 @@ impl Model {
                     "latent_mask" => Tensor::from_array(([1usize, 1, frames], vec![1.0f32; frames])).map_err(ort_err)?,
                     "text_mask" => text_mask()?,
                     "current_step" => Tensor::from_array(([1usize], vec![step as f32])).map_err(ort_err)?,
-                    "total_step" => Tensor::from_array(([1usize], vec![STEPS as f32])).map_err(ort_err)?,
+                    "total_step" => Tensor::from_array(([1usize], vec![steps as f32])).map_err(ort_err)?,
                 ])
                 .map_err(ort_err)?;
             let (_, data) = outputs["denoised_latent"]
@@ -300,11 +307,61 @@ mod tests {
             .speak(
                 "<de>Hallo, ich bin James. Wie kann ich helfen?</de>",
                 BASE_SPEED,
+                false,
             )
             .unwrap();
         let secs = wav.len() as f32 / model.sample_rate as f32;
         println!("{secs:.2} s Audio in {:?}", start.elapsed());
         assert!(secs > 1.0);
+    }
+
+    /// Wie nah kommen wenige Schritte an das fertig geformte Ergebnis (48 Schritte), und was kosten sie?
+    /// Braucht die geladene Stimme James.
+    #[test]
+    #[ignore]
+    fn steps_quality() {
+        use rustfft::{num_complex::Complex, FftPlanner};
+        let fft = FftPlanner::<f32>::new().plan_fft_forward(1024);
+        let spectrum = |wav: &[f32]| -> Vec<f32> {
+            wav.chunks_exact(1024)
+                .flat_map(|frame| {
+                    let mut buffer: Vec<Complex<f32>> = frame
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let window =
+                                0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 1024.0).cos();
+                            Complex::new(v * window, 0.0)
+                        })
+                        .collect();
+                    fft.process(&mut buffer);
+                    buffer[..512]
+                        .iter()
+                        .map(|c| 20.0 * c.norm().max(1e-2).log10())
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let mut model = Model::load(4).unwrap();
+        for text in [
+            "<de>Morgen wird es in Wien sonnig, bei bis zu achtzehn Grad.</de>",
+            "<de>Oh nein, das klingt anstrengend. Was war denn los?</de>",
+        ] {
+            let best = spectrum(&model.speak_in(text, BASE_SPEED, 48).unwrap());
+            for steps in [5, 8, 10, 12, 16, 24] {
+                let start = std::time::Instant::now();
+                let wav = model.speak_in(text, BASE_SPEED, steps).unwrap();
+                let took = start.elapsed().as_millis();
+                let now = spectrum(&wav);
+                let distance = now
+                    .iter()
+                    .zip(&best)
+                    .map(|(a, b)| (a - b).abs())
+                    .sum::<f32>()
+                    / best.len() as f32;
+                println!("{steps} Schritte: {took} ms, Abstand {distance:.2} dB");
+            }
+        }
     }
 
     /// Misst Laden und Sprechen mit verschieden vielen Threads. Braucht die geladene Stimme James.
@@ -322,6 +379,7 @@ mod tests {
                     .speak(
                         "<de>Morgen wird es in Wien sonnig, bei bis zu achtzehn Grad.</de>",
                         BASE_SPEED,
+                        false,
                     )
                     .unwrap();
                 times.push(start.elapsed().as_millis());

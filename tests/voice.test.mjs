@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CaptureEpoch, SpeechActivity, interpretWake, mightBeWake, pauseAfter, setWakeName } from "../src/voiceLogic.ts";
+import { ANSWER_MS, CaptureEpoch, FOLLOW_UP_MS, SpeechActivity, followUpMs, interpretWake, mightBeWake, pauseAfter, setWakeName } from "../src/voiceLogic.ts";
 import { speechPassages } from "../src/speech.ts";
 
 test("stale captures remain invalid after a restart", () => {
@@ -464,4 +464,41 @@ test("talk before „Hey James“ is ignored, a name at the end still works", ()
   assert.equal(interpretWake("Wie ist das Wetter James", 0, 1000).command, "Wie ist das Wetter");
   assert.equal(interpretWake("Das war lustig. Wie ist das Wetter, James?", 0, 1000).command, "Wie ist das Wetter?");
   assert.equal(interpretWake("Wie ist das Wetter, hey James?", 0, 1000).command, "Wie ist das Wetter?");
+});
+
+test("after an answer the conversation stays open, longer after a question, closed after a goodbye", () => {
+  assert.equal(followUpMs("Wie wird das Wetter?", "Morgen wird es sonnig."), FOLLOW_UP_MS);
+  assert.equal(followUpMs("Mein Tag war mies.", "Oh nein. Was war denn los?"), ANSWER_MS);
+  for (const said of ["Danke, das war's.", "Tschüss James!", "Nein, das war alles, danke.", "Gute Nacht", "Danke", "Okay, danke dir!", "Danke James.", "Ich bin fertig."]) assert.equal(followUpMs(said, "Bis bald. Noch etwas?"), 0, said);
+  for (const said of ["Was heißt Gute Nacht auf Italienisch?", "Das war's wert, oder?", "Danke, und wie wird es morgen?", "Bist du fertig?"]) assert.notEqual(followUpMs(said, "Ja."), 0, said);
+});
+
+test("quiet sound in the background does not keep the recording open", () => {
+  // Fernseher oder Gespräch nebenan: ein Viertel so laut wie der Sprecher.
+  const speech = new SpeechActivity();
+  let time = 0;
+  for (let i = 0; i < 20; i++) speech.observe(0.1, time += 80);
+  const spoken = speech.lastSpeechAt;
+  for (let i = 0; i < 18; i++) speech.observe(0.025, time += 80);
+  assert.equal(speech.lastSpeechAt, spoken);
+  assert.ok(speech.finished(time, 1300));
+  assert.equal(speech.firstSpeechAt, 160);
+});
+
+test("while only waiting for the name the status does not claim to listen", async () => {
+  const { displayState } = await import("../src/voiceLogic.ts");
+  assert.equal(displayState("idle", "recording", false, true), "waiting");
+  assert.equal(displayState("idle", "recording", true, true), "speaking");
+  assert.equal(displayState("thinking", "recording", false, true), "thinking");
+  // Nach Ablauf der Zeit begonnen: kein Auftrag mehr, auch wenn die Aufnahme schon vorher lief.
+  assert.equal(interpretWake("Gib mir mal das Salz", 10_000, 14_000, 11_000).command, "");
+  assert.equal(interpretWake("Und morgen?", 10_000, 14_000, 9_500).command, "Und morgen?");
+});
+
+test("the voice uses finer synthesis only with enough audio ahead", async () => {
+  const { breath, canBeFine } = await import("../src/jamesModel.ts");
+  const text = "Morgen wird es in Wien sonnig, bei bis zu achtzehn Grad.";
+  assert.equal(canBeFine(text, 0), false);
+  assert.equal(canBeFine(text, 10), true);
+  assert.ok(breath("Ja.") < 1 && breath("x".repeat(160)) > 1);
 });
