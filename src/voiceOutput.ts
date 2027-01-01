@@ -36,10 +36,22 @@ export function isSpeaking(): boolean {
   return system || pending > 0;
 }
 
+/** Bis wann der fertige, noch nicht gespielte Ton reicht (performance.now, ms). */
+let readyUntil = 0;
+/** Sekunden fertiger Ton, die noch vor dem nächsten Satz liegen. */
+export function secondsAhead(): number { return pending > 0 ? Math.max(0, readyUntil - performance.now()) / 1000 : 0; }
+/** Dauer eines WAV aus Bytes je Sekunde im Kopf; 0 bei anderen Formaten. */
+async function wavSeconds(blob: Blob): Promise<number> {
+  if (blob.size < 44 || blob.type !== "audio/wav") return 0;
+  const bytes = new DataView(await blob.slice(28, 32).arrayBuffer()).getUint32(0, true);
+  return bytes ? (blob.size - 44) / bytes : 0;
+}
+
 /** Stoppt beide Stimmen und verwirft alle wartenden Sätze. */
 export function stopVoice(): void {
   epoch++;
   pending = 0;
+  readyUntil = 0;
   chain = Promise.resolve();
   synthesisQueue = Promise.resolve();
   stopCurrentAudio?.();
@@ -97,7 +109,11 @@ export function queueSpeech(text: string, options: { rate?: number; voiceURI?: s
   const loaded = synthesisQueue
     .then(() => mine === epoch ? synthesize(text) : undefined)
     .then(data => typeof data === "string" ? base64ToBlob(data, "audio/mpeg") : data)
-    .then(blob => ({ blob }), (error: unknown) => ({ error }));
+    .then(async blob => {
+      const seconds = blob ? await wavSeconds(blob) : 0;
+      if (mine === epoch) readyUntil = Math.max(readyUntil, performance.now()) + seconds * 1000;
+      return { blob };
+    }).catch((error: unknown) => ({ error }));
   synthesisQueue = loaded.then(() => {});
   chain = chain.then(async () => {
     const result = await loaded;

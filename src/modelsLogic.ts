@@ -94,6 +94,13 @@ export function fitLabel(fit: Fit, moe = false): string {
   return FIT_LABEL[fit];
 }
 
+/** Größe und Tempo eines Modells, das Bionic oder LM Studio rechnet. Zu große liest es laufend von der Festplatte nach. */
+export function serverModelNote(size: number, system: SystemLike | null | undefined): string {
+  const fit = modelFit(size, system);
+  const label = fit === "too_big" ? "Größer als dein freier Speicher, startet langsam" : FIT_LABEL[fit];
+  return formatBytes(size) + (label ? ` · ${label}` : "");
+}
+
 /** Ein Modell, das James empfiehlt: eine GGUF-Datei von Hugging Face für die eingebaute Engine. */
 export interface FeaturedModel {
   /** Dateiname auf diesem PC (bei mehrteiligen Modellen der erste Teil), z. B. `Qwen3.5-2B-Q4_K_M.gguf`. */

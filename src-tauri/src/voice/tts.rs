@@ -60,7 +60,7 @@ fn ensure(slot: &mut Option<Loaded>) -> Result<bool> {
 
 /// Spricht einen aufbereiteten Abschnitt (`<de>…</de>`). Liefert die Abtastrate (u32) und danach die
 /// Mono-Samples (f32), alles Little Endian. Blockiert: nur über `spawn_blocking` aufrufen.
-pub fn speak(text: &str, speed: f32) -> Result<Vec<u8>> {
+pub fn speak(text: &str, speed: f32, fine: bool) -> Result<Vec<u8>> {
     if text.len() > MAX_TEXT {
         bail!("Der Sprachabschnitt ist zu lang.");
     }
@@ -68,7 +68,7 @@ pub fn speak(text: &str, speed: f32) -> Result<Vec<u8>> {
     let _computing = crate::priority::prompt();
     ensure(&mut slot)?;
     let loaded = slot.as_mut().expect("eben geladen");
-    let samples = loaded.model.speak(text, speed)?;
+    let samples = loaded.model.speak(text, speed, fine)?;
     loaded.used = Instant::now();
     Ok(pack(loaded.model.sample_rate, &samples))
 }
@@ -88,7 +88,7 @@ pub fn warm() -> Result<()> {
     let _computing = crate::priority::prompt();
     if ensure(&mut slot)? {
         let loaded = slot.as_mut().expect("eben geladen");
-        loaded.model.speak("<de>Hallo.</de>", BASE_SPEED)?;
+        loaded.model.speak("<de>Hallo.</de>", BASE_SPEED, false)?;
     }
     Ok(())
 }
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn too_long_passages_are_refused_before_loading() {
-        let error = speak(&"a".repeat(MAX_TEXT + 1), 1.0).unwrap_err();
+        let error = speak(&"a".repeat(MAX_TEXT + 1), 1.0, false).unwrap_err();
         assert!(error.to_string().contains("zu lang"));
     }
 
@@ -140,7 +140,7 @@ mod tests {
                 warm().unwrap();
             }
             let start = Instant::now();
-            let audio = speak(text, BASE_SPEED).unwrap();
+            let audio = speak(text, BASE_SPEED, false).unwrap();
             println!(
                 "vorgeladen: {warmed}, {:.1} s Audio in {:?}",
                 (audio.len() - 4) as f32 / 4.0 / 44_100.0,

@@ -46,6 +46,7 @@ const STATE_LABEL: Record<string, string> = {
   idle: "Bereit",
   listening: "Mikrofon wird geöffnet",
   hearing: "Ich höre dich",
+  waiting: "Wartet auf deinen Ruf",
   transcribing: "Verstehe …",
   thinking: "Denkt nach",
   speaking: "Spricht",
@@ -58,7 +59,8 @@ function useDisplayState(): string {
   const state = useStore((s) => s.state);
   const voice = useStore((s) => s.voice);
   const speaking = useStore((s) => s.speaking);
-  return displayState(state, voice, speaking);
+  const waiting = useStore((s) => s.waitingForName);
+  return displayState(state, voice, speaking, waiting);
 }
 
 const VOICE_ACTION = {

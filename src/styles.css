@@ -128,7 +128,7 @@ button.chip:hover:not(:disabled) { border-color: #7d8bff80; background: #5b6cff1
 .window-controls svg { width: 14px; height: 14px; }
 .status { gap: 7px; color: var(--muted); font-size: 12px; }
 .status::before { content: ""; width: 7px; height: 7px; background: #7a7a94; border-radius: 50%; }
-.status-idle::before { background: var(--ok); }
+.status-idle::before, .status-waiting::before { background: var(--ok); }
 .status-hearing::before, .status-listening::before { background: var(--bad); }
 .status-speaking::before, .status-thinking::before, .status-transcribing::before { background: var(--accent); }
 

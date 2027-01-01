@@ -213,6 +213,94 @@ impl Drop for Meter {
     }
 }
 
+/// Werkzeuge für die Anfrage. Lokale Modelle sehen wie die eingebaute KI nur die Kernwerkzeuge und
+/// finden den Rest mit `find_tools`: Alle zusammen müsste der PC vor der ersten Antwort lesen.
+fn request_tools(tools: &[super::ToolSpec], local: bool) -> Vec<Value> {
+    let offered;
+    let tools = if local {
+        offered = crate::tools::offered_tools(tools);
+        offered.as_slice()
+    } else {
+        tools
+    };
+    tools
+        .iter()
+        .map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}}))
+        .collect()
+}
+
+/// Länger wartet eine Frage nicht auf das Vorlesen.
+const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Prompt-Anfang, den der lokale Server zuletzt gelesen hat. Gesperrt, solange er vorliest.
+static WARMED: tokio::sync::Mutex<Option<u64>> = tokio::sync::Mutex::const_new(None);
+
+fn prompt_key(model: &str, system: &str, tools: &[Value]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (model, system, Value::from(tools).to_string()).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Lädt das Modell in LM Studio/Bionic oder Ollama und lässt es Systemprompt und Werkzeuge schon lesen.
+/// Die Server merken sich den Anfang; die erste Frage beginnt dann fast sofort. Fehler sind egal.
+pub async fn warm_server(
+    name: &'static str,
+    port: u16,
+    model: &str,
+    system: &str,
+    tools: &[super::ToolSpec],
+) {
+    // Läuft das Vorlesen schon, genügt das.
+    let Ok(mut warmed) = WARMED.try_lock() else {
+        return;
+    };
+    let (model, ready) = if name == "ollama" {
+        let ready = crate::local_llm::warm_ollama(model).await;
+        (crate::local_llm::ollama_context_model(model).await, ready)
+    } else {
+        (
+            model.to_string(),
+            crate::local_llm::wake_lmstudio(port).await,
+        )
+    };
+    if !ready {
+        return;
+    }
+    let tools = request_tools(tools, true);
+    let key = prompt_key(&model, system, &tools);
+    if *warmed == Some(key)
+        && (name == "ollama" || crate::local_llm::lmstudio_loaded(port, &model).await)
+    {
+        return;
+    }
+    let mut request = json!({
+        "model": model,
+        "messages": [{"role":"system","content":system},{"role":"user","content":"Hallo"}],
+        "max_tokens": 1,
+        "stream": false,
+        "reasoning_effort": local_reasoning_effort(&model),
+    });
+    if !tools.is_empty() {
+        request["tools"] = Value::Array(tools);
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+    else {
+        return;
+    };
+    let read = client
+        .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+        .json(&request)
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    *warmed = read.then_some(key);
+}
+
 #[async_trait]
 impl Provider for OpenAiProvider {
     fn id(&self) -> &'static str {
@@ -222,7 +310,7 @@ impl Provider for OpenAiProvider {
         let local = self.local.is_some();
         // Lokale Modelle (Ollama, LM Studio) verstehen oft keine Bilder und lehnen sie ab; sie bekommen den erkannten Text.
         let messages = chat_messages(&turn, !local);
-        let tools: Vec<Value> = turn.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
+        let tools = request_tools(turn.tools, local);
         // Ollama bekommt eine Variante mit großem Kontext, damit Systemprompt und Werkzeuge hineinpassen.
         let model = match self.local {
             Some(("ollama", _)) => crate::local_llm::ollama_context_model(&self.model).await,
@@ -233,6 +321,13 @@ impl Provider for OpenAiProvider {
             crate::local_llm::schedule_unload(model.clone());
         }
         let mut request = json!({"model":model,"messages":messages,"stream":true});
+        if local {
+            // Liest das Modell gerade denselben Anfang vor, ist Warten schneller als ein zweites Mal lesen.
+            let waited = tokio::time::timeout(WARM_WAIT, WARMED.lock()).await;
+            if let Ok(mut warmed) = waited {
+                *warmed = Some(prompt_key(&model, turn.system, &tools));
+            }
+        }
         // GPT-6 Luna/Sol und lokale Qwen-Modelle sollen nicht minutenlang „nachdenken“:
         // qwen3.5:4b in Ollama brauchte dafür 24 s statt 2 s für dieselbe Antwort.
         if self.model == "gpt-6-luna" || self.model == "gpt-6-sol" || local {
@@ -624,6 +719,27 @@ mod tests {
             socket.shutdown().await.unwrap();
         });
         port
+    }
+
+    #[test]
+    fn local_servers_get_only_the_core_tools() {
+        let specs = crate::tools::Registry::standard().specs();
+        let names = |local| -> Vec<String> {
+            request_tools(&specs, local)
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(false).len(), specs.len());
+        let local = names(true);
+        assert_eq!(local.len(), crate::tools::CORE_TOOLS.len() + 1);
+        assert!(local.contains(&crate::tools::FIND_TOOLS.to_string()));
+        assert!(request_tools(&[], true).is_empty());
+        // Anderes Modell, anderer Prompt oder andere Werkzeuge: neu vorlesen.
+        let tools = request_tools(&specs, true);
+        assert_eq!(prompt_key("m", "s", &tools), prompt_key("m", "s", &tools));
+        assert_ne!(prompt_key("m", "s", &tools), prompt_key("m", "t", &tools));
+        assert_ne!(prompt_key("m", "s", &tools), prompt_key("m", "s", &[]));
     }
 
     #[tokio::test]

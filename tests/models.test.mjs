@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FEATURED, STANDARD_MODEL, asMemoryMode, compressOptions, compressible, engineSystem, featuredPick, fitLabel, memoryNeed, memorySaving, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, modelFit, ramNeeded, recommendedVariant, shortName, taskLabel, authorOf, variantFile } from "../src/modelsLogic.ts";
+import { FEATURED, STANDARD_MODEL, asMemoryMode, compressOptions, compressible, engineSystem, featuredPick, fitLabel, memoryNeed, memorySaving, modelTitle, standardModel, formatBytes, formatCount, hasSpace, isTight, modelFit, ramNeeded, recommendedVariant, serverModelNote, shortName, taskLabel, authorOf, variantFile } from "../src/modelsLogic.ts";
 
 const GB = 1024 ** 3;
 const gamingPc = { vram: 8 * GB, ram: 32 * GB, disk_free: 200 * GB };
@@ -166,4 +166,11 @@ test("leaving an online provider also turns off the automatic cloud route", asyn
   // Anderer Anbieter betroffen: nichts ändern.
   assert.equal(autoCloudReset("local", "gemini", "openai"), null);
   assert.equal(autoCloudReset("ollama", "", "chatgpt"), null);
+});
+
+test("models on a local server show size and speed", () => {
+  const pc = { vram: 8 * 1024 ** 3, ram: 31 * 1024 ** 3, disk_free: 0 };
+  assert.match(serverModelNote(36_981_194_598, pc), /GB · Größer als dein freier Speicher/);
+  assert.match(serverModelNote(3 * 1024 ** 3, pc), /Läuft schnell/);
+  assert.doesNotMatch(serverModelNote(3 * 1024 ** 3, null), /·/);
 });

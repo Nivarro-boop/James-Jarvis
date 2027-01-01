@@ -146,6 +146,7 @@ export function GoogleWorkspace({ act, onLogin, onPrivacy, canRead, canWrite }: 
       <p><strong>Schreiben</strong> {writeServices.map(s => s.title).join(", ") || "Aus"}</p>
     </div>}
     {status?.legacy && <p className="connection-tip">Erneuere die Anmeldung einmal, um die Zugriffe einzeln zu verwalten.</p>}
+    {status?.outdated && <p className="connection-tip">James hat einen neuen Google-Zugang. Melde dich einmal neu an, um ihn zu nutzen.</p>}
     <p>James fragt vor jedem Zugriff. Ergebnisse gehen an den KI-Anbieter. Schreiben erfordert einen Klick.</p>
     {(!canRead || (writeServices.length > 0 && !canWrite)) && <p className="connection-tip">
       {!canRead && "Lesen ist in James gesperrt. "}{writeServices.length > 0 && !canWrite && "Schreiben ist in James gesperrt. "}

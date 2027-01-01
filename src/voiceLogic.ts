@@ -49,6 +49,18 @@ export function mightBeWake(text: string): boolean {
 /** Kürzer gesprochen (ms) kann es kein „Hey James“ sein: Klopfen, Husten, ein Klick. */
 export const MIN_WAKE_SPEECH_MS = 200;
 
+/** So lange darf man nach einer gesprochenen Antwort ohne „Hey James“ weiterreden. */
+export const FOLLOW_UP_MS = 10_000;
+/** Nach einer Frage von James braucht man länger: erst überlegen, dann antworten. */
+export const ANSWER_MS = 20_000;
+const GOODBYE = /^(?:(?:okay|ok|gut|alles klar|nein|ne|nö|super|passt|danke|dankeschön|vielen dank|danke dir)[\s,.!]+)*(?:das war'?s|das wars|das war alles|das reicht|mehr nicht|(?:ich bin |wir sind )?fertig|(?:vielen |besten |lieben )?dank(?:e(?: ?schön| dir| sehr)?)?|tschüss|tschüs|ciao|bis später|bis dann|bis morgen|bis bald|gute nacht|auf wiedersehen|wiedersehen)(?:[\s,.!]+(?:schon|dann|erstmal|erst mal|für heute|danke|dir|james|ultron|friday|weekend))*[\s.!]*$/iu;
+
+/** Zeit zum Weiterreden nach einer Antwort; 0 = das Gespräch ist zu Ende. */
+export function followUpMs(said: string, answer: string): number {
+  if (GOODBYE.test(said.trim())) return 0;
+  return /\?["“»)\s]*$/u.test(answer) ? ANSWER_MS : FOLLOW_UP_MS;
+}
+
 /** Accept a command after the wake word, or during the short follow-up window. */
 export function interpretWake(text: string, armedUntil: number, now: number, captureStart = now): { command: string; armedUntil: number } {
   // Whisper setzt gern Anführungszeichen oder Auslassungspunkte um kurze Sätze.
@@ -74,7 +86,7 @@ const MIN_FLOOR = 0.0035;
 const MAX_FLOOR = 0.03;
 
 /** So schnell klingt der gemerkte Sprechpegel ab: nach dieser Zeit ist er halb so hoch. */
-const VOICE_LEVEL_HALF_LIFE_MS = 4000;
+const VOICE_LEVEL_HALF_LIFE_MS = 9000;
 /** Ein Rahmen zählt nach Sprechbeginn nur als Sprache, wenn er mindestens diesen Anteil des Sprechpegels erreicht. */
 const VOICE_LEVEL_SHARE = 0.3;
 
@@ -151,6 +163,9 @@ export class SpeechActivity {
 
   /** Ein lauter Rahmen, der noch nicht als Sprache zählt: Vielleicht beginnt gerade jemand zu sprechen. */
   get maybeStarting(): boolean { return this.lastSpeech === null && this.consecutive > 0; }
+
+  /** Erster gesprochener Moment; null ohne Sprache. */
+  get firstSpeechAt(): number | null { return this.firstSpeech; }
 
   /** Letzter gesprochener Moment; null ohne Sprache. */
   get lastSpeechAt(): number | null { return this.lastSpeech; }
@@ -241,8 +256,10 @@ export function safeDuringPlayback(text: string): boolean {
 }
 
 /** The state that the orb and the status line show. */
-export function displayState(state: string, voice: VoicePhase, speaking: boolean): string {
+export function displayState(state: string, voice: VoicePhase, speaking: boolean, waiting = false): string {
   if (state === "thinking") return "thinking";
+  // Das Mikrofon wartet nur auf den Namen: Alles andere verfällt, also nicht „Ich höre dich“ zeigen.
+  if (waiting && voice === "recording") return speaking ? "speaking" : "waiting";
   if (voice === "recording") return "hearing";
   if (voice === "transcribing") return "transcribing";
   if (voice === "opening") return "listening";

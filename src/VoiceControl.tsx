@@ -5,10 +5,8 @@ import { DEFAULT_ENDURANCE, spokenEndurance } from "./enduranceLogic";
 import { getBackend } from "./backend";
 import { isSpeaking, stopVoice } from "./voiceOutput";
 import { readAnswer, runAppCommand, useStore } from "./store";
-import { CaptureEpoch, DoubleClap, EARLY_RECOGNITION_MS, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, interpretWake, mightBeWake, pauseAfter, safeDuringPlayback, setWakeName, wakeNameOf, WAKE_NAMES, type CaptureMode, type VoicePhase } from "./voiceLogic";
+import { CaptureEpoch, DoubleClap, EARLY_RECOGNITION_MS, MIN_WAKE_SPEECH_MS, SpeechActivity, WAKE_WINDOW_MS, appCommand, confirmAnswer, followUpMs, interpretWake, mightBeWake, pauseAfter, safeDuringPlayback, setWakeName, wakeNameOf, WAKE_NAMES, type CaptureMode, type VoicePhase } from "./voiceLogic";
 
-/** Nach einer gesprochenen Antwort darf man so lange ohne „Hey James“ weitersprechen. */
-const FOLLOW_UP_MS = 8000;
 /** Während James antwortet, zählen nur kurze Befehle wie „Stopp“; längere Aufnahmen sind meist sein eigenes Echo. */
 const COMMAND_MAX_MS = 2500;
 /** Längste Aufnahme. Auch bei Dauerrauschen endet sie spätestens hier und wird erkannt. */
@@ -101,7 +99,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     releaseInput();
-    useStore.setState({ voice: "idle", captureMode: "off" });
+    useStore.setState({ voice: "idle", captureMode: "off", waitingForName: false });
     armedUntil.current = 0;
   }
   function stop() { release(); setPhaseState("idle"); setLevel(0); setStatus(""); }
@@ -163,8 +161,11 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
   const wasSpeaking = useRef(false);
   useEffect(() => {
     if (wasSpeaking.current && !speakingNow && current.current === "wake") {
-      armedUntil.current = Date.now() + FOLLOW_UP_MS;
-      setStatus("Ich höre – einfach weitersprechen");
+      const messages = useStore.getState().messages;
+      const last = (role: string) => messages.filter(m => m.role === role).pop()?.text ?? "";
+      const open = followUpMs(last("user"), last("assistant"));
+      armedUntil.current = open ? Date.now() + open : 0;
+      if (open) setStatus("Ich höre – einfach weitersprechen");
     }
     wasSpeaking.current = speakingNow;
   }, [speakingNow]);
@@ -249,6 +250,13 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           }
           if (now - previous > 80) {
             previous = now;
+            // Die Zeit zum Weiterreden ist um und nichts mehr unterwegs: sofort nur noch auf den Namen warten.
+            if (armedUntil.current && Date.now() >= armedUntil.current && !speech.detected && !wakePending.current) {
+              armedUntil.current = 0;
+              setStatus(`Sag „${heyRef.current}“ …`);
+            }
+            const waitingForName = nextMode === "wake" && !armedUntil.current && !confirmPending();
+            if (useStore.getState().waitingForName !== waitingForName) useStore.setState({ waitingForName });
             const recording = recorder.current?.state === "recording";
             let sum = 0;
             if (recording) {
@@ -353,7 +361,7 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
           const waiting = onlyWaiting();
           if (nextMode === "wake" && (speech.detected === false || (waiting && speech.spokenMs < MIN_WAKE_SPEECH_MS)
             || (responsePending() && speech.spokenMs > COMMAND_MAX_MS))) {
-            if (Date.now() >= armedUntil.current) armedUntil.current = 0;
+            if (Date.now() >= armedUntil.current && !wakePending.current) armedUntil.current = 0;
             setStatus(armedUntil.current ? `„${heyRef.current}“ erkannt – bitte sprechen` : (localStt ? `Sag „${heyRef.current}“ …` : `Sag „${heyRef.current}“ … (Erkennung bei OpenAI)`));
             cycle();
             return;
@@ -375,7 +383,9 @@ export function VoiceControl({ suspended, menuOpen }: { suspended: boolean; menu
                 if (safeDuringPlayback(text)) await handleSpoken(text, true);
                 return;
               }
-              const result = interpretWake(text, armedUntil.current, Date.now(), captureStart);
+              // Es zählt, wann du zu sprechen begonnen hast, nicht wann die Aufnahme lief.
+              const spokenFrom = captureStart + Math.max(0, (spoken.firstSpeechAt ?? meterStart) - meterStart);
+              const result = interpretWake(text, armedUntil.current, Date.now(), spokenFrom);
               armedUntil.current = result.armedUntil;
               // Offene Freigabe oder laufende Antwort: „ja“, „nein“ und „Stopp“ zählen auch ohne „Hey James“.
               const said = result.command || (confirmPending() || responsePending() ? text : "");
